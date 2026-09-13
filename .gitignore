@@ -1,0 +1,29 @@
+# Vivado build artifacts
+*.jou
+*.log
+.Xil/
+*.cache/
+*.hw/
+*.ip_user_files/
+*.runs/
+*.sim/
+*.srcs/sources_1/bd/
+vivado_pid*.str
+
+# Simulation
+*.vcd
+*.wlf
+work/
+transcript
+
+# Build outputs
+*.o
+*.elf
+*.bin
+*.hex
+build/
+
+# OS/editor cruft
+.vscode/
+.DS_Store
+Thumbs.db
