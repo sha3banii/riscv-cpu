@@ -15,6 +15,7 @@ vivado_pid*.str
 *.wlf
 work/
 transcript
+obj_dir/
 
 # Build outputs
 *.o
