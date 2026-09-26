@@ -7,9 +7,9 @@ module tb_and_gate;
   int   errors;
 
   and_gate DUT (
-      .i_a(r_a),
-      .i_b(r_b),
-      .o_c(w_c)
+      .a_i(r_a),
+      .b_i(r_b),
+      .c_o(w_c)
   );
 
   task automatic check(input logic a, input logic b);

@@ -1,11 +1,11 @@
 `timescale 1ns / 1ps
 
 module and_gate (
-    input  logic i_a,
-    input  logic i_b,
-    output logic o_c
+    input  logic a_i,
+    input  logic b_i,
+    output logic c_o
 );
 
-  assign o_c = i_a & i_b;
+  assign c_o = a_i & b_i;
 
 endmodule

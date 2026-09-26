@@ -5,16 +5,18 @@ module tb_d_ff; // No port list!
   // 1. Declare local signals to connect to the module under test
   logic clk;
   logic rst_n;
+  logic we;
   logic r_d;
   logic r_q;
   int   errors;
 
   // 2. Instantiate your design (hook up the wires)
-  d_ff uut (
-    .clk   (clk),
-    .rst_n (rst_n),
-    .d     (r_d),
-    .q     (r_q)
+  d_ff #(.WIDTH(1)) uut (
+    .clk_i  (clk),
+    .rst_ni (rst_n),
+    .we_i   (we),
+    .d_i    (r_d),
+    .q_o    (r_q)
   );
 
   // 3. Give the clock a starting value at time 0
@@ -49,6 +51,7 @@ module tb_d_ff; // No port list!
     // Hold reset while d is high, to prove reset wins over d.
     rst_n = 0;
     r_d   = 1;
+    we    = 1;
     @(posedge clk); #1;
     check_q(1'b0, "reset asserted (d=1 ignored)");
 

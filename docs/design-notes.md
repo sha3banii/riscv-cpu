@@ -39,3 +39,32 @@ no real register semantics. Industry convention keeps `=` there (it's
 stimulus code, not modeled hardware) and waives the warning locally with
 `/* verilator lint_off BLKSEQ */` rather than switching to `<=` — see
 `sim/tb_d_ff.sv`.
+
+## 2026-09-26 — Port naming convention and register file decisions
+
+**Naming convention.** All module ports follow the lowRISC/OpenTitan style:
+direction suffixes `_i` / `_o` / `_io`, with active-low signals marked `_ni`
+(e.g. `rst_ni`). Chosen because it is the most widely cited written style
+guide in open-source RISC-V hardware; the small reference cores (PicoRV32,
+SERV) use no systematic convention. Testbench-local signals keep their own
+`r_` (driven) / `w_` (observed) prefixes, since the convention applies to
+module port interfaces only.
+
+**Register file (`rtl/regfile.sv`).**
+- Built from 32 instances of a parameterized `d_ff #(.WIDTH(32))` inside a
+  generate loop, rather than a single memory array, to reuse the flip-flop
+  already verified in Stage 1. `d_ff` gained a `we_i` enable (hold by not
+  assigning) and a `WIDTH` parameter.
+- Write decode: each register's enable is `we_i && (waddr_i == i)`.
+  Reads: array indexing on the 32 outputs (a 32-to-1 mux per read port).
+- x0: the `i == 0` instance has its enable tied low, so it stays at the
+  reset value 0 and ignores writes.
+- Write-first bypass kept: when `we_i` is set, `waddr_i != 0`, and a read
+  address equals `waddr_i`, the read returns `wdata_i` instead of the stale
+  stored value. Not exercised by a multi-cycle core, but required once the
+  core is pipelined (writeback and decode overlap in the same cycle).
+- Considered a multi-cycle core first (no read/write overlap, so no bypass
+  needed); skipped in favor of heading toward the pipelined core, since the
+  CoreMark/MHz target needs it.
+- Reset is synchronous, so registers are only defined after the first clock
+  edge with `rst_ni` low; testbenches must assert reset first.
