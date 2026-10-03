@@ -186,3 +186,46 @@ a pipeline-registered value and the loop can't occur.
   initializing block RAM from the bitstream.
 - `imem` is combinational (no clock to read) — a real BRAM-mapped version
   will need a cycle of fetch latency, which nothing here accounts for.
+
+## 2026-10-03 — First Yosys synthesis pass, and tooling notes
+
+Scope decision (also reflected in CLAUDE.md): Yosys + nextpnr-xilinx
+(F4PGA) is now the primary low-friction synthesis path, since Vivado
+isn't installed yet and needs Windows. Vivado WebPACK remains the
+reference tool for numbers that actually go in docs/metrics.md.
+
+**Tooling gap found:** Yosys 0.33's built-in SystemVerilog parser
+doesn't support `parameter string` — `imem.sv`'s `INIT_FILE` parameter
+changed to an untyped parameter (the traditional Verilog way of doing
+this, predating SV's `string` type). No behavior change; Verilator
+accepts both forms identically.
+
+**First resource numbers** (generic Xilinx 7-series synthesis,
+pre-place&route, each module synthesized standalone against its own
+ports):
+
+| Module | Flip-flops | LUTs | Other |
+|---|---|---|---|
+| `regfile` (flattened) | 992 | 831 | 256 MUXF7 |
+| `alu` | 0 | 461 | 22 CARRY4, 44 MUXF7/F8 |
+| `decoder` | 0 | 6 | 1 MUXF7 |
+
+Notable: `regfile` needed 992 flip-flops, not 1024 (32×32) — Yosys proved
+`x0` is a provable constant zero (enable permanently tied to `1'b0`,
+resets to 0, can never be written) and deleted those 32 flip-flops
+entirely. Confirms the x0-via-tied-off-enable approach costs nothing in
+real hardware, not just "behaves correctly" in simulation.
+
+**`core` itself synthesized to 2 IBUF cells and nothing else** — its only
+ports are `clk_i`/`rst_ni`, both inputs, so nothing inside has any
+observable effect at the module boundary, and Yosys correctly deleted
+the entire decoder/alu/regfile/PC as dead logic. A meaningful top-level
+resource number needs `core.sv` to expose *some* real output first —
+still an open design decision, not yet made.
+
+**Caveats on the per-module numbers above**, so they aren't over-read
+later: IBUF/OBUF counts are artifacts of synthesizing each module
+standalone (its internal wires look like chip I/O pins to the tool in
+isolation); these are pre-place&route estimates, not Vivado's final
+packed numbers; and `imem`/memory in general isn't measured here at
+all — it needs a BRAM-aware inference step, not LUT-based synthesis.

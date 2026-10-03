@@ -5,8 +5,11 @@
 // for now — real FPGA block RAM needs a clock to read, so this is a known
 // simplification to revisit once timing (not just correct wiring) matters.
 module imem #(
-    parameter int    DEPTH_WORDS = 256,                  // 256 words = 1KB
-    parameter string INIT_FILE   = "progs/basic_test.hex"
+    parameter int DEPTH_WORDS = 256,                  // 256 words = 1KB
+    parameter     INIT_FILE   = "progs/basic_test.hex"  // untyped: Yosys's
+                                                         // built-in SV parser
+                                                         // doesn't support
+                                                         // `parameter string`
 ) (
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [31:0] addr_i,   // byte address; bits [1:0] are ignored
