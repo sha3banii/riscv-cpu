@@ -229,3 +229,63 @@ standalone (its internal wires look like chip I/O pins to the tool in
 isolation); these are pre-place&route estimates, not Vivado's final
 packed numbers; and `imem`/memory in general isn't measured here at
 all — it needs a BRAM-aware inference step, not LUT-based synthesis.
+
+## 2026-10-03 — F4PGA toolchain installed, Makefile-driven FPGA flow
+
+**Scope change (also reflected earlier in CLAUDE.md):** pipecleaning the
+FPGA and ASIC tool flows end-to-end, on modules that are already correct
+and tested, took priority over ISA completeness for this stretch of work.
+Functional work (branches/jumps/loads/stores, core.sv's fetch timing)
+resumes separately.
+
+**F4PGA install.** Miniconda + the `xc7` conda environment + Xilinx
+7-series architecture definitions, installed per the official
+f4pga-examples repo's current docs (`~/opt/f4pga/xc7/{conda,share}`,
+~24GB total). Real issue hit and fixed: Anaconda now requires explicitly
+accepting Terms of Service for the default channels before a
+non-interactive `conda env create` will proceed — failed silently the
+first time because the failure was piped through `tail` and only
+`tail`'s exit code got checked, not conda's. Fixed with `conda tos
+accept`, and now always capturing real exit codes separately from any
+piped command.
+
+**Proven against a real F4PGA example first** (`xc7/pulse_width_led`,
+`TARGET=arty_35`): full synth -> pack -> place -> route -> bitstream
+produced a valid `top.bit` tagged for `xc7a35tcsg324-1` — confirms the
+toolchain itself works before trusting it against our own RTL.
+
+**Top-level `Makefile`**, `make fpga [TOP=<module>]` / `make asic`:
+- Each target has a `check-*-env` prerequisite that validates the
+  resolved environment (paths exist, TOP is known) before running
+  anything, failing with a specific remedy rather than deep inside the
+  toolchain.
+- `F4PGA_INSTALL_DIR`/`FPGA_FAM` must be `export`ed (plain Make variables
+  aren't visible to the child processes a recipe spawns — hit this as a
+  real bug: without `export`, F4PGA's Python/TCL wrappers silently fell
+  back to a hardcoded `/usr/local/xc7/share/...` path instead of our
+  actual install).
+- Explicit per-module source lists (`SRC_alu`, `SRC_regfile`, ...), not a
+  glob over `rtl/*.sv` — `imem.sv`'s `$readmemh` path is relative to
+  `sim/`, and `core.sv` has no observable I/O yet, so a glob would let
+  unrelated modules' issues break targets that should work fine.
+
+**Place/route/bitstream need a PCF (pin-constraints file); synth+pack is
+the right bar for now.** F4PGA's non-QuickLogic placement step
+unconditionally tries to generate `constraints.place` from a PCF, and
+silently produces nothing usable when none is given — VPR then crashes
+with "Cannot open constraints file" right after printing what looks like
+a normal completion line. `and_gate`/`d_ff`/`alu`/`decoder`/`regfile`
+have no real board pin to map their ports to, so inventing fake pin
+assignments just to force a bitstream out wouldn't prove anything true.
+`make fpga` therefore stops cleanly after synth+pack by default (exit 0,
+clear message) and only runs the full flow when `PCF=<file>` is passed —
+meant for once a module (`core.sv`, once it has real Arty A7 I/O) has
+pin constraints actually worth having.
+
+All five current modules (`and_gate`, `d_ff`, `alu`, `decoder`,
+`regfile`) build cleanly through `make fpga TOP=<module>`. Noted in
+passing: `regfile`'s VPR packing step retried several times
+("impossible to route within proposed BLK-TL-SLICEL cluster" on one of
+the 32 `gen_regs` instances) before succeeding — not a bug, just VPR's
+normal clustering heuristic working harder on a 32-way structure; worth
+knowing if a future build seems to hang rather than fail.
