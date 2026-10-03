@@ -1,6 +1,17 @@
 `timescale 1ns / 1ps
 
-module regfile (
+module regfile #(
+    // Write-first bypass is only safe when wdata_i is a stable, already-
+    // registered value from an EARLIER instruction (a pipeline writeback
+    // register) — not a live combinational signal still being computed by
+    // the SAME instruction doing the read. A single-cycle core has no
+    // pipeline overlap, so wdata_i there depends combinationally on this
+    // module's own rdata outputs whenever rd==rs1/rs2, which is a real
+    // combinational loop if BYPASS_EN is left on. Disable it for a
+    // single-cycle core; enable it once writeback is a latched pipeline
+    // register.
+    parameter bit BYPASS_EN = 1'b1
+) (
     input logic         clk_i,     // System clock
     input logic         rst_ni,    // Active-low synchronous reset
     input logic         we_i,      // write-en
@@ -29,7 +40,7 @@ generate
 
 endgenerate
 
-assign rdata1_o = (raddr1_i==waddr_i && we_i && waddr_i!=0) ? wdata_i : reg_out[raddr1_i];
-assign rdata2_o = (raddr2_i==waddr_i && we_i && waddr_i!=0) ? wdata_i : reg_out[raddr2_i];
+assign rdata1_o = (BYPASS_EN && raddr1_i==waddr_i && we_i && waddr_i!=0) ? wdata_i : reg_out[raddr1_i];
+assign rdata2_o = (BYPASS_EN && raddr2_i==waddr_i && we_i && waddr_i!=0) ? wdata_i : reg_out[raddr2_i];
 
 endmodule

@@ -25,6 +25,25 @@ module tb_regfile;
     .rdata2_o (w_rdata2)
   );
 
+  // Second instance with the bypass disabled — the configuration
+  // core.sv actually uses, since a single-cycle core has no pipeline
+  // overlap and forwarding wdata_i combinationally would create a loop
+  // whenever rd==rs1/rs2 (see rtl/regfile.sv's BYPASS_EN comment).
+  // Driven by the exact same stimulus as DUT above.
+  logic [31:0] w_rdata1_nb, w_rdata2_nb;
+
+  regfile #(.BYPASS_EN(1'b0)) DUT_NOBYPASS (
+    .clk_i    (clk),
+    .rst_ni   (rst_n),
+    .we_i     (r_we),
+    .waddr_i  (r_waddr),
+    .wdata_i  (r_wdata),
+    .raddr1_i (r_raddr1),
+    .rdata1_o (w_rdata1_nb),
+    .raddr2_i (r_raddr2),
+    .rdata2_o (w_rdata2_nb)
+  );
+
   initial clk = 0;
 
   /* verilator lint_off BLKSEQ */
@@ -57,6 +76,21 @@ module tb_regfile;
       errors++;
     end else begin
       $display("PASS: %s -> rdata1=%h rdata2=%h", label, w_rdata1, w_rdata2);
+    end
+  endtask
+
+  // Same shape as check_read, but against the BYPASS_EN=0 instance.
+  task automatic check_read_nobypass(
+    input logic [31:0] exp1,
+    input logic [31:0] exp2,
+    input string       label
+  );
+    if (w_rdata1_nb !== exp1 || w_rdata2_nb !== exp2) begin
+      $display("FAIL: %s -> rdata1=%h (exp %h) rdata2=%h (exp %h)",
+                label, w_rdata1_nb, exp1, w_rdata2_nb, exp2);
+      errors++;
+    end else begin
+      $display("PASS: %s -> rdata1=%h rdata2=%h", label, w_rdata1_nb, w_rdata2_nb);
     end
   endtask
 
@@ -93,14 +127,19 @@ module tb_regfile;
     @(posedge clk); #1;
     check_read(5'd5, 5'd5, 32'hDEADBEEF, 32'hDEADBEEF, "we=0 leaves x5 unchanged, no bypass");
 
-    // we=1 with waddr==raddr: bypass forwards wdata before the edge.
+    // we=1 with waddr==raddr: BYPASS_EN=1 forwards wdata before the edge;
+    // BYPASS_EN=0 must NOT forward — it should still show the stale
+    // stored value (0, x7 was never written) until the edge actually
+    // writes it.
     r_we    = 1;
     r_waddr = 5'd7;
     r_wdata = 32'hCAFEF00D;
     check_read(5'd7, 5'd7, 32'hCAFEF00D, 32'hCAFEF00D, "bypass: read sees wdata before the edge");
+    check_read_nobypass(32'h0, 32'h0, "no-bypass: still reads stale value before the edge");
     @(posedge clk); #1;
     r_we = 0;
     check_read(5'd7, 5'd7, 32'hCAFEF00D, 32'hCAFEF00D, "after the edge, x7 holds the written value");
+    check_read_nobypass(32'hCAFEF00D, 32'hCAFEF00D, "no-bypass: updates after the edge like any normal write");
 
     // Bypass must not forward writes to x0.
     r_we    = 1;

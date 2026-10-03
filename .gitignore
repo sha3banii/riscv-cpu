@@ -22,6 +22,7 @@ obj_dir/
 *.elf
 *.bin
 *.hex
+!sim/progs/*.hex
 build/
 
 # OS/editor cruft

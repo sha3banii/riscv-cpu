@@ -104,3 +104,85 @@ the control unit design, since it's not yet decided whether the ALU
 exposes them directly or a separate comparator handles branches. Also out
 of scope: M-extension (mul/div) and the GEMM accelerator ops — separate
 hardware per the build order in CLAUDE.md.
+
+## 2026-10-03 — First working single-cycle core
+
+`rtl/decoder.sv`, `rtl/imem.sv`, and `rtl/core.sv` wire the existing
+pieces into a minimal single-cycle core that runs `sim/progs/basic_test.hex`
+end-to-end (`sim/tb_core.sv`), checked via hierarchical references into
+`regfile`'s own flip-flops (`DUT.u_regfile.gen_regs[N].reg_inst.q_o` — see
+the regfile's own design-note for why a generate array can't be indexed
+by a runtime variable).
+
+**Block diagram, as it stands today** (everything in one clock cycle;
+the only feedback path is `pc_next`, since there are no branches/jumps):
+
+```
+   +-----------------+  pc   +---------+  instr  +-----------+
+   |  PC (d_ff, 32b, |------>|  imem   |-------->|  decoder  |
+   |  always enabled)|       +---------+         +-----------+
+   +-----------------+                          rs1,rs2,rd,imm,
+         ^                                      reg_we,alu_src_b,alu_op
+         | pc_next = pc + 4                        |    |    |
+         | (only source of next PC —               v    v    |
+         |  no branches/jumps yet)              +-----------+ |
+         +--------------------------------------|  regfile  | |
+                                                 | (2 read,  | |
+                                                 |  1 write) | |
+                                                 +-----------+ |
+                                                 rdata1 rdata2 |
+                                                   |      \    |
+                                                   |    mux(alu_src_b):
+                                                   |    rdata2 or imm
+                                                   v         v
+                                              +-----------------+
+                                              |       alu       |
+                                              +-----------------+
+                                                       |
+                                                  alu_result
+                                                       |
+                                                       v
+                                        regfile.wdata_i (we_i=reg_we,
+                                        waddr_i=rd) — same cycle, same
+                                        instruction, writeback closes
+                                        the loop.
+```
+
+**Bug found and fixed while wiring this up: `regfile`'s write-first
+bypass caused a real combinational loop.** Confirmed with Verilator
+(`UNOPTFLAT: Circular combinational logic`) by instantiating `regfile` +
+`alu` the way `core.sv` needed to, for `ADD x1, x1, x2` (rd==rs1).
+`alu.result_o` fed `regfile.wdata_i`, which — with the bypass active —
+fed back into `rdata1_o`, which fed `alu.a_i`: a loop with no register
+breaking it.
+
+Root cause: the bypass is only safe when `wdata_i` is a stable,
+already-registered value from an *earlier* instruction (a future
+pipeline's writeback register). In a single-cycle core, read and write
+belong to the *same* instruction in the *same* cycle, so `wdata_i` is a
+live combinational signal still being computed from the very read it
+would be forwarded into. There's also no real hazard to forward around
+here — single-cycle has no pipeline overlap, so a plain (non-bypassed)
+read correctly returns the pre-write value, which is exactly what an
+instruction should see of its own not-yet-computed result.
+
+Fix: added a `BYPASS_EN` parameter to `regfile` (default `1`, so the
+existing pipelined-use-case default is unchanged). `core.sv` instantiates
+it with `BYPASS_EN(0)`. `tb_regfile.sv` now runs a second DUT instance
+with the bypass disabled, confirming it holds the stale value instead of
+forwarding. Re-enabling it is future work, for when `wdata_i` is actually
+a pipeline-registered value and the loop can't occur.
+
+**Known limitations of this core, explicitly not addressed yet:**
+- No branches, jumps, loads, or stores — `decoder.sv` only handles
+  R-type/I-type ALU ops; anything else hits the `default` case
+  (`reg_we_o=0`, otherwise harmless no-op).
+- No way to stop: `pc` increments every cycle forever, with nothing to
+  halt it (no HALT/WFI instruction, no done/valid signal — single-cycle
+  by construction completes every instruction in exactly one clock edge,
+  so there's nothing to detect).
+- No way to load a program except `$readmemh` at elaboration time —
+  simulation-only; a real board needs JTAG, a bootloader, or Vivado
+  initializing block RAM from the bitstream.
+- `imem` is combinational (no clock to read) — a real BRAM-mapped version
+  will need a cycle of fetch latency, which nothing here accounts for.
