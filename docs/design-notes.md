@@ -68,3 +68,39 @@ module port interfaces only.
   CoreMark/MHz target needs it.
 - Reset is synchronous, so registers are only defined after the first clock
   edge with `rst_ni` low; testbenches must assert reset first.
+
+## 2026-10-03 — ALU
+
+**Encoding.** `op_i` is a 4-bit binary code (10 ops fit in 4 bits; one-hot
+would need 10 wires), chosen over one-hot since the control unit will hand
+the ALU a compact field and `alu.sv`'s own `case` statement already does
+the decode. `4'b0000` is unused; `default` and the unused codes above
+`4'b1010` all return 0.
+
+**Combinational, no clock/reset** — same category as `and_gate`, just wider
+and with a `case` instead of a single `assign`.
+
+**Signedness pitfalls (the two real bugs hit while building this):**
+- `logic [31:0]` is unsigned by default even when the bits represent a
+  negative two's-complement value. `>>>` (arithmetic shift) only sign-fills
+  if its *left* operand is cast with `$signed(...)`; without the cast it
+  silently behaves like `>>` (SRL) — no error, just the wrong answer for
+  negative inputs. This is how SRA is implemented correctly in `alu.sv`.
+- The same trap bit SLT: `$signed(a_i) < b_i` is not a signed comparison,
+  because when a signed value is compared against a variable SystemVerilog
+  still considers unsigned, the whole comparison is computed as unsigned —
+  the cast on one side gets silently discarded. Both sides need
+  `$signed(...)` for SLT to actually differ from SLTU. Caught by
+  simulating `a=-1, b=1`: a true signed compare gives 1, the unsigned-only
+  version gave 0.
+
+**Shift amount** is masked to `b_i[4:0]` (5 bits), since shifting a 32-bit
+value by more than 31 is meaningless and RV32I ignores the upper bits of
+the shift operand. `tb_alu.sv` checks this explicitly (shift amount 36
+behaves as 36 & 0x1F = 4).
+
+**Not yet built:** branch comparison flags (`zero`/`lt`/`ltu`) — deferred to
+the control unit design, since it's not yet decided whether the ALU
+exposes them directly or a separate comparator handles branches. Also out
+of scope: M-extension (mul/div) and the GEMM accelerator ops — separate
+hardware per the build order in CLAUDE.md.
