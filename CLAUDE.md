@@ -17,7 +17,13 @@ Arty A7-35T (Xilinx/AMD, 20,800 LUTs)
 
 ## Toolchain (industry standard, chosen deliberately over easier alternatives)
 - HDL: SystemVerilog (not Verilog, not HLS, not Amaranth/Chisel)
-- Synthesis/Implementation: AMD Vivado WebPACK — runs natively on Windows
+- Synthesis/Implementation: open-source Yosys + nextpnr-xilinx (F4PGA) is
+  the primary low-friction path (free, runs in WSL2, no Windows install
+  required) — chosen 2026-10-03 to remove friction while Vivado isn't set
+  up yet. AMD Vivado WebPACK (native Windows, free for the Arty A7's
+  XC7A35T) remains the reference/sign-off tool for the numbers that go in
+  docs/metrics.md, since its timing analysis and resource mapping for
+  Xilinx 7-series parts are more mature than Yosys/nextpnr's.
 - Simulation: Verilator (WSL2) and/or ModelSim/Questa Starter
 - Waveform viewing: GTKWave or Vivado built-in
 - RISC-V toolchain: riscv-gnu-toolchain (GCC), GDB, OpenOCD, Spike — all in WSL2
@@ -86,6 +92,20 @@ Benchmark target: Google TPU v1 (256x256 INT8 systolic array, 28nm, 700MHz,
 CPU, but datatype-matched and fully documented in the 2017 ISCA paper.
 Use MLPerf-style workloads (ResNet-50, BERT layers) for comparison.
 Track TOPS/W, MXU utilisation %, roofline position in docs/metrics.md.
+
+## ASIC Exploration (potential, added 2026-10-03)
+Scope isn't fixed — this is a potential exploration track, not a
+committed deliverable. If pursued: use a free/low-cost silicon shuttle
+program (e.g. Tiny Tapeout, efabless/ChipIgnite) with the open-source
+OpenLane/OpenROAD RTL-to-GDSII flow (SkyWater 130nm or similar open PDK).
+
+This is a genuinely different discipline from FPGA bring-up (floorplanning,
+clock tree synthesis, power distribution, DRC/LVS sign-off) and a separate
+skill track, not a natural extension of the FPGA work. Scale mismatch to
+watch for: shuttle tile sizes (Tiny Tapeout especially) are far too small
+for the full pipelined core + GEMM accelerator — pursuing this would mean
+taping out a much smaller design (e.g. just the core ALU/regfile, or a
+minimal scalar core), not the eventual FPGA target as-is.
 
 ## Current Status
 - [x] WSL2 + Ubuntu 24.04.4 LTS installed and confirmed
