@@ -90,8 +90,41 @@ INT8 and BF16 arrays.
 Benchmark target: Google TPU v1 (256x256 INT8 systolic array, 28nm, 700MHz,
 92 TOPS, ~2.3 TOPS/W) — NOT RISC-V, it's a CISC coprocessor driven by a host
 CPU, but datatype-matched and fully documented in the 2017 ISCA paper.
-Use MLPerf-style workloads (ResNet-50, BERT layers) for comparison.
-Track TOPS/W, MXU utilisation %, roofline position in docs/metrics.md.
+Comparison is on normalized metrics (TOPS/W, MXU utilisation %, roofline
+position), not raw throughput — TPU v1 (28nm, datacenter-scale array) vs.
+our design (SKY130 130nm or FPGA, 4x4 array) differ by orders of
+magnitude in absolute terms for reasons that have nothing to do with
+architectural quality. State the SKY130-vs-28nm node gap explicitly
+whenever comparing.
+
+Workload: MLCommons MLPerf Tiny (github.com/mlcommons/tiny) — the actual
+industry-standard benchmark suite for this hardware class, with real
+published multi-chip results (decided 2026-10-04, see
+docs/design-notes.md):
+  1. Anomaly Detection (AD) first — pure fully-connected autoencoder (four
+     128-unit FC layers, 8-unit bottleneck, ToyADMOS dataset), i.e. a pure
+     stack of matrix-vector multiplies. Simplest possible GEMM-accelerator
+     workload; no convolution/addressing complexity to get right first.
+  2. Keyword Spotting (KWS) second, once convolution works — DS-CNN,
+     38.6K params, 2D depthwise-separable conv over an MFCC spectrogram
+     (Speech Commands v2). NOT a 1D conv over raw samples, despite the
+     original "1D CNN" framing — still GEMM-mappable the same way TPU v1
+     itself executes CNNs (via matrix multiply, not literal conv hardware).
+Real comparison points exist today in MLPerf Tiny v1.4's results sheet,
+including an FPGA entry (Andes AX27 on a Kintex-7 board): KWS 4.09ms,
+AD 0.84ms — direct precedent for an FPGA submission in this exact
+leaderboard. Track TOPS/W, MXU utilisation %, roofline position, and
+these two tasks' latency in docs/metrics.md.
+
+Still open (2026-10-04): RadioML (DeepSig, raw I/Q modulation
+classification) as a secondary/demo-only workload — genuinely matches
+the original "1D CNN" framing and has real FPGA accelerator papers
+(FINN, RFSoC) to point to, but no standardized cross-chip leaderboard
+like MLPerf Tiny has. FPGA board choice is deferred until resource
+estimates from the real accelerator design are in (Arty A7-35T is
+discontinued; A7-100T confirmed available new for $314 — see
+docs/design-notes.md). Energy (TOPS/W-equivalent) numbers from the
+MLPerf Tiny results sheet not yet pulled.
 
 ## ASIC Exploration (potential, added 2026-10-03)
 Scope isn't fixed — this is a potential exploration track, not a

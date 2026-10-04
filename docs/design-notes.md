@@ -334,3 +334,75 @@ installed elsewhere).
 `asic/*/runs/` is gitignored — a single run can be hundreds of MB
 (`regfile`'s was ~766MB) and is fully reproducible from `config.json` +
 the RTL.
+
+## 2026-10-04 — Benchmark workload decision: MLPerf Tiny (AD, then KWS)
+
+Reconsidered the original "1D CNN" framing (motivated by RadioML) against
+the actual goal: comparing against a chip we have no access to (TPU v1),
+on normalized metrics, with a real cross-vendor leaderboard to anchor to.
+
+**Why not a direct TPU v1 comparison.** No access to TPU v1 silicon, and
+even with access, raw-throughput comparison across a 28nm-vs-our-process
+gap and a 256x256-vs-4x4 array-size gap would be meaningless — the
+numbers differ by orders of magnitude for reasons unrelated to
+architecture quality. Comparison has to be on normalized metrics
+(TOPS/W, MXU utilisation %, roofline position), stated alongside the
+process-node gap explicitly, not hidden.
+
+**RadioML researched first.** Real dataset (DeepSig RadioML2016/2018),
+genuinely a 1D CNN over raw I/Q samples — the closest match to the
+original framing. Real FPGA accelerator papers exist (FINN streaming
+architectures, RFSoC implementations: ~30k classifications/sec, ~30us
+latency). But each paper picks its own model/quantization/FPGA — no
+standardized methodology, so "benchmark against RadioML" means
+comparing against one paper's specific numbers, not a leaderboard.
+
+**MLPerf Tiny is the actual industry-standard answer.** Real
+cross-vendor benchmark suite (MLCommons, 50+ organizations), with a
+published methodology and real multi-chip results. Checked the actual
+model architectures (ar5iv.org/abs/2106.07597) rather than assume:
+neither of its relevant tasks is a literal 1D-CNN-over-raw-samples —
+Keyword Spotting (DS-CNN, 38.6K params) is a 2D depthwise-separable CNN
+over an MFCC spectrogram, and Anomaly Detection (deep autoencoder,
+270KB) is pure fully-connected, no convolution at all. This moves away
+from the original "1D CNN" framing, but both are GEMM-mappable the same
+way TPU v1 itself executes CNNs (matrix multiply, not literal 1D/2D
+conv hardware) — arguably a *better* match to "what TPU v1 was actually
+benchmarked on" than a genuine 1D conv would be.
+
+**Decision: Anomaly Detection first, Keyword Spotting second.** AD is
+pure FC — literally a stack of matrix-vector multiplies, the simplest
+possible thing to map onto a MAC/systolic-array accelerator, with no
+convolution addressing complexity (im2col, strides) to get right
+before anything else works. KWS is the real-conv follow-up once that
+exists, and has the deeper comparison pool.
+
+**Real numbers already exist to compare against** — pulled from
+MLCommons' own MLPerf Tiny v1.4 results sheet (docs.google.com/spreadsheets,
+linked from mlcommons.org/benchmarks/inference-tiny):
+
+| Submitter | Hardware | KWS latency | AD latency |
+|---|---|---|---|
+| Qualcomm | Snapdragon 8 Elite Gen5 | 0.07 ms | 0.07 ms |
+| Renesas | Cortex-M85+M33 w/ Ethos-U55 NPU | 0.11 ms | 0.13 ms |
+| STMicroelectronics | NUCLEO-H7A3ZI-Q | 11.45 ms | 1.17 ms |
+| STMicroelectronics | NUCLEO-L4R5ZI-P | 43.40 ms | 4.79 ms |
+| DeepGate | Cortex-M7 (NUCLEO-H7A3ZI-Q) | 14.24 ms | 1.37 ms |
+| **Andes** | **AX27 on Kintex-7 FPGA (ADP-XC7K160/410)** | **4.09 ms** | **0.84 ms** |
+| Andes | AX46MPV on Xilinx Virtex UltraScale+ | 62.05 ms | 2.43 ms |
+
+The Andes FPGA entry is real precedent: an FPGA-based submission already
+exists in this exact leaderboard, so an eventual FPGA submission of our
+own isn't inventing a new comparison category. Energy/accuracy columns
+weren't populated in what was pulled — worth revisiting if TOPS/W
+comparison becomes the active work.
+
+**FPGA board, separately researched.** Arty A7-35T (CLAUDE.md's original
+target) is discontinued (DigiKey lists it obsolete); used units are
+scarcity-priced on eBay (~$225, *above* historical new MSRP). Arty
+A7-100T (same family, same form factor, bigger FPGA) confirmed
+available new direct from Digilent for $314. Our F4PGA Makefile already
+supports `arty_100` as a target with zero additional tooling work
+(`common.mk` already has `TARGET=arty_100 -> xc7a100t_test /
+xc7a100tcsg324-1`). Decision deliberately deferred: board choice should
+follow from the real accelerator's resource estimate, not precede it.
