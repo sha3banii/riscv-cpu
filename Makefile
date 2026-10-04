@@ -5,7 +5,8 @@
 #   make fpga TOP=regfile           #   (no PCF yet -- see note below)
 #   make fpga TOP=core PCF=x.pcf    # full synth->pack->place->route->bitstream,
 #                                   #   once TOP has a real PCF/XDC
-#   make asic                       # not yet implemented
+#   make asic                       # TOP defaults to alu; full RTL->GDSII
+#   make asic TOP=regfile           #   (SKY130, via OpenLane 2 / Nix)
 #   make clean
 #
 # Why synth+pack only by default: place/route need a PCF (pin-constraints
@@ -26,6 +27,12 @@
 # yours lives elsewhere:
 #   F4PGA_INSTALL_DIR  - F4PGA conda+arch-defs install root
 #   FPGA_FAM           - target FPGA family
+#
+# ASIC environment (installed per docs/design-notes.md's OpenLane/Nix
+# install entry). Each TOP needs an asic/<TOP>/config.json (VERILOG_FILES,
+# CLOCK_PORT if the design has a clock); see asic/alu/config.json.
+#   NIX_INSTALL_DIR  - Nix install root (almost always /nix)
+#   OPENLANE2_DIR    - openlane2 git checkout
 
 SHELL := /bin/bash
 .ONESHELL:
@@ -33,6 +40,8 @@ SHELL := /bin/bash
 
 export F4PGA_INSTALL_DIR ?= $(HOME)/opt/f4pga
 export FPGA_FAM          ?= xc7
+NIX_INSTALL_DIR          ?= /nix
+OPENLANE2_DIR            ?= $(HOME)/tools/openlane2
 TOP                      ?= alu
 
 DEVICE            := xc7a50t_test
@@ -95,11 +104,32 @@ fpga: check-fpga-env
 	symbiflow_write_bitstream -d $(BITSTREAM_DEVICE) -f $(TOP).fasm -p $(PARTNAME) -b $(TOP).bit
 	echo "Bitstream: $(BUILD_DIR)/$(TOP).bit"
 
+ASIC_DIR    := asic/$(TOP)
+ASIC_CONFIG := $(ASIC_DIR)/config.json
+
 check-asic-env:
-	echo "ERROR: ASIC flow not set up yet (OpenLane/OpenROAD install pending)."
-	exit 1
+	if [ ! -f "$(ASIC_CONFIG)" ]; then
+	  echo "ERROR: no $(ASIC_CONFIG). Known ASIC targets: alu regfile (see asic/*/config.json)"
+	  echo "  d_ff exists too, but hits a known PDN sizing issue -- see docs/design-notes.md."
+	  exit 1
+	fi
+	if [ ! -d "$(NIX_INSTALL_DIR)/var/nix" ]; then
+	  echo "ERROR: Nix not found at $(NIX_INSTALL_DIR). See the OpenLane/Nix install steps in docs/design-notes.md."
+	  exit 1
+	fi
+	if [ ! -d "$(OPENLANE2_DIR)" ]; then
+	  echo "ERROR: openlane2 checkout not found at $(OPENLANE2_DIR)."
+	  echo "  git clone https://github.com/efabless/openlane2 $(OPENLANE2_DIR)"
+	  exit 1
+	fi
+	echo "check-asic-env: OK (TOP=$(TOP), OPENLANE2_DIR=$(OPENLANE2_DIR))"
 
 asic: check-asic-env
+	. "$(NIX_INSTALL_DIR)/var/nix/profiles/default/etc/profile.d/nix-daemon.sh"
+	cd $(OPENLANE2_DIR)
+	nix-shell --run "openlane $(CURDIR)/$(ASIC_CONFIG)"
+	LATEST_RUN=$$(ls -td $(CURDIR)/$(ASIC_DIR)/runs/*/ | head -1)
+	echo "GDS: $${LATEST_RUN}final/gds/$(TOP).gds"
 
 clean:
 	rm -rf build

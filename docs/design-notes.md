@@ -289,3 +289,48 @@ passing: `regfile`'s VPR packing step retried several times
 the 32 `gen_regs` instances) before succeeding — not a bug, just VPR's
 normal clustering heuristic working harder on a 32-way structure; worth
 knowing if a future build seems to hang rather than fail.
+
+## 2026-10-04 — OpenLane 2 / Nix installed, ASIC flow proven end-to-end
+
+**Install.** Nix (Determinate Systems installer, with OpenLane's own
+binary cache pre-configured) + a git checkout of `efabless/openlane2` at
+`~/tools/openlane2`. Plain `pip install openlane` is explicitly not
+supported by OpenLane's own docs ("version mismatches" against the
+pinned OpenROAD/Magic/Netgen/KLayout versions) — Nix is the real
+supported path on Linux, not a preference call.
+
+**Proven against OpenLane's own smoke test first** (`openlane
+--smoke-test`, full RTL-to-GDSII on a bundled reference design): DRC,
+LVS, and Antenna all passed. Confirms the toolchain works before
+trusting it against our own RTL — same discipline as the FPGA side.
+
+**Against our own RTL** (`asic/<module>/config.json`, SKY130, via
+`openlane <config.json>` inside `nix-shell`):
+- **`alu`** (no `CLOCK_PORT` needed — purely combinational): clean pass,
+  DRC + LVS + Antenna all ✅. This is now the default `make asic` target,
+  same role `alu` plays for `make fpga`.
+- **`regfile`** (`d_ff.sv` + `regfile.sv`, `CLOCK_PORT=clk_i`): DRC and
+  LVS passed; **Antenna failed**, even after OpenLane's automatic
+  diode-insertion repair step ran. A real, known class of manufacturing
+  concern (charge buildup on long floating metal before it reaches a
+  protected gate) — not investigated further yet, since this is a
+  pipeclean exercise, not a tapeout. Worth revisiting (routing/antenna
+  rule tuning) if this project ever targets a real shuttle.
+- **`d_ff`** alone: hit `PDN-0185: Insufficient width` — the default
+  floorplan auto-sizing for a single 1-bit flip-flop is too small to
+  legally fit a power-distribution-network strap. A genuine minimum-
+  geometry corner case for trivially small designs, not a real
+  blocker — fixable with an explicit `DIE_AREA` override, not done since
+  `regfile` already exercises the same cells at a usable size.
+
+**Top-level `Makefile`**, `make asic [TOP=<module>]`: mirrors `make fpga`
+exactly — a `check-asic-env` prerequisite validates Nix and the
+`openlane2` checkout exist before running anything, then `nix-shell
+--run "openlane <config>"` runs the real flow and the final GDS path is
+printed. `NIX_INSTALL_DIR`/`OPENLANE2_DIR` follow the same `export ?=`
+pattern as the FPGA env vars (defaults match this install; override if
+installed elsewhere).
+
+`asic/*/runs/` is gitignored — a single run can be hundreds of MB
+(`regfile`'s was ~766MB) and is fully reproducible from `config.json` +
+the RTL.

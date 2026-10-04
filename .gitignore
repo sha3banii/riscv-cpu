@@ -24,6 +24,7 @@ obj_dir/
 *.hex
 !sim/progs/*.hex
 build/
+asic/*/runs/
 
 # OS/editor cruft
 .vscode/

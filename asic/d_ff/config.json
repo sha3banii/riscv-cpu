@@ -1,0 +1,6 @@
+{
+    "DESIGN_NAME": "d_ff",
+    "VERILOG_FILES": ["dir::../../rtl/d_ff.sv"],
+    "CLOCK_PORT": "clk_i",
+    "CLOCK_PERIOD": 10
+}

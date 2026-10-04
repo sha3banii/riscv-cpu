@@ -1,0 +1,4 @@
+{
+    "DESIGN_NAME": "alu",
+    "VERILOG_FILES": ["dir::../../rtl/alu.sv"]
+}
