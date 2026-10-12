@@ -406,3 +406,61 @@ supports `arty_100` as a target with zero additional tooling work
 (`common.mk` already has `TARGET=arty_100 -> xc7a100t_test /
 xc7a100tcsg324-1`). Decision deliberately deferred: board choice should
 follow from the real accelerator's resource estimate, not precede it.
+
+## 2026-10-12 — Branches (BEQ/BNE/BLT/BGE/BLTU/BGEU)
+
+First instruction class that gives `pc_next` a second possible source —
+everything before this was straight-line `pc + 4`, always.
+
+**Architecture decision: branches reuse the ALU, no dedicated
+comparator.** This was deliberately left open in `alu.sv`'s own design
+notes ("not yet decided whether the ALU exposes [flags] directly or a
+separate comparator handles branches"). Resolved by noting `alu.sv`
+already has everything needed: `BEQ`/`BNE` map to `ALU_SUB` (equal <=>
+result is zero), `BLT`/`BGE` to `ALU_SLT`, `BLTU`/`BGEU` to `ALU_SLTU`
+(result is 0 or 1 — nonzero means "true"). `decoder.sv` picks the op;
+`core.sv` reads `alu_result` and a `branch_taken_on_zero_o` bit from the
+decoder to get taken/not-taken. No new comparator hardware, and it
+reuses comparison logic that already exists rather than duplicating it.
+
+**`decoder.sv`**: new `OPCODE_B_TYPE` (`1100011`), new outputs `branch_o`
+and `branch_taken_on_zero_o`. `imm_o` is now opcode-dependent (I-type
+sign-extend vs. B-type reassembly), split into `imm_itype`/`imm_btype`
+wires muxed by opcode, since a signal can't have two drivers. funct3
+010/011 under this opcode are reserved (not valid branches) — `branch_o`
+stays 0 there, same safe-default philosophy as the unimplemented-opcode
+case. Verified against the official bit layout (not memory) before
+writing: `instr[31]=imm[12]`, `instr[30:25]=imm[10:5]`,
+`instr[11:8]=imm[4:1]`, `instr[7]=imm[11]`, `imm[0]` always 0 (branch
+targets are 2-byte aligned, same alignment argument as `imem.sv`'s
+dropped `addr_i[1:0]`, one bit instead of two here).
+
+Also worth noting, caught while writing `tb_decoder.sv`'s branch tests:
+`rd_o` (`instr_i[11:7]`) still decodes to a real value for B-type
+instructions, since that bit range overlaps `imm[4:1]`/`imm[11]` — same
+"deterministic garbage, harmless because unused" situation as R-type's
+`imm_o`, just the other field this time. `reg_we_o=0` for every branch
+regardless, so nothing ever reads it.
+
+**`core.sv`**: `alu_is_zero = (alu_result == 0)`, `branch_taken = branch
+&& (branch_taken_on_zero ? alu_is_zero : !alu_is_zero)`, `pc_next =
+branch_taken ? (pc + imm) : (pc + 4)`. Also gained an `INIT_FILE`
+parameter passed through to `imem`, so testbenches other than
+`tb_core.sv` can load a different program without touching `imem.sv`'s
+own default.
+
+**Verification.** `tb_decoder.sv`: all six branches plus both reserved
+funct3 encodings, against hand-computed real B-type encodings (not
+guessed) — confirms the bit-layout reassembly and the SUB/SLT/SLTU +
+`branch_taken_on_zero_o` mapping are both correct. `tb_core_branch.sv`
+(new, `sim/progs/branch_test.hex`): a real loop — `x1` sums `5+4+3+2+1`
+via a backward `BNE`, which can only come out to 15 if the branch was
+actually taken 4 times and correctly not-taken on the 5th check. A
+single straight-line program (like `tb_core.sv`'s) couldn't distinguish
+working taken/not-taken logic from logic that's silently always one or
+the other — this is why a second, loop-shaped program was worth adding
+rather than extending the first one.
+
+**Not yet done**: JAL/JALR (unconditional jumps — different, worse
+immediate scrambling, and they write `pc+4` into `rd`, which needs a new
+mux on `regfile`'s write data). Loads and stores also still unimplemented.

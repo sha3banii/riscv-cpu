@@ -6,11 +6,11 @@
 // are actually stateful — the PC register and regfile's internal
 // flip-flops.
 //
-// Supports only what decoder.sv supports: R-type and I-type ALU
-// instructions. No branches, jumps, loads, or stores yet, so the PC
-// always just advances by 4 every cycle — there is no other source of
-// a next-PC value to choose between.
-module core (
+// Supports what decoder.sv supports: R-type/I-type ALU instructions and
+// B-type branches. No jumps, loads, or stores yet.
+module core #(
+    parameter INIT_FILE = "progs/basic_test.hex"  // passed through to imem
+) (
     input logic clk_i,
     input logic rst_ni
 );
@@ -23,10 +23,14 @@ module core (
   logic        reg_we;
   logic        alu_src_b;
   logic [3:0]  alu_op;
+  logic        branch;
+  logic        branch_taken_on_zero;
 
   logic [31:0] rdata1, rdata2;
   logic [31:0] alu_b;
   logic [31:0] alu_result;
+  logic        alu_is_zero;
+  logic        branch_taken;
 
   // --- Fetch ---
   // The PC register is just a 32-bit d_ff, always enabled: it always
@@ -40,23 +44,30 @@ module core (
       .q_o    (pc)
   );
 
-  assign pc_next = pc + 32'd4;
+  // branch_taken decides between the two possible next-PC sources; see
+  // the comment above u_decoder for why the zero-check's sense flips
+  // between the SUB-based and SLT-based branch comparisons.
+  assign alu_is_zero   = (alu_result == 32'b0);
+  assign branch_taken  = branch && (branch_taken_on_zero ? alu_is_zero : !alu_is_zero);
+  assign pc_next       = branch_taken ? (pc + imm) : (pc + 32'd4);
 
-  imem u_imem (
+  imem #(.INIT_FILE(INIT_FILE)) u_imem (
       .addr_i  (pc),
       .instr_o (instr)
   );
 
   // --- Decode ---
   decoder u_decoder (
-      .instr_i     (instr),
-      .rs1_o       (rs1),
-      .rs2_o       (rs2),
-      .rd_o        (rd),
-      .imm_o       (imm),
-      .reg_we_o    (reg_we),
-      .alu_src_b_o (alu_src_b),
-      .alu_op_o    (alu_op)
+      .instr_i                (instr),
+      .rs1_o                  (rs1),
+      .rs2_o                  (rs2),
+      .rd_o                   (rd),
+      .imm_o                  (imm),
+      .reg_we_o               (reg_we),
+      .alu_src_b_o            (alu_src_b),
+      .alu_op_o               (alu_op),
+      .branch_o               (branch),
+      .branch_taken_on_zero_o (branch_taken_on_zero)
   );
 
   // --- Register read (and, at the bottom of this same cycle, writeback) ---

@@ -1,12 +1,18 @@
 `timescale 1ns / 1ps
 
-// Decodes R-type and I-type ALU instructions only (ADD/SUB/AND/OR/XOR/
-// SLL/SRL/SRA/SLT/SLTU and their *I immediate forms). Loads, stores,
-// branches, jumps, and U-type instructions are not yet implemented: any
+// Decodes R-type, I-type ALU, and B-type (branch) instructions. Loads,
+// stores, jumps, and U-type instructions are not yet implemented: any
 // other opcode falls into the default case below, which holds reg_we_o
-// low. That is deliberate, not an oversight — it means the core will do
-// nothing (not something wrong) when it meets an instruction it doesn't
-// understand yet, instead of silently writing garbage to a register.
+// and branch_o low. That is deliberate, not an oversight — it means the
+// core will do nothing (not something wrong) when it meets an
+// instruction it doesn't understand yet, instead of silently writing a
+// register or branching somewhere incorrect.
+//
+// Branches reuse the ALU rather than a dedicated comparator: BEQ/BNE map
+// to ALU_SUB (equal <=> result is zero), BLT/BGE to ALU_SLT, and
+// BLTU/BGEU to ALU_SLTU (result is 0 or 1; nonzero means "true"). See
+// branch_taken_on_zero_o below for how the taken/not-taken decision
+// reads that result.
 module decoder (
     input  logic [31:0] instr_i,
 
@@ -17,7 +23,13 @@ module decoder (
 
     output logic        reg_we_o,     // 1 = this instruction writes rd
     output logic        alu_src_b_o,  // 0 = ALU b operand is rs2, 1 = imm_o
-    output logic [3:0]  alu_op_o      // matches rtl/alu.sv's op_i encoding
+    output logic [3:0]  alu_op_o,     // matches rtl/alu.sv's op_i encoding
+
+    output logic        branch_o,               // 1 = this is a branch
+    output logic        branch_taken_on_zero_o   // 1 = taken when ALU result
+                                                  // is zero, 0 = taken when
+                                                  // nonzero (meaningless
+                                                  // when branch_o is 0)
 );
 
   // These five bit positions are fixed across every RV32I instruction
@@ -38,11 +50,30 @@ module decoder (
   // I-type immediate: sign-extend the 12-bit field at instr_i[31:20].
   // For SLLI/SRLI/SRAI this also happens to land the correct 5-bit shift
   // amount in imm_o[4:0] — alu.sv already masks shifts to b_i[4:0], so no
-  // separate shift-immediate decode is needed.
-  assign imm_o = {{20{instr_i[31]}}, instr_i[31:20]};
+  // separate shift-immediate decode is needed. Meaningless (but harmless)
+  // for R-type, same as before.
+  logic [31:0] imm_itype;
+  assign imm_itype = {{20{instr_i[31]}}, instr_i[31:20]};
+
+  // B-type immediate: the bits are scattered across the instruction
+  // (rs1/rs2/funct3/opcode stay in the same positions as every other
+  // format, so the immediate gets split into whatever's left over).
+  // instr_i[31]=imm[12], instr_i[7]=imm[11], instr_i[30:25]=imm[10:5],
+  // instr_i[11:8]=imm[4:1]. imm[0] is never stored — branch targets are
+  // always 2-byte aligned, so it's always 0 by construction.
+  logic [31:0] imm_btype;
+  assign imm_btype = {{19{instr_i[31]}}, instr_i[31], instr_i[7],
+                       instr_i[30:25], instr_i[11:8], 1'b0};
+
+  // imm_o carries whichever decode is relevant to the current
+  // instruction's opcode; neither path is evaluated by anything that
+  // doesn't ask for it (R-type's alu_src_b_o=0 means imm_itype is never
+  // selected into the ALU, for instance).
+  assign imm_o = (opcode == OPCODE_B_TYPE) ? imm_btype : imm_itype;
 
   localparam logic [6:0] OPCODE_R_TYPE = 7'b0110011;
   localparam logic [6:0] OPCODE_I_TYPE = 7'b0010011;
+  localparam logic [6:0] OPCODE_B_TYPE = 7'b1100011;
 
   // alu_op_o values, copied from rtl/alu.sv so the two files can't drift
   // silently out of sync if alu.sv's encoding ever changes.
@@ -62,6 +93,8 @@ module decoder (
     reg_we_o    = 1'b0;
     alu_src_b_o = 1'b0;
     alu_op_o    = ALU_ADD;
+    branch_o               = 1'b0;
+    branch_taken_on_zero_o = 1'b1;  // arbitrary; irrelevant while branch_o=0
 
     case (opcode)
       OPCODE_R_TYPE: begin
@@ -94,8 +127,32 @@ module decoder (
         endcase
       end
 
+      OPCODE_B_TYPE: begin
+        reg_we_o    = 1'b0;  // branches never write a register
+        alu_src_b_o = 1'b0;  // compare rs1 vs rs2 (registers), not imm_o
+        branch_o    = 1'b1;
+        // funct3 selects which comparison, and separately which ALU
+        // result value ("taken") means: for BEQ/BNE the ALU computes
+        // rs1-rs2 (ALU_SUB), and equal means that result is exactly
+        // zero. For BLT/BGE/BLTU/BGEU the ALU computes a 1-bit less-than
+        // result (ALU_SLT/ALU_SLTU), so "true" means the result is
+        // nonzero, not zero — opposite sense from the SUB case.
+        case (funct3)
+          3'b000: begin alu_op_o = ALU_SUB;  branch_taken_on_zero_o = 1'b1; end  // BEQ
+          3'b001: begin alu_op_o = ALU_SUB;  branch_taken_on_zero_o = 1'b0; end  // BNE
+          3'b100: begin alu_op_o = ALU_SLT;  branch_taken_on_zero_o = 1'b0; end  // BLT
+          3'b101: begin alu_op_o = ALU_SLT;  branch_taken_on_zero_o = 1'b1; end  // BGE
+          3'b110: begin alu_op_o = ALU_SLTU; branch_taken_on_zero_o = 1'b0; end  // BLTU
+          3'b111: begin alu_op_o = ALU_SLTU; branch_taken_on_zero_o = 1'b1; end  // BGEU
+          default: begin
+            // funct3 010/011 are reserved — not valid branch encodings.
+            branch_o = 1'b0;
+          end
+        endcase
+      end
+
       default: begin
-        // Not yet implemented: loads, stores, branches, jumps, U-type.
+        // Not yet implemented: loads, stores, jumps, U-type.
         reg_we_o = 1'b0;
       end
     endcase
