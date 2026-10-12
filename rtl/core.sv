@@ -6,8 +6,8 @@
 // are actually stateful — the PC register and regfile's internal
 // flip-flops.
 //
-// Supports what decoder.sv supports: R-type/I-type ALU instructions and
-// B-type branches. No jumps, loads, or stores yet.
+// Supports what decoder.sv supports: R-type/I-type ALU instructions,
+// B-type branches, and JAL/JALR jumps. No loads or stores yet.
 module core #(
     parameter INIT_FILE = "progs/basic_test.hex"  // passed through to imem
 ) (
@@ -25,12 +25,15 @@ module core #(
   logic [3:0]  alu_op;
   logic        branch;
   logic        branch_taken_on_zero;
+  logic        jal;
+  logic        jalr;
 
   logic [31:0] rdata1, rdata2;
   logic [31:0] alu_b;
   logic [31:0] alu_result;
   logic        alu_is_zero;
   logic        branch_taken;
+  logic [31:0] pc_plus_4;
 
   // --- Fetch ---
   // The PC register is just a 32-bit d_ff, always enabled: it always
@@ -44,12 +47,22 @@ module core #(
       .q_o    (pc)
   );
 
-  // branch_taken decides between the two possible next-PC sources; see
-  // the comment above u_decoder for why the zero-check's sense flips
-  // between the SUB-based and SLT-based branch comparisons.
-  assign alu_is_zero   = (alu_result == 32'b0);
-  assign branch_taken  = branch && (branch_taken_on_zero ? alu_is_zero : !alu_is_zero);
-  assign pc_next       = branch_taken ? (pc + imm) : (pc + 32'd4);
+  // branch_taken decides between the two possible next-PC sources for a
+  // branch; see the comment above u_decoder for why the zero-check's
+  // sense flips between the SUB-based and SLT-based branch comparisons.
+  assign alu_is_zero  = (alu_result == 32'b0);
+  assign branch_taken = branch && (branch_taken_on_zero ? alu_is_zero : !alu_is_zero);
+  assign pc_plus_4     = pc + 32'd4;
+
+  // Four possible next-PC sources, in priority order: JALR's target is
+  // (rs1+imm) with bit 0 cleared — already sitting in alu_result, since
+  // decoder.sv set the ALU up to compute exactly that sum. JAL and a
+  // taken branch both target pc+imm (just a different imm_o, already
+  // selected correctly by decoder.sv based on opcode). Otherwise, the
+  // ordinary pc+4.
+  assign pc_next = jalr                ? {alu_result[31:1], 1'b0} :
+                   (jal || branch_taken) ? (pc + imm)              :
+                   pc_plus_4;
 
   imem #(.INIT_FILE(INIT_FILE)) u_imem (
       .addr_i  (pc),
@@ -67,7 +80,9 @@ module core #(
       .alu_src_b_o            (alu_src_b),
       .alu_op_o               (alu_op),
       .branch_o               (branch),
-      .branch_taken_on_zero_o (branch_taken_on_zero)
+      .branch_taken_on_zero_o (branch_taken_on_zero),
+      .jal_o                  (jal),
+      .jalr_o                 (jalr)
   );
 
   // --- Register read (and, at the bottom of this same cycle, writeback) ---
@@ -80,7 +95,10 @@ module core #(
       .rst_ni   (rst_ni),
       .we_i     (reg_we),
       .waddr_i  (rd),
-      .wdata_i  (alu_result),
+      // JAL/JALR write the return address (pc+4), not the ALU's result
+      // — the ALU is either unused (JAL) or busy computing JALR's own
+      // jump target (rs1+imm), neither of which belongs in rd.
+      .wdata_i  ((jal || jalr) ? pc_plus_4 : alu_result),
       .raddr1_i (rs1),
       .rdata1_o (rdata1),
       .raddr2_i (rs2),

@@ -1,18 +1,23 @@
 `timescale 1ns / 1ps
 
-// Decodes R-type, I-type ALU, and B-type (branch) instructions. Loads,
-// stores, jumps, and U-type instructions are not yet implemented: any
-// other opcode falls into the default case below, which holds reg_we_o
-// and branch_o low. That is deliberate, not an oversight — it means the
-// core will do nothing (not something wrong) when it meets an
-// instruction it doesn't understand yet, instead of silently writing a
-// register or branching somewhere incorrect.
+// Decodes R-type, I-type ALU, B-type (branch), and now JAL/JALR (jump)
+// instructions. Loads, stores, and U-type instructions are not yet
+// implemented: any other opcode falls into the default case below,
+// which holds reg_we_o/branch_o/jal_o/jalr_o low. That is deliberate,
+// not an oversight — it means the core will do nothing (not something
+// wrong) when it meets an instruction it doesn't understand yet.
 //
 // Branches reuse the ALU rather than a dedicated comparator: BEQ/BNE map
 // to ALU_SUB (equal <=> result is zero), BLT/BGE to ALU_SLT, and
 // BLTU/BGEU to ALU_SLTU (result is 0 or 1; nonzero means "true"). See
 // branch_taken_on_zero_o below for how the taken/not-taken decision
 // reads that result.
+//
+// JALR's jump target (rs1 + imm) reuses the ALU too — it's exactly the
+// same ADD an ordinary I-type instruction would do, so alu_src_b_o/
+// alu_op_o are set the same way as ADDI. JAL needs no ALU at all (its
+// target is pc + imm, independent of any register) — core.sv computes
+// both jump targets, this module only decodes which case applies.
 module decoder (
     input  logic [31:0] instr_i,
 
@@ -26,10 +31,14 @@ module decoder (
     output logic [3:0]  alu_op_o,     // matches rtl/alu.sv's op_i encoding
 
     output logic        branch_o,               // 1 = this is a branch
-    output logic        branch_taken_on_zero_o   // 1 = taken when ALU result
+    output logic        branch_taken_on_zero_o,  // 1 = taken when ALU result
                                                   // is zero, 0 = taken when
                                                   // nonzero (meaningless
                                                   // when branch_o is 0)
+
+    output logic        jal_o,   // 1 = JAL  (target = pc + imm_o)
+    output logic        jalr_o   // 1 = JALR (target = alu_result with
+                                  // bit 0 cleared; alu_result = rs1+imm_o)
 );
 
   // These five bit positions are fixed across every RV32I instruction
@@ -65,15 +74,34 @@ module decoder (
   assign imm_btype = {{19{instr_i[31]}}, instr_i[31], instr_i[7],
                        instr_i[30:25], instr_i[11:8], 1'b0};
 
+  // J-type immediate (JAL only — JALR is I-type shaped and reuses
+  // imm_itype above): scattered even more than B-type's. instr_i[31]=
+  // imm[20], instr_i[19:12]=imm[19:12], instr_i[20]=imm[11],
+  // instr_i[30:21]=imm[10:1]. imm[0] is implicit zero, same alignment
+  // argument as branches.
+  logic [31:0] imm_jtype;
+  assign imm_jtype = {{11{instr_i[31]}}, instr_i[31], instr_i[19:12],
+                       instr_i[20], instr_i[30:21], 1'b0};
+
   // imm_o carries whichever decode is relevant to the current
   // instruction's opcode; neither path is evaluated by anything that
   // doesn't ask for it (R-type's alu_src_b_o=0 means imm_itype is never
-  // selected into the ALU, for instance).
-  assign imm_o = (opcode == OPCODE_B_TYPE) ? imm_btype : imm_itype;
+  // selected into the ALU, for instance). JALR falls into the imm_itype
+  // default case below since its immediate layout is the ordinary
+  // I-type one.
+  always_comb begin
+    case (opcode)
+      OPCODE_B_TYPE: imm_o = imm_btype;
+      OPCODE_JAL:    imm_o = imm_jtype;
+      default:       imm_o = imm_itype;
+    endcase
+  end
 
   localparam logic [6:0] OPCODE_R_TYPE = 7'b0110011;
   localparam logic [6:0] OPCODE_I_TYPE = 7'b0010011;
   localparam logic [6:0] OPCODE_B_TYPE = 7'b1100011;
+  localparam logic [6:0] OPCODE_JAL    = 7'b1101111;
+  localparam logic [6:0] OPCODE_JALR   = 7'b1100111;
 
   // alu_op_o values, copied from rtl/alu.sv so the two files can't drift
   // silently out of sync if alu.sv's encoding ever changes.
@@ -95,6 +123,8 @@ module decoder (
     alu_op_o    = ALU_ADD;
     branch_o               = 1'b0;
     branch_taken_on_zero_o = 1'b1;  // arbitrary; irrelevant while branch_o=0
+    jal_o                  = 1'b0;
+    jalr_o                 = 1'b0;
 
     case (opcode)
       OPCODE_R_TYPE: begin
@@ -151,8 +181,31 @@ module decoder (
         endcase
       end
 
+      OPCODE_JAL: begin
+        // Target = pc + imm_o (computed in core.sv); writes pc+4 into
+        // rd. The ALU is unused here — alu_src_b_o/alu_op_o stay at
+        // their defaults above, same "don't care, left harmless"
+        // situation as R-type's imm_o.
+        reg_we_o = 1'b1;
+        jal_o    = 1'b1;
+      end
+
+      OPCODE_JALR: begin
+        // Target = (rs1 + imm_o) with bit 0 cleared; core.sv reads that
+        // sum straight off alu_result, since this is set up exactly
+        // like an ordinary ADDI. Writes pc+4 into rd, same as JAL.
+        if (funct3 == 3'b000) begin
+          reg_we_o    = 1'b1;
+          alu_src_b_o = 1'b1;     // ALU b operand = imm_o
+          alu_op_o    = ALU_ADD;  // alu_result = rs1 + imm_o
+          jalr_o      = 1'b1;
+        end
+        // else: funct3 != 000 is not a valid JALR encoding; reg_we_o
+        // and jalr_o stay at their safe defaults (0).
+      end
+
       default: begin
-        // Not yet implemented: loads, stores, jumps, U-type.
+        // Not yet implemented: loads, stores, U-type.
         reg_we_o = 1'b0;
       end
     endcase

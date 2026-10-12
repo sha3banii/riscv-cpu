@@ -464,3 +464,59 @@ rather than extending the first one.
 **Not yet done**: JAL/JALR (unconditional jumps — different, worse
 immediate scrambling, and they write `pc+4` into `rd`, which needs a new
 mux on `regfile`'s write data). Loads and stores also still unimplemented.
+
+## 2026-10-12 — Jumps (JAL, JALR)
+
+Verified J-type's bit layout against the official spec before writing
+anything — good thing: one search result claimed JAL's opcode was
+`1110111`, which is self-contradictory with the `0x6F` it also claimed
+in the same sentence. Confirmed against docs.riscv.org directly: JAL is
+`1101111` (0x6F), JALR is `1100111` (0x67) + `funct3=000`.
+
+**JAL** (J-type, target = pc + imm): no ALU involvement at all — the
+target doesn't depend on any register. **JALR** (I-type, target =
+(rs1+imm) with bit 0 forced to 0): reuses the ALU exactly the way an
+ordinary `ADDI` would (`alu_src_b_o=1`, `alu_op_o=ALU_ADD`), so
+`alu_result` already holds `rs1+imm` with zero new ALU logic — the
+third time this project has reused the ALU for something other than
+"compute a value to write to a register" (branches were the first;
+this and JALR's target calc specifically are the second).
+
+**The one genuinely new piece: both instructions write `pc+4` into
+`rd`, not the ALU's result.** Every instruction before this wrote
+`alu_result` to `regfile`. Added a new mux on `regfile`'s `wdata_i`:
+`(jal || jalr) ? pc_plus_4 : alu_result`. `core.sv`'s `pc_next` is now a
+3-way priority mux: JALR's target (from `alu_result`, bit 0 cleared) >
+JAL or a taken branch (both target `pc+imm`, just a different `imm_o`
+already selected by `decoder.sv`) > ordinary `pc+4`.
+
+**Decode curiosity, same pattern as before**: J-type has no `rs1`/`rs2`
+fields at all — those bit ranges are entirely repurposed for the
+scattered immediate. `decoder.sv`'s unconditional `rs1_o`/`rs2_o`
+assigns produce real-but-meaningless values for JAL, same "harmless
+because unused" situation as R-type's `imm_o` and B-type's `rd_o`.
+
+`imm_o`'s opcode-based mux is now 3-way (I-type default / B-type /
+J-type) — moved from a continuous-assign ternary to a small dedicated
+`always_comb` `case`, since a ternary chain for three options was
+getting harder to read than a `case`. JALR deliberately falls into the
+I-type default bucket for its immediate, since its layout is the
+ordinary contiguous one — no J-type decode needed for it at all.
+
+**Verification**, same two-level split as branches:
+- `tb_decoder.sv`: both JAL (including one negative-offset case to
+  exercise the 21-bit sign extension) and JALR, plus an invalid
+  `funct3` under the JALR opcode (reserved, same philosophy as the
+  branch `funct3` 010/011 case) — all against hand-computed real
+  encodings, not guessed.
+- `tb_core_jump.sv` (new, `sim/progs/jump_test.hex`): a real call/return
+  — `JAL` into a "function," which does something, then `JALR` back.
+  The return `JALR` deliberately uses `JALR x0, 1(x1)` where `x1=4`
+  (even): the raw sum `4+1=5` is odd, so landing correctly on address 4
+  only happens if bit 0 is actually being cleared, not coincidentally
+  already zero. Confirms `JAL` saves the right return address AND
+  `JALR` computes and lands on the right target, together, in the
+  pattern a real compiler would actually generate.
+
+**Not yet done**: loads and stores are the only RV32I base instructions
+left unimplemented.
