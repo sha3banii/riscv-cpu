@@ -7,7 +7,7 @@
 // flip-flops.
 //
 // Supports what decoder.sv supports: R-type/I-type ALU instructions,
-// B-type branches, and JAL/JALR jumps. No loads or stores yet.
+// B-type branches, JAL/JALR jumps, and now LOAD/STORE.
 module core #(
     parameter INIT_FILE = "progs/basic_test.hex"  // passed through to imem
 ) (
@@ -27,6 +27,10 @@ module core #(
   logic        branch_taken_on_zero;
   logic        jal;
   logic        jalr;
+  logic        mem_read;
+  logic        mem_write;
+  logic [1:0]  mem_size;
+  logic        mem_load_unsigned;
 
   logic [31:0] rdata1, rdata2;
   logic [31:0] alu_b;
@@ -34,6 +38,8 @@ module core #(
   logic        alu_is_zero;
   logic        branch_taken;
   logic [31:0] pc_plus_4;
+  logic [31:0] dmem_rdata;
+  logic [31:0] load_data;
 
   // --- Fetch ---
   // The PC register is just a 32-bit d_ff, always enabled: it always
@@ -82,7 +88,11 @@ module core #(
       .branch_o               (branch),
       .branch_taken_on_zero_o (branch_taken_on_zero),
       .jal_o                  (jal),
-      .jalr_o                 (jalr)
+      .jalr_o                 (jalr),
+      .mem_read_o             (mem_read),
+      .mem_write_o            (mem_write),
+      .mem_size_o             (mem_size),
+      .mem_load_unsigned_o    (mem_load_unsigned)
   );
 
   // --- Register read (and, at the bottom of this same cycle, writeback) ---
@@ -98,7 +108,7 @@ module core #(
       // JAL/JALR write the return address (pc+4), not the ALU's result
       // — the ALU is either unused (JAL) or busy computing JALR's own
       // jump target (rs1+imm), neither of which belongs in rd.
-      .wdata_i  ((jal || jalr) ? pc_plus_4 : alu_result),
+      .wdata_i  ((jal || jalr) ? pc_plus_4 : (mem_read ? load_data : alu_result)),
       .raddr1_i (rs1),
       .rdata1_o (rdata1),
       .raddr2_i (rs2),
@@ -117,9 +127,37 @@ module core #(
       .result_o (alu_result)
   );
 
+  // --- Memory ---
+  // Effective address (rs1+imm) is alu_result — decoder.sv already set
+  // the ALU up to compute exactly that for both LOAD and STORE. The
+  // value a store writes is always rs2 (S-type keeps rs2 in the
+  // standard position), never the ALU's result.
+  dmem u_dmem (
+      .clk_i   (clk_i),
+      .addr_i  (alu_result),
+      .we_i    (mem_write),
+      .wdata_i (rdata2),
+      .size_i  (mem_size),
+      .rdata_o (dmem_rdata)
+  );
+
+  // dmem returns raw, zero-filled bits; whether a load sign-extends
+  // (LB/LH) or zero-extends (LBU/LHU) is an ISA-level decision decoder.sv
+  // already made (mem_load_unsigned), not something memory itself knows.
+  always_comb begin
+    case (mem_size)
+      2'b00: load_data = mem_load_unsigned ? {24'b0, dmem_rdata[7:0]}
+                                            : {{24{dmem_rdata[7]}}, dmem_rdata[7:0]};
+      2'b01: load_data = mem_load_unsigned ? {16'b0, dmem_rdata[15:0]}
+                                            : {{16{dmem_rdata[15]}}, dmem_rdata[15:0]};
+      default: load_data = dmem_rdata;  // word: already the full 32 bits
+    endcase
+  end
+
   // --- Writeback ---
-  // alu_result and reg_we already feed regfile's write port above
-  // (wdata_i, we_i) — writeback isn't a separate step in time here, it's
-  // just where this single cycle's combinational chain ends up.
+  // alu_result/load_data/pc_plus_4 and reg_we already feed regfile's
+  // write port above (wdata_i, we_i) — writeback isn't a separate step
+  // in time here, it's just where this single cycle's combinational
+  // chain ends up.
 
 endmodule

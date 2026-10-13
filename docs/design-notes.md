@@ -520,3 +520,69 @@ ordinary contiguous one — no J-type decode needed for it at all.
 
 **Not yet done**: loads and stores are the only RV32I base instructions
 left unimplemented.
+
+## 2026-10-12 — Loads and stores (LB/LH/LW/LBU/LHU, SB/SH/SW)
+
+Verified S-type's bit layout and the LOAD/STORE opcodes/funct3 values
+against the official spec before writing anything, same discipline as
+branches and jumps.
+
+**New module: `rtl/dmem.sv`** — the first memory in this project that's
+both readable and writable, and the first with real byte-level
+addressing (`imem.sv` only ever reads whole aligned words). Combinational
+read (same simplification as `imem.sv`), synchronous write (same timing
+as `regfile`'s flip-flops). Deliberately has no `rst_ni` at all: unlike
+`regfile` or the PC, there's no architectural requirement for memory
+contents to reset to anything — real RAM is undefined until written,
+and giving it a reset would be modeling something that isn't true.
+`size_i` (00/01/10 = byte/halfword/word) is passed straight through from
+`funct3[1:0]` with no translation — `LB`/`LH`/`LW`'s `funct3` already
+happens to encode size in exactly that position.
+
+**A real new technique: write masking.** A byte store must not disturb
+its neighboring bytes — `always_ff` only assigns the specific byte(s) an
+access actually touches, nothing else. Verified directly in
+`tb_dmem.sv` before touching `decoder.sv`/`core.sv` at all: write a known
+word, overwrite one byte (or halfword) in the middle, confirm only the
+targeted bytes changed. Also verified little-endian byte ordering
+explicitly (byte 0 is the least-significant byte) — caught one bug in my
+own test here (mis-tracked which byte position held which value; fixed
+the test, not the module, after recomputing by hand).
+
+**Effective address reuses the ALU a third time**: `rs1 + imm` for both
+LOAD and STORE is computed by `alu_result`, exactly the same ADD as
+`JALR`'s target and an ordinary `ADDI`. Store data is always `rs2`
+(S-type keeps `rs2` in the standard position) — never the ALU's result.
+
+**Sign vs. zero extension lives in `core.sv`, not `dmem.sv`.** `dmem`
+only returns raw, zero-filled bits — it has no opinion on signedness.
+`decoder.sv` decides (`mem_load_unsigned_o`, set from `funct3[2]`: 0 for
+`LB`/`LH`, 1 for `LBU`/`LHU`), and `core.sv` does the actual extension in
+a small `always_comb` before feeding `regfile`'s now-three-way write-data
+mux: `pc+4` (jumps) > load data (reads) > `alu_result` (everything else).
+
+**A real decoder bug caught by the test, not by inspection**: in
+`OPCODE_LOAD`'s case, `alu_src_b_o`/`alu_op_o` are set unconditionally
+before the `funct3` sub-case runs, so a reserved `funct3` (011/110/111)
+leaves them at `1`/`ALU_ADD` rather than the top-level default — this
+turned out to be *my test's* wrong expectation, not a decoder bug
+(nothing ever reads `alu_result` for an instruction with `mem_read_o=0`
+and `reg_we_o=0`, so the value is genuinely harmless), but it's exactly
+the kind of thing worth catching by running it rather than assuming.
+
+**Verification**: `tb_dmem.sv` in isolation first (write-masking,
+little-endian order, before anything else touches it) — the only module
+in this project tested standalone *before* decoder/core integration,
+since getting memory semantics wrong would be much harder to debug once
+buried under decode logic. `tb_decoder.sv` covers all 5 load variants, 3
+store sizes, and both reserved-`funct3` cases, against hand-computed
+real encodings. `tb_core_loadstore.sv` (new, `sim/progs/loadstore_test.hex`)
+runs real store/load round-trips through actual memory, proving both the
+byte and halfword sign/zero-extension code paths end to end — not just
+assuming one implies the other, since they're separate `case` arms in
+`core.sv`.
+
+**RV32I status**: branches, jumps, loads, and stores are all implemented
+and tested. The only RV32I base instructions still missing are `LUI`/
+`AUIPC` (U-type) — not part of the branches/jumps/loads/stores/SIMD-MAC
+sequence this stretch of work was scoped to.

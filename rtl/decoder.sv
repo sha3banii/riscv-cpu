@@ -1,11 +1,11 @@
 `timescale 1ns / 1ps
 
-// Decodes R-type, I-type ALU, B-type (branch), and now JAL/JALR (jump)
-// instructions. Loads, stores, and U-type instructions are not yet
-// implemented: any other opcode falls into the default case below,
-// which holds reg_we_o/branch_o/jal_o/jalr_o low. That is deliberate,
-// not an oversight — it means the core will do nothing (not something
-// wrong) when it meets an instruction it doesn't understand yet.
+// Decodes R-type, I-type ALU, B-type (branch), JAL/JALR (jump), and now
+// LOAD/STORE instructions. U-type is the only thing left unimplemented:
+// any other opcode falls into the default case below, which holds every
+// *_o control flag low. That is deliberate, not an oversight — it means
+// the core will do nothing (not something wrong) when it meets an
+// instruction it doesn't understand yet.
 //
 // Branches reuse the ALU rather than a dedicated comparator: BEQ/BNE map
 // to ALU_SUB (equal <=> result is zero), BLT/BGE to ALU_SLT, and
@@ -18,6 +18,12 @@
 // alu_op_o are set the same way as ADDI. JAL needs no ALU at all (its
 // target is pc + imm, independent of any register) — core.sv computes
 // both jump targets, this module only decodes which case applies.
+//
+// LOAD/STORE's effective address (rs1 + imm) is the exact same ADD
+// again — a third reuse of the same ALU path. mem_size_o is passed
+// straight through from funct3[1:0], since LB/LH/LW (and SB/SH/SW)
+// already encode byte/halfword/word in exactly that position — no
+// translation needed, see rtl/dmem.sv's size_i.
 module decoder (
     input  logic [31:0] instr_i,
 
@@ -37,8 +43,15 @@ module decoder (
                                                   // when branch_o is 0)
 
     output logic        jal_o,   // 1 = JAL  (target = pc + imm_o)
-    output logic        jalr_o   // 1 = JALR (target = alu_result with
+    output logic        jalr_o,  // 1 = JALR (target = alu_result with
                                   // bit 0 cleared; alu_result = rs1+imm_o)
+
+    output logic        mem_read_o,          // 1 = this is a load
+    output logic        mem_write_o,         // 1 = this is a store
+    output logic [1:0]  mem_size_o,          // 00=byte, 01=half, 10=word
+    output logic        mem_load_unsigned_o  // 1 = zero-extend (LBU/LHU),
+                                              // 0 = sign-extend (meaningless
+                                              // when mem_read_o is 0)
 );
 
   // These five bit positions are fixed across every RV32I instruction
@@ -83,16 +96,25 @@ module decoder (
   assign imm_jtype = {{11{instr_i[31]}}, instr_i[31], instr_i[19:12],
                        instr_i[20], instr_i[30:21], 1'b0};
 
+  // S-type immediate (STORE only — LOAD is I-type shaped and reuses
+  // imm_itype above): simpler than B-type/J-type, just two contiguous
+  // pieces instead of four. instr_i[31:25]=imm[11:5], instr_i[11:7]=
+  // imm[4:0]. No implicit-zero bit here — unlike branch/jump targets, a
+  // byte memory offset has no alignment requirement forcing a bit to 0.
+  logic [31:0] imm_stype;
+  assign imm_stype = {{20{instr_i[31]}}, instr_i[31:25], instr_i[11:7]};
+
   // imm_o carries whichever decode is relevant to the current
   // instruction's opcode; neither path is evaluated by anything that
   // doesn't ask for it (R-type's alu_src_b_o=0 means imm_itype is never
-  // selected into the ALU, for instance). JALR falls into the imm_itype
-  // default case below since its immediate layout is the ordinary
-  // I-type one.
+  // selected into the ALU, for instance). JALR and LOAD both fall into
+  // the imm_itype default case below since their immediate layout is
+  // the ordinary I-type one.
   always_comb begin
     case (opcode)
       OPCODE_B_TYPE: imm_o = imm_btype;
       OPCODE_JAL:    imm_o = imm_jtype;
+      OPCODE_STORE:  imm_o = imm_stype;
       default:       imm_o = imm_itype;
     endcase
   end
@@ -102,6 +124,8 @@ module decoder (
   localparam logic [6:0] OPCODE_B_TYPE = 7'b1100011;
   localparam logic [6:0] OPCODE_JAL    = 7'b1101111;
   localparam logic [6:0] OPCODE_JALR   = 7'b1100111;
+  localparam logic [6:0] OPCODE_LOAD   = 7'b0000011;
+  localparam logic [6:0] OPCODE_STORE  = 7'b0100011;
 
   // alu_op_o values, copied from rtl/alu.sv so the two files can't drift
   // silently out of sync if alu.sv's encoding ever changes.
@@ -125,6 +149,11 @@ module decoder (
     branch_taken_on_zero_o = 1'b1;  // arbitrary; irrelevant while branch_o=0
     jal_o                  = 1'b0;
     jalr_o                 = 1'b0;
+    mem_read_o          = 1'b0;
+    mem_write_o         = 1'b0;
+    mem_size_o          = 2'b10;  // arbitrary; irrelevant while mem_read_o
+                                  // and mem_write_o are both 0
+    mem_load_unsigned_o = 1'b0;
 
     case (opcode)
       OPCODE_R_TYPE: begin
@@ -204,8 +233,37 @@ module decoder (
         // and jalr_o stay at their safe defaults (0).
       end
 
+      OPCODE_LOAD: begin
+        alu_src_b_o = 1'b1;     // effective address = rs1 + imm_o
+        alu_op_o    = ALU_ADD;
+        mem_size_o  = funct3[1:0];
+        case (funct3)
+          3'b000, 3'b001, 3'b010: begin  // LB, LH, LW — sign-extend
+            reg_we_o            = 1'b1;
+            mem_read_o          = 1'b1;
+            mem_load_unsigned_o = 1'b0;
+          end
+          3'b100, 3'b101: begin  // LBU, LHU — zero-extend
+            reg_we_o            = 1'b1;
+            mem_read_o          = 1'b1;
+            mem_load_unsigned_o = 1'b1;
+          end
+          default: ; // funct3 011/110/111 are reserved — not valid loads.
+        endcase
+      end
+
+      OPCODE_STORE: begin
+        alu_src_b_o = 1'b1;     // effective address = rs1 + imm_o
+        alu_op_o    = ALU_ADD;
+        mem_size_o  = funct3[1:0];
+        case (funct3)
+          3'b000, 3'b001, 3'b010: mem_write_o = 1'b1;  // SB, SH, SW
+          default: ; // funct3 011-111 are reserved — not valid stores.
+        endcase
+      end
+
       default: begin
-        // Not yet implemented: loads, stores, U-type.
+        // Not yet implemented: U-type.
         reg_we_o = 1'b0;
       end
     endcase
