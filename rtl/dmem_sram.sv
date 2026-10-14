@@ -66,47 +66,109 @@ module dmem_sram (
   end
 
   logic [7:0] dout0 [3:0];  // each lane's registered read data
+  logic [7:0] lane_din [3:0];
 
-  genvar i;
-  generate
-    for (i = 0; i < 4; i++) begin : gen_lane
-      // Byte/halfword store data always sits in wdata_i's LOW bits
-      // (same contract as dmem.sv: mem[addr]<=wdata_i[7:0] for a byte,
-      // regardless of target address) — NOT a fixed per-lane slice of
-      // wdata_i, which would only be right for a word store where every
-      // lane is active. For a halfword, which half of wdata_i a given
-      // lane gets depends on whether it's the even or odd lane of its
-      // pair, not on byte_sel directly (byte_sel picks WHICH pair).
-      logic [7:0] lane_din;
-      always_comb begin
-        case (size_i)
-          2'b00:   lane_din = wdata_i[7:0];
-          2'b01:   lane_din = i[0] ? wdata_i[15:8] : wdata_i[7:0];
-          default: lane_din = wdata_i[8*i +: 8];
-        endcase
+  // Byte/halfword store data always sits in wdata_i's LOW bits (same
+  // contract as dmem.sv: mem[addr]<=wdata_i[7:0] for a byte, regardless
+  // of target address) — NOT a fixed per-lane slice of wdata_i, which
+  // would only be right for a word store where every lane is active.
+  // For a halfword, which half of wdata_i a given lane gets depends on
+  // whether it's the even or odd lane of its pair, not on byte_sel
+  // directly (byte_sel picks WHICH pair).
+  always_comb begin
+    case (size_i)
+      2'b00: begin
+        lane_din[0] = wdata_i[7:0];
+        lane_din[1] = wdata_i[7:0];
+        lane_din[2] = wdata_i[7:0];
+        lane_din[3] = wdata_i[7:0];
       end
+      2'b01: begin
+        lane_din[0] = wdata_i[7:0];
+        lane_din[1] = wdata_i[15:8];
+        lane_din[2] = wdata_i[7:0];
+        lane_din[3] = wdata_i[15:8];
+      end
+      default: begin
+        lane_din[0] = wdata_i[7:0];
+        lane_din[1] = wdata_i[15:8];
+        lane_din[2] = wdata_i[23:16];
+        lane_din[3] = wdata_i[31:24];
+      end
+    endcase
+  end
 
-      sky130_sram_1kbyte_1rw1r_8x1024_8 u_lane (
-          .clk0   (clk_i),
-          .csb0   (1'b0),                       // always selected
-          .web0   (!(we_i && lane_sel[i])),     // active low
-          .wmask0 (1'b1),                       // gates writes; see
-                                                 // the macro's model —
-                                                 // web0 alone isn't
-                                                 // enough, wmask0 must
-                                                 // also be 1
-          .addr0  (word_addr),
-          .din0   (lane_din),
-          .dout0  (dout0[i]),
-          .clk1   (clk_i),
-          .csb1   (1'b1),                       // second port unused
-          .addr1  (10'b0),
-          /* verilator lint_off PINCONNECTEMPTY */
-          .dout1  ()
-          /* verilator lint_on PINCONNECTEMPTY */
-      );
-    end
-  endgenerate
+  // Four explicit instances, not a generate-for loop: a generate block's
+  // instance name (gen_lane[i].u_lane) becomes a Verilog *escaped
+  // identifier* in the synthesized netlist, and OpenLane's macro
+  // placement/PDN-hook config matches instance names by regex against
+  // that escaped form — a real, confirmed source of "no match found"
+  // errors running the actual ASIC flow (see docs/design-notes.md).
+  // Plain names (u_lane0..u_lane3) sidestep that entirely.
+  sky130_sram_1kbyte_1rw1r_8x1024_8 u_lane0 (
+      .clk0   (clk_i),
+      .csb0   (1'b0),
+      .web0   (!(we_i && lane_sel[0])),
+      .wmask0 (1'b1),  // gates writes; see the macro's model — web0
+                       // alone isn't enough, wmask0 must also be 1
+      .addr0  (word_addr),
+      .din0   (lane_din[0]),
+      .dout0  (dout0[0]),
+      .clk1   (clk_i),
+      .csb1   (1'b1),  // second port unused
+      .addr1  (10'b0),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .dout1  ()
+      /* verilator lint_on PINCONNECTEMPTY */
+  );
+
+  sky130_sram_1kbyte_1rw1r_8x1024_8 u_lane1 (
+      .clk0   (clk_i),
+      .csb0   (1'b0),
+      .web0   (!(we_i && lane_sel[1])),
+      .wmask0 (1'b1),
+      .addr0  (word_addr),
+      .din0   (lane_din[1]),
+      .dout0  (dout0[1]),
+      .clk1   (clk_i),
+      .csb1   (1'b1),
+      .addr1  (10'b0),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .dout1  ()
+      /* verilator lint_on PINCONNECTEMPTY */
+  );
+
+  sky130_sram_1kbyte_1rw1r_8x1024_8 u_lane2 (
+      .clk0   (clk_i),
+      .csb0   (1'b0),
+      .web0   (!(we_i && lane_sel[2])),
+      .wmask0 (1'b1),
+      .addr0  (word_addr),
+      .din0   (lane_din[2]),
+      .dout0  (dout0[2]),
+      .clk1   (clk_i),
+      .csb1   (1'b1),
+      .addr1  (10'b0),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .dout1  ()
+      /* verilator lint_on PINCONNECTEMPTY */
+  );
+
+  sky130_sram_1kbyte_1rw1r_8x1024_8 u_lane3 (
+      .clk0   (clk_i),
+      .csb0   (1'b0),
+      .web0   (!(we_i && lane_sel[3])),
+      .wmask0 (1'b1),
+      .addr0  (word_addr),
+      .din0   (lane_din[3]),
+      .dout0  (dout0[3]),
+      .clk1   (clk_i),
+      .csb1   (1'b1),
+      .addr1  (10'b0),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .dout1  ()
+      /* verilator lint_on PINCONNECTEMPTY */
+  );
 
   // Little-endian: lane 0 is the least-significant byte, same as
   // dmem.sv. Raw bits, zero-filled upper bits — sign-extension is still

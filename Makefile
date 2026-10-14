@@ -110,8 +110,8 @@ ASIC_CONFIG := $(ASIC_DIR)/config.json
 
 check-asic-env:
 	if [ ! -f "$(ASIC_CONFIG)" ]; then
-	  echo "ERROR: no $(ASIC_CONFIG). Known ASIC targets: alu regfile (see asic/*/config.json)"
-	  echo "  d_ff exists too, but hits a known PDN sizing issue -- see docs/design-notes.md."
+	  echo "ERROR: no $(ASIC_CONFIG). Known ASIC targets: alu regfile dmem_sram (see asic/*/config.json)"
+	  echo "  d_ff and dmem exist too, but each hits a known issue -- see docs/design-notes.md."
 	  exit 1
 	fi
 	if [ ! -d "$(NIX_INSTALL_DIR)/var/nix" ]; then

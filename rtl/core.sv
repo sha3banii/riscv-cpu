@@ -13,7 +13,15 @@
 // Supports what decoder.sv supports: R-type/I-type ALU instructions,
 // B-type branches, JAL/JALR jumps, and LOAD/STORE.
 module core #(
-    parameter INIT_FILE = "progs/basic_test.hex"  // passed through to imem
+    parameter INIT_FILE = "progs/basic_test.hex",  // passed through to imem
+    // 0 (default): dmem.sv, the flip-flop array -- used for simulation
+    // and FPGA, where there's no real hard-macro SRAM to instantiate.
+    // 1: dmem_sram.sv, the real sky130 SRAM macro wrapper -- the actual
+    // ASIC target. Same external interface either way (see dmem_sram.sv's
+    // own header for the two real differences: natural alignment
+    // required, one extra cycle of load latency -- core.sv's load_wait
+    // already accounts for that, not size-specific).
+    parameter USE_SRAM_DMEM = 0
 ) (
     input logic clk_i,
     input logic rst_ni
@@ -165,14 +173,27 @@ module core #(
   // the ALU up to compute exactly that for both LOAD and STORE. The
   // value a store writes is always rs2 (S-type keeps rs2 in the
   // standard position), never the ALU's result.
-  dmem u_dmem (
-      .clk_i   (clk_i),
-      .addr_i  (alu_result),
-      .we_i    (mem_write),
-      .wdata_i (rdata2),
-      .size_i  (mem_size),
-      .rdata_o (dmem_rdata)
-  );
+  generate
+    if (USE_SRAM_DMEM) begin : gen_dmem_sram
+      dmem_sram u_dmem (
+          .clk_i   (clk_i),
+          .addr_i  (alu_result),
+          .we_i    (mem_write),
+          .wdata_i (rdata2),
+          .size_i  (mem_size),
+          .rdata_o (dmem_rdata)
+      );
+    end else begin : gen_dmem_ff
+      dmem u_dmem (
+          .clk_i   (clk_i),
+          .addr_i  (alu_result),
+          .we_i    (mem_write),
+          .wdata_i (rdata2),
+          .size_i  (mem_size),
+          .rdata_o (dmem_rdata)
+      );
+    end
+  endgenerate
 
   // dmem returns raw, zero-filled bits; whether a load sign-extends
   // (LB/LH) or zero-extends (LBU/LHU) is an ISA-level decision decoder.sv

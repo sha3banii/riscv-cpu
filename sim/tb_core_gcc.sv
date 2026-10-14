@@ -45,10 +45,13 @@ module tb_core_gcc;
     // Preload the array {10, 20, 30, 40} directly into dmem before
     // anything runs — standing in for a loader, since nothing in this
     // project puts data into memory before the CPU starts yet.
-    DUT.u_dmem.mem[0]  = 8'd10;  DUT.u_dmem.mem[1] = 8'd0; DUT.u_dmem.mem[2] = 8'd0; DUT.u_dmem.mem[3] = 8'd0;
-    DUT.u_dmem.mem[4]  = 8'd20;  DUT.u_dmem.mem[5] = 8'd0; DUT.u_dmem.mem[6] = 8'd0; DUT.u_dmem.mem[7] = 8'd0;
-    DUT.u_dmem.mem[8]  = 8'd30;  DUT.u_dmem.mem[9] = 8'd0; DUT.u_dmem.mem[10] = 8'd0; DUT.u_dmem.mem[11] = 8'd0;
-    DUT.u_dmem.mem[12] = 8'd40;  DUT.u_dmem.mem[13] = 8'd0; DUT.u_dmem.mem[14] = 8'd0; DUT.u_dmem.mem[15] = 8'd0;
+    // DUT.gen_dmem_ff, not DUT.u_dmem directly: core.sv's dmem/dmem_sram
+    // choice is a generate-if (USE_SRAM_DMEM), which adds that named
+    // block to the hierarchy even on the default (dmem.sv) path.
+    DUT.gen_dmem_ff.u_dmem.mem[0]  = 8'd10;  DUT.gen_dmem_ff.u_dmem.mem[1] = 8'd0; DUT.gen_dmem_ff.u_dmem.mem[2] = 8'd0; DUT.gen_dmem_ff.u_dmem.mem[3] = 8'd0;
+    DUT.gen_dmem_ff.u_dmem.mem[4]  = 8'd20;  DUT.gen_dmem_ff.u_dmem.mem[5] = 8'd0; DUT.gen_dmem_ff.u_dmem.mem[6] = 8'd0; DUT.gen_dmem_ff.u_dmem.mem[7] = 8'd0;
+    DUT.gen_dmem_ff.u_dmem.mem[8]  = 8'd30;  DUT.gen_dmem_ff.u_dmem.mem[9] = 8'd0; DUT.gen_dmem_ff.u_dmem.mem[10] = 8'd0; DUT.gen_dmem_ff.u_dmem.mem[11] = 8'd0;
+    DUT.gen_dmem_ff.u_dmem.mem[12] = 8'd40;  DUT.gen_dmem_ff.u_dmem.mem[13] = 8'd0; DUT.gen_dmem_ff.u_dmem.mem[14] = 8'd0; DUT.gen_dmem_ff.u_dmem.mem[15] = 8'd0;
 
     rst_n = 0;
     @(posedge clk); #1;
