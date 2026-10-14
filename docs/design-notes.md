@@ -710,3 +710,70 @@ workaround) — still need the macro's LEF/GDS/LIB views, only the
 behavioral verilog model has been fetched so far. `core.sv` doesn't use
 `dmem_sram` yet either; today's work only proves the wrapper itself is
 correct in isolation.
+
+## 2026-10-14 — dmem_sram through the real OpenLane ASIC flow: result
+
+Ran the full flow (asic/dmem_sram/config.json) against the real
+sky130_sram_1kbyte_1rw1r_8x1024_8 macro end to end -- synthesis through
+GDS stream-out and signoff checks. This is the first time a real
+hard macro has gone through place-and-route in this project, and the
+first real evidence the dmem.sv-timing-violation fix (see the
+2026-10-13 entry) actually works, not just in theory.
+
+**What passed cleanly:**
+- Synthesis, floorplan, macro placement (4 macros, explicit
+  macro_placement.cfg), PDN generation, global + detailed routing,
+  GDS stream-out (both Magic and KLayout) -- no errors.
+- Post-PnR STA: zero setup violations, zero hold violations, zero max
+  slew/max cap violations, across all 9 PVT corners. This is the
+  actual proof the architectural fix worked: the exact same class of
+  path (dmem's read) that drove -370ns of slack on a 10ns clock with
+  the flip-flop array now closes cleanly with room to spare.
+- IR drop: ~0.03% on both vccd1/vssd1 -- healthy power delivery.
+- KLayout DRC: 0 errors.
+- Illegal overlap: clear.
+
+**Flagged, investigated, and understood as tool artifacts, not real
+design defects:**
+- Magic DRC: 11,328,581 "errors," all a single rule (li.3 local
+  interconnect spacing), all at coordinates inside the macros' own
+  footprint -- i.e. inside geometry OpenRAM already generated and
+  signed off, that Magic's generic sky130 ruleset doesn't understand
+  the way a macro-aware flow would. Strong corroborating evidence this
+  is a false positive, not real: KLayout DRC on the *same* layout
+  found zero. This is the documented sky130-SRAM-macro DRC caveat
+  anticipated before starting this integration, now actually
+  confirmed rather than assumed.
+- LVS (Netgen): "5 errors," but critically: 0 unmatched pins, all
+  cell pin lists equivalent, all device classes equivalent, and 441
+  devices match exactly on both sides. The only mismatch is a net
+  *count* (545 vs 549) and comes entirely from disconnected-node notes
+  on filler/decap/tap cells (sky130_fd_sc_hd__fill_*, decap_*,
+  tapvpwrvgnd_1) -- cells whose VPWR/VGND connect through the PDN
+  straps, not through the extracted schematic netlist's net list the
+  same way. This exact pattern is a known, common netgen/OpenLane
+  artifact for designs using standard automatic fill/decap insertion,
+  not a functional connectivity bug in dmem_sram's own logic.
+
+**Flagged and still a real, open item:**
+- Antenna violations: 9 pin / 6 net violations survived OpenROAD's
+  automatic antenna repair pass (met1/met2/met5, "side area" ratio
+  violations on long, non-macro-internal routed segments). Unlike the
+  two items above, this isn't corroborated as a tool artifact -- it's
+  a real routing-stage result, most likely from how the 4 large
+  macros reshape routing congestion/segment length around them. Fixable
+  in principle (more antenna-repair iterations, floorplan/placement
+  tuning, or adding antenna diodes), but not yet resolved. This is the
+  next thing to dig into, not something to wave away like the DRC/LVS
+  items above.
+
+**Net assessment**: the macro-integration architecture itself is
+proven -- the hard part (can a real SRAM macro be placed, routed, and
+timing-closed in this flow at all) is now a yes, confirmed by an
+actual run, not a plan. What's left before calling dmem_sram
+tapeout-clean is the antenna violations specifically, plus (separately,
+not yet started) wiring this into a real top-level with core.sv and
+getting the LVS unmatched-net count to exactly zero rather than relying
+on the "it's just fill cells" read -- worth confirming with a netgen
+LVS run that explicitly excludes power nets from the comparison, which
+would make that argument airtight instead of inferred from the report.
