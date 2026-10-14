@@ -654,3 +654,59 @@ fpga TOP=dmem`) and re-verified all 6 FPGA targets, including `decoder`
 after its growth across branches/jumps/loads/stores — all still pass
 synth+pack cleanly. Also added an initial `asic/dmem/config.json`, which
 led directly into the next entry.
+
+## 2026-10-13 — dmem_sram: real SRAM macro wrapper, verified in simulation
+
+New `rtl/dmem_sram.sv`: four parallel instances of a real OpenRAM-
+generated sky130 SRAM macro (`sky130_sram_1kbyte_1rw1r_8x1024_8` — 8-bit
+wide, 1024-deep, confirmed via its actual behavioral model fetched to
+`asic/dmem_sram/macro/`, not assumed), one per byte lane of a 32-bit
+word. This is the real fix for the ASIC timing violation found
+pipecleaning the flow: the original `dmem.sv`-as-ASIC-target needed a
+~1024-to-1 combinational mux to assemble `rdata_o`; here, each lane's
+address decode happens inside the already-characterized macro, and the
+only logic actually synthesized is a 4-way lane-select mux.
+
+**Real capacity gain, not a tradeoff**: 4 lanes x 1024 deep = 4096
+bytes, 4x `dmem.sv`'s 1024-byte simulation/FPGA version — using the
+macro's full depth per lane was "free" once paying for 4 lanes' width
+to support halfword/word access at all; using only 256 of each 1024
+depth (to match 1024 bytes exactly) would have wasted 75% of
+already-committed macro area for no benefit.
+
+**Real constraint, confirmed and accepted, not worked around**:
+halfword/word accesses must be naturally aligned — a multi-byte access
+can't cross a word boundary, since all 4 lanes share one word address.
+`dmem.sv` (flip-flop array) has no such restriction; this is standard
+for real memory subsystems (plenty of real embedded cores don't support
+misaligned access at all), and nothing in `decoder.sv`/`core.sv`
+currently generates a misaligned access anyway.
+
+**Two real bugs caught by actually simulating against the macro's real
+model, not assumed correct from the design on paper:**
+1. **`din0` routing.** Assumed each lane should take a fixed slice of
+   `wdata_i` (`wdata_i[8*i+:8]`) — correct for a word store (every lane
+   active), wrong for byte/halfword stores, where the data always sits
+   in `wdata_i`'s *low* bits regardless of which lane it targets (same
+   contract as `dmem.sv`: `mem[addr]<=wdata_i[7:0]` for a byte, not
+   shifted to match the address). `tb_dmem_sram.sv`'s neighbor-safety
+   checks caught this directly — the newly-written byte read back as
+   `0x00` instead of the intended value.
+2. **Testbench timing, not the module.** `check_read` only waited one
+   `@(posedge clk)` before sampling (same shape as `tb_dmem.sv`), but
+   the macro's own internal mechanism (posedge captures the address,
+   the actual read happens at the *following* negedge, within that
+   same cycle) means a second full posedge is needed before the result
+   is reliably settled from a testbench driving addresses procedurally.
+   `core.sv`'s own `load_wait` already has this shape naturally (present
+   address one cycle, use the result the next); a testbench calling
+   `check_read` back-to-back has to mirror it explicitly, which the
+   first attempt didn't.
+
+**Not yet done**: the actual OpenLane macro integration (`EXTRA_LEFS`/
+`EXTRA_GDS_FILES`/`EXTRA_LIBS`, macro placement, `FP_PDN_MACRO_HOOKS`
+for power, and the documented sky130-SRAM DRC-false-positive
+workaround) — still need the macro's LEF/GDS/LIB views, only the
+behavioral verilog model has been fetched so far. `core.sv` doesn't use
+`dmem_sram` yet either; today's work only proves the wrapper itself is
+correct in isolation.
