@@ -55,8 +55,10 @@ module tb_core_loadstore;
     @(posedge clk); #1;
     rst_n = 1;
 
-    // 11 instructions, one per cycle (single-cycle core, no branches).
-    repeat (11) begin
+    // 11 instructions, but each of the 5 loads (LB/LBU/LW/LH/LHU) now
+    // takes 2 cycles instead of 1 (dmem's read is registered — see
+    // core.sv's load_wait): 11 + 5 = 16 cycles total.
+    repeat (16) begin
       @(posedge clk); #1;
     end
 

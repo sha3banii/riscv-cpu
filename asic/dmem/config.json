@@ -1,0 +1,6 @@
+{
+    "DESIGN_NAME": "dmem",
+    "VERILOG_FILES": ["dir::../../rtl/dmem.sv"],
+    "CLOCK_PORT": "clk_i",
+    "CLOCK_PERIOD": 10
+}

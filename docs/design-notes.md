@@ -586,3 +586,71 @@ assuming one implies the other, since they're separate `case` arms in
 and tested. The only RV32I base instructions still missing are `LUI`/
 `AUIPC` (U-type) — not part of the branches/jumps/loads/stores/SIMD-MAC
 sequence this stretch of work was scoped to.
+
+## 2026-10-13 — dmem's read is now synchronous; core.sv's first stall
+
+Started investigating a real SRAM macro for ASIC tapeout (see next entry)
+and found, from the macro's own real behavioral model, that its read is
+registered (`dout0 <= mem[addr0]` on `posedge clk0`), not combinational.
+This is universal to real SRAM, not a property of this one macro — the
+same reason `imem.sv`'s "known limitation" comment has said "real BRAM
+needs a clock to read" since it was first written. Using any real memory
+macro means confronting this for real, not deferring it further.
+
+**`dmem.sv`'s read changed from `always_comb` to `always_ff`.** Same
+write-masking/little-endian behavior as before, just one cycle of read
+latency now. `tb_dmem.sv` updated to wait a clock edge before sampling a
+read (same shape as `tb_d_ff.sv`'s `check_q`).
+
+**`core.sv` gained its first stall — `load_wait`/`load_stall`.** Every
+instruction before this always advanced the PC and wrote back every
+single cycle, no exceptions; this is the first deviation. Mechanism:
+when a LOAD's address is first issued (`mem_read && !load_wait`), hold
+the PC in place and suppress that instruction's own (not-yet-ready)
+register write. Since the PC didn't move, the exact same instruction
+gets fetched and decoded again next cycle — `load_wait` is now 1, so
+`load_stall` is 0, and this second pass is the one that actually
+completes (write lands, PC advances). Nothing needs to be latched
+across the two cycles: re-decoding the same instruction a cycle later
+reproduces the same `rs1`/`rs2`/`imm`/effective-address for free, cheap
+combinational re-evaluation rather than a dedicated pipeline register.
+Stores are unaffected — their write path was already synchronous,
+same timing as before.
+
+**Every load now costs 2 cycles instead of 1.** Updated `tb_core_loadstore.sv`
+(11 instructions, 5 loads → 16 cycles, was 11) and `tb_core_gcc.sv`
+(1 load × 4 loop iterations → 28 cycles, was 24). Both still pass with
+no other changes — confirms the stall mechanism is transparent to
+everything that isn't a load.
+
+## 2026-10-13 — Real GCC output run on the core; flow progress
+
+Installed `gcc-riscv64-unknown-elf` (bare-metal ELF target, not the
+Linux-userspace `riscv64-linux-gnu` variant — matches CLAUDE.md's
+bare-metal C goal) and compiled three representative C functions at
+`-march=rv32i -mabi=ilp32 -O2` (`sw/examples/`):
+
+- **`sum_array`** (plain reduction loop, pointer parameter): compiles
+  entirely to instructions already implemented (`ADD`, `ADDI`, `SLLI`,
+  `LW`, `BNE`/`BGE` via the `blez`/pseudo-ops, `JALR` via `ret`). Spliced
+  the *actual compiled bytes* (not reimplemented) after two hand-written
+  `ADDI`s standing in for argument setup, and ran it through
+  `tb_core_gcc.sv` — real GCC output, running correctly on this core,
+  producing the right answer (100 for `{10,20,30,40}`).
+- **`dot_product`** (the actual shape of MLPerf Tiny's Anomaly Detection
+  autoencoder — FC layers are dot products): needs a call to `__mulsi3`
+  (software multiply), since there's no `M`-extension. Concretely
+  validates the GEMM-accelerator plan: the alternative to this call is
+  either a full hardware multiplier on the scalar core or custom
+  accelerator instructions — not a free "just use `*`".
+- **`global_array`** (extern global, so the compiler can't optimize
+  through it): needs `LUI` for PC-relative-ish addressing of static
+  data. First real-code confirmation that `LUI`/`AUIPC` (the one
+  remaining RV32I base gap) isn't just an ISA-completeness checkbox —
+  it's hit by any code touching global/static data, which is common.
+
+**Flow progress**: added `dmem` to the Makefile's FPGA targets (`make
+fpga TOP=dmem`) and re-verified all 6 FPGA targets, including `decoder`
+after its growth across branches/jumps/loads/stores — all still pass
+synth+pack cleanly. Also added an initial `asic/dmem/config.json`, which
+led directly into the next entry.

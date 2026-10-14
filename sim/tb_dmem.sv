@@ -33,10 +33,13 @@ module tb_dmem;
     r_we    = 0;
   endtask
 
+  // Read is now registered (one cycle of latency, same as the real SRAM
+  // macro this will eventually be backed by): present the address, wait
+  // a clock edge, then sample — same shape as check_q in tb_d_ff.sv.
   task automatic check_read(string label, logic [31:0] addr, logic [1:0] size, logic [31:0] expected);
     r_addr = addr;
     r_size = size;
-    #1;
+    @(posedge clk); #1;
     if (w_rdata !== expected) begin
       $display("FAIL: %s -> got=%h (expected %h)", label, w_rdata, expected);
       errors++;

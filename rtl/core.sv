@@ -1,13 +1,17 @@
 `timescale 1ns / 1ps
 
 // Wires fetch -> decode -> register read -> execute -> writeback into a
-// single-cycle core: every instruction completes all five steps within
-// one clock cycle, fully combinational except for the two things that
-// are actually stateful — the PC register and regfile's internal
-// flip-flops.
+// mostly-single-cycle core: every instruction except a LOAD completes in
+// one clock cycle. LOADs take two — dmem.sv's read is registered (one
+// cycle of latency, matching how real SRAM behaves, confirmed against
+// an actual OpenRAM sky130 macro's model — see rtl/dmem_sram.sv), so a
+// load's result isn't ready until the cycle after its address is
+// issued. load_wait/load_stall below is the first real stall in this
+// core: everything before this always advanced the PC and wrote back
+// every single cycle, no exceptions.
 //
 // Supports what decoder.sv supports: R-type/I-type ALU instructions,
-// B-type branches, JAL/JALR jumps, and now LOAD/STORE.
+// B-type branches, JAL/JALR jumps, and LOAD/STORE.
 module core #(
     parameter INIT_FILE = "progs/basic_test.hex"  // passed through to imem
 ) (
@@ -40,17 +44,40 @@ module core #(
   logic [31:0] pc_plus_4;
   logic [31:0] dmem_rdata;
   logic [31:0] load_data;
+  logic        load_wait;
+  logic        load_stall;
 
   // --- Fetch ---
   // The PC register is just a 32-bit d_ff, always enabled: it always
-  // loads pc_next on the clock edge. There is no "hold" case yet, since
-  // nothing in this core ever stalls.
+  // loads pc_next on the clock edge.
   d_ff #(.WIDTH(32)) u_pc (
       .clk_i  (clk_i),
       .rst_ni (rst_ni),
       .we_i   (1'b1),
       .d_i    (pc_next),
       .q_o    (pc)
+  );
+
+  // load_wait: 1 for exactly the cycle after a load's address was first
+  // issued. The SAME load instruction is still sitting at pc (pc hasn't
+  // advanced), so it gets fetched and decoded a second time — mem_read
+  // is 1 again, but now load_wait is 1 too, so load_stall (below) is 0
+  // and this second pass is the one that actually completes. Nothing
+  // needs to be latched to make this work: re-decoding the same
+  // instruction a cycle later is cheap and gives the same rs1/rs2/imm
+  // for free.
+  //
+  // load_stall=1 means "this is the first cycle of a load; the data
+  // isn't back yet" — hold the PC and suppress this instruction's own
+  // (not-yet-ready) register write.
+  assign load_stall = mem_read && !load_wait;
+
+  d_ff #(.WIDTH(1)) u_load_wait (
+      .clk_i  (clk_i),
+      .rst_ni (rst_ni),
+      .we_i   (1'b1),
+      .d_i    (load_stall),
+      .q_o    (load_wait)
   );
 
   // branch_taken decides between the two possible next-PC sources for a
@@ -60,14 +87,16 @@ module core #(
   assign branch_taken = branch && (branch_taken_on_zero ? alu_is_zero : !alu_is_zero);
   assign pc_plus_4     = pc + 32'd4;
 
-  // Four possible next-PC sources, in priority order: JALR's target is
-  // (rs1+imm) with bit 0 cleared — already sitting in alu_result, since
-  // decoder.sv set the ALU up to compute exactly that sum. JAL and a
-  // taken branch both target pc+imm (just a different imm_o, already
-  // selected correctly by decoder.sv based on opcode). Otherwise, the
-  // ordinary pc+4.
-  assign pc_next = jalr                ? {alu_result[31:1], 1'b0} :
-                   (jal || branch_taken) ? (pc + imm)              :
+  // Five possible next-PC sources, in priority order: a load still
+  // waiting on its data holds the PC in place (re-fetching itself next
+  // cycle). Otherwise, JALR's target is (rs1+imm) with bit 0 cleared —
+  // already sitting in alu_result, since decoder.sv set the ALU up to
+  // compute exactly that sum. JAL and a taken branch both target pc+imm
+  // (just a different imm_o, already selected correctly by decoder.sv
+  // based on opcode). Otherwise, the ordinary pc+4.
+  assign pc_next = load_stall           ? pc                       :
+                   jalr                 ? {alu_result[31:1], 1'b0} :
+                   (jal || branch_taken) ? (pc + imm)               :
                    pc_plus_4;
 
   imem #(.INIT_FILE(INIT_FILE)) u_imem (
@@ -103,7 +132,11 @@ module core #(
   regfile #(.BYPASS_EN(1'b0)) u_regfile (
       .clk_i    (clk_i),
       .rst_ni   (rst_ni),
-      .we_i     (reg_we),
+      // load_stall=1 means this load's data isn't back yet — the
+      // decoded reg_we=1 is real, but premature; suppress it for this
+      // one cycle. The second pass through the same instruction (once
+      // load_wait=1) has load_stall=0, and that's when the write lands.
+      .we_i     (reg_we && !load_stall),
       .waddr_i  (rd),
       // JAL/JALR write the return address (pc+4), not the ALU's result
       // — the ALU is either unused (JAL) or busy computing JALR's own

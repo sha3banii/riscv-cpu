@@ -1,8 +1,20 @@
 `timescale 1ns / 1ps
 
-// Data memory: byte-addressable, combinational read (same simplification
-// as imem.sv — real BRAM needs a clock to read, revisit both together
-// later) and synchronous write (same timing as regfile's own flip-flops).
+// Data memory: byte-addressable, synchronous read AND synchronous write
+// — both take effect on the clock edge, matching how real SRAM actually
+// behaves (confirmed directly against a real OpenRAM-generated sky130
+// macro's behavioral model when building rtl/dmem_sram.sv: its read is
+// registered too, `dout0 <= mem[addr0]` on posedge clk0, not
+// combinational). This used to be combinational read, same
+// simplification as imem.sv still is — changed here because core.sv now
+// needs to work identically whether backed by this flip-flop array or
+// the real macro, and the real macro was never going to be combinational.
+// imem.sv's own combinational-read simplification is still open; fixing
+// it would mean stalling every fetch, not just loads, a bigger change.
+//
+// Because the read is now registered, a LOAD's result isn't valid until
+// one cycle after its address is presented — core.sv has to stall for
+// exactly one cycle on every load. See core.sv's load_wait.
 //
 // Unlike regfile or the PC, there is no architectural requirement for
 // memory contents to reset to anything in particular — real RAM is
@@ -45,14 +57,16 @@ module dmem #(
   assign addr3 = addr_i + 32'd3;
 
   // Little-endian: byte 0 (addr0) is the least-significant byte, same
-  // byte order RISC-V uses everywhere else.
-  always_comb begin
+  // byte order RISC-V uses everywhere else. Registered: addr_i/size_i as
+  // presented THIS cycle determine rdata_o on the NEXT cycle, same
+  // latency the real macro has.
+  always_ff @(posedge clk_i) begin
     case (size_i)
-      2'b00: rdata_o = {24'b0, mem[addr0[ADDR_BITS-1:0]]};
-      2'b01: rdata_o = {16'b0, mem[addr1[ADDR_BITS-1:0]], mem[addr0[ADDR_BITS-1:0]]};
-      2'b10: rdata_o = {mem[addr3[ADDR_BITS-1:0]], mem[addr2[ADDR_BITS-1:0]],
-                        mem[addr1[ADDR_BITS-1:0]], mem[addr0[ADDR_BITS-1:0]]};
-      default: rdata_o = 32'b0;
+      2'b00: rdata_o <= {24'b0, mem[addr0[ADDR_BITS-1:0]]};
+      2'b01: rdata_o <= {16'b0, mem[addr1[ADDR_BITS-1:0]], mem[addr0[ADDR_BITS-1:0]]};
+      2'b10: rdata_o <= {mem[addr3[ADDR_BITS-1:0]], mem[addr2[ADDR_BITS-1:0]],
+                         mem[addr1[ADDR_BITS-1:0]], mem[addr0[ADDR_BITS-1:0]]};
+      default: rdata_o <= 32'b0;
     endcase
   end
 
