@@ -10,7 +10,7 @@
     "EXTRA_LIBS": ["dir::macro/sky130_sram_1kbyte_1rw1r_8x1024_8_TT_1p8V_25C.lib"],
     "EXTRA_GDS_FILES": ["dir::macro/sky130_sram_1kbyte_1rw1r_8x1024_8.gds"],
     "FP_SIZING": "absolute",
-    "DIE_AREA": [0, 0, 2200, 700],
+    "DIE_AREA": [0, 0, 1150, 1120],
     "PL_TARGET_DENSITY": 0.3,
     "MACRO_PLACEMENT_CFG": "dir::macro_placement.cfg",
     "VDD_NETS": ["vccd1"],
@@ -21,6 +21,8 @@
         "u_lane2 vccd1 vssd1 vccd1 vssd1",
         "u_lane3 vccd1 vssd1 vccd1 vssd1"
     ],
+    "GRT_ANTENNA_ITERS": 10,
+    "GRT_ANTENNA_MARGIN": 25,
     "MAGIC_DRC_USE_GDS": false,
     "QUIT_ON_MAGIC_DRC": false,
     "RUN_KLAYOUT_XOR": false

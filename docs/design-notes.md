@@ -777,3 +777,55 @@ getting the LVS unmatched-net count to exactly zero rather than relying
 on the "it's just fill cells" read -- worth confirming with a netgen
 LVS run that explicitly excludes power nets from the comparison, which
 would make that argument airtight instead of inferred from the report.
+
+## 2026-10-14 — Closed the core+dmem_sram simulation gap; dug into antenna violations
+
+**Simulation gap closed**: added tb_core_loadstore_sram.sv -- the whole
+core, with USE_SRAM_DMEM=1, running the same loadstore_test.hex program
+as tb_core_loadstore.sv, against the real macro model. All 5 checks
+pass. Before this, the SRAM path had only been verified in two
+disconnected pieces (dmem_sram.sv alone in tb_dmem_sram.sv; core.sv's
+default dmem.sv path after adding the parameter) -- never the actual
+combination the real chip would use.
+
+**Antenna violations: root-caused and substantially fixed.** The
+2026-10-13 run's 9 pin / 6 net antenna violations were all on
+synthetic single-driver buffer chains (wire97, load_slew158, etc.) --
+the classic signature of a long point-to-point route that still
+overflows antenna ratio even after a slew-repair buffer. The macro
+placement at the time put all 4 SRAM macros in a 1x4 row spanning
+~2000um; any shared control logic (lane_sel decode, byte_sel_reg/
+size_reg, the din0 muxes -- everything that fans out to all 4 lanes)
+is necessarily far from at least one macro in that layout, no matter
+where placement puts it.
+
+Fix: rearranged the 4 macros into a 2x2 grid (asic/dmem_sram/
+macro_placement.cfg), shrinking DIE_AREA from 2200x700 to 1150x1120 to
+match. Result: 9 pin / 6 net violations -> 2 pin / 2 net, and the
+remaining two have lower severity (max ratio 1.74 vs 3.04 before).
+Confirms the row-layout WAS the dominant cause, not routing congestion
+in general.
+
+Tried, didn't help: bumping GRT_ANTENNA_ITERS 3->10 and
+GRT_ANTENNA_MARGIN 10->25 on top of the 2x2 grid -- identical result,
+same 2 violations, same ratios. These two are a genuine residual, not
+something automatic repair/diode insertion can reach by trying harder
+within OpenROAD's own antenna-fixing pass; they're now driven by
+direct logic-gate fanout (sky130_fd_sc_hd__mux2_2/mux2_8 and a B2 pin
+on a 2-input gate), not the macro-distance pattern, so the next lever
+would be manual diode placement or floorplan/placement tuning targeted
+at those two specific cells -- not attempted yet.
+
+Re-ran the full flow with the 2x2 grid + bumped antenna knobs:
+**timing still closes perfectly cleanly** (zero setup/hold/slew/cap
+violations, all 9 corners) -- the antenna fix cost nothing on timing.
+DRC (11.3M Magic / 0 KLayout) and LVS (5 errors, 0 unmatched pins, 1
+unmatched net) are unchanged from the 2026-10-13 run, as expected --
+both are properties of the macros/fill cells, not the floorplan
+layout, so a placement change correctly didn't move them.
+
+**Updated net assessment**: antenna violations go from "a real open
+item" to "a real, much smaller open item" -- 2 violations left,
+understood, with a specific next step (manual diode insertion or
+targeted placement nudge on the 2 named cells) rather than a vague
+"needs more work."
