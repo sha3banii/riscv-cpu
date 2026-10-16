@@ -829,3 +829,88 @@ item" to "a real, much smaller open item" -- 2 violations left,
 understood, with a specific next step (manual diode insertion or
 targeted placement nudge on the 2 named cells) rather than a vague
 "needs more work."
+
+## 2026-10-15 — Scoping the real path to tapeout: Caravel, packaging, and bring-up
+
+Explicitly deferred the "expand scope to the full pipelined core + GEMM
+accelerator" question (per CLAUDE.md's existing scale-mismatch note) and
+instead researched what a REAL, smaller-scope tapeout submission would
+concretely require end to end -- not just the RTL-to-GDSII flow already
+run on dmem_sram, but everything after it. No RTL/flow changes this
+session; this is a research-and-decide checkpoint.
+
+**Shuttle choice, now concrete, not hypothetical**: Tiny Tapeout's tiles
+are ~160x100um (0.016mm^2) -- roughly 50x too small for even dmem_sram
+alone (0.829mm^2 of logic+macro). Not viable for anything built so far.
+**efabless ChipIgnite** is the real option: sky130, ~$9,750/submission,
+10mm^2 total project area, includes ~100 packaged QFN parts (or more
+WCSP parts at extra cost) and 5 evaluation boards.
+
+**The harness does most of the hard part for us.** ChipIgnite submissions
+build on **Caravel**, a pre-designed, silicon-proven harness chip: it
+already contains the full IO pad ring (sky130_fd_io cells, ESD clamps,
+6 power domains: vddio/vdda/vccd/vssio/vssa/vssd), a management RISC-V
+core (PicoRV32-based), clocking/POR/housekeeping SPI, and a Wishbone
+bus. We do NOT design pads, chip-level power distribution, or ESD
+ourselves -- that's Caravel's job, already done. What we DO still have
+to do:
+- Write a `user_project_wrapper` module (fixed name, fixed port list --
+  the template Caravel requires) instantiating our actual design
+  (core + dmem_sram, eventually more). This is pure integration work:
+  deciding how our UART/GPIO needs map onto the 38 user-configurable
+  GPIO pins Caravel exposes, and/or using the Wishbone port for
+  memory-mapped access instead of dedicating pins to everything.
+  Direct tie-in to CLAUDE.md's existing Stage 3 (bare-metal C, UART,
+  memory-mapped I/O) -- this isn't new scope, it's the same milestone
+  with a real hardware target instead of just FPGA.
+- Run our OWN floorplan/PDN/P&R for just that wrapper's area -- same
+  skill already proven on dmem_sram (FP_PDN_MACRO_HOOKS, macro
+  placement, antenna/DRC/LVS signoff), just scoped to a bigger slice.
+  Submit only that hardened GDS; efabless splices it into a complete
+  Caravel chip automatically -- we never touch the full-chip GDS
+  ourselves.
+- User project area is ~2.8mm x 2.8mm (~8mm^2, sources vary slightly
+  by harness version) -- comfortably larger than dmem_sram's 1.3mm^2
+  die, real room left for the actual core logic (which, per the FPGA
+  LUT estimates in CLAUDE.md, is tiny compared to the SRAM macros
+  anyway).
+
+**What comes back**: packaged chips (64-pin QFN, solderable, not bare
+die) and evaluation boards -- typically ~100 QFN parts + 5 eval boards
+per the ChipIgnite terms above. Years of prior Caravel-based shuttle
+runs already produced an open-source, community-standard test board
+(an M.2-connector daughterboard plugging into a motherboard) -- initial
+bring-up likely does NOT require designing our own PCB from scratch.
+
+**Real bring-up sequence** (documented from prior Caravel projects'
+actual process, not invented here):
+1. Power-on sanity: rails don't short, status LED blinks as expected,
+   oscilloscope check on GPIO pins.
+2. Alive check: read a known chip-ID register back over the
+   housekeeping SPI -- confirms the die responds at all, before
+   touching our own logic.
+3. Functional test: **our existing testbench suite becomes the actual
+   silicon test plan** -- load the same programs already verified in
+   Verilator (riscv-tests-style programs, sum_array, loadstore tests)
+   onto real silicon via UART/Wishbone, compare against the golden
+   values already proven in simulation. This is the main reason a
+   rigorous testbench suite built during RTL development pays off
+   again at silicon bring-up, not just in sim.
+4. Characterization: sweep clock frequency for the real max Fmax,
+   compare against STA's prediction -- the step that actually
+   validates (or corrects) docs/metrics.md against real hardware
+   instead of just tool estimates.
+
+**PCB responsibility**: not required for initial bring-up (reuse the
+community Caravel board). Required later, on us, if/when we want a
+dedicated board around just our chip instead of generic Caravel
+infrastructure -- a legitimate, separable, later task (KiCad is the
+standard free tool), not a blocker.
+
+**Still open, deliberately not decided yet**: whether to actually
+commit to this path now, and exactly what goes into the
+user_project_wrapper for a first submission (core + dmem_sram alone?
+core + dmem_sram + imem equivalent + minimal UART?). Resolving the
+remaining 2 antenna violations on dmem_sram (see 2026-10-14 entry)
+is still open too, and would need resolving before any real submission
+regardless of final scope.

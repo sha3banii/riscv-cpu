@@ -126,19 +126,41 @@ discontinued; A7-100T confirmed available new for $314 — see
 docs/design-notes.md). Energy (TOPS/W-equivalent) numbers from the
 MLPerf Tiny results sheet not yet pulled.
 
-## ASIC Exploration (potential, added 2026-10-03)
+## ASIC Exploration (potential, added 2026-10-03; path scoped 2026-10-15)
 Scope isn't fixed — this is a potential exploration track, not a
-committed deliverable. If pursued: use a free/low-cost silicon shuttle
-program (e.g. Tiny Tapeout, efabless/ChipIgnite) with the open-source
-OpenLane/OpenROAD RTL-to-GDSII flow (SkyWater 130nm or similar open PDK).
+committed deliverable. This is a genuinely different discipline from
+FPGA bring-up (floorplanning, clock tree synthesis, power distribution,
+DRC/LVS sign-off) and a separate skill track, not a natural extension
+of the FPGA work.
 
-This is a genuinely different discipline from FPGA bring-up (floorplanning,
-clock tree synthesis, power distribution, DRC/LVS sign-off) and a separate
-skill track, not a natural extension of the FPGA work. Scale mismatch to
-watch for: shuttle tile sizes (Tiny Tapeout especially) are far too small
-for the full pipelined core + GEMM accelerator — pursuing this would mean
-taping out a much smaller design (e.g. just the core ALU/regfile, or a
-minimal scalar core), not the eventual FPGA target as-is.
+Real progress so far: the open-source OpenLane/OpenROAD RTL-to-GDSII
+flow (SkyWater sky130) has already been run end to end on dmem_sram
+(the real-SRAM-macro-backed memory block) — synthesis through GDS
+stream-out and signoff, with timing closing cleanly. See
+docs/design-notes.md's 2026-10-13/14/15 entries for the full story,
+including two real tool-integration bugs found and fixed, and a real
+remaining item (2 antenna violations, understood but not yet resolved).
+
+**Shuttle choice is no longer hypothetical**: Tiny Tapeout's tiles
+(~0.016mm²) are far too small for anything built so far — not viable.
+**efabless ChipIgnite** is the real target: sky130, ~$9,750/submission,
+10mm² project area, built on the pre-designed **Caravel** harness chip
+(which already provides the IO pad ring, ESD, power distribution,
+management core, and clocking — we don't design any of that). Our job
+would be a `user_project_wrapper` module wrapping our own design to
+Caravel's fixed port template, plus our own floorplan/PDN/P&R for just
+that ~2.8mm×2.8mm user area — the same skill already proven on
+dmem_sram, just scoped to a bigger slice. Full detail, including what
+comes back (packaged QFN64 chips + eval boards), the real bring-up
+sequence, and PCB responsibility, is in docs/design-notes.md's
+2026-10-15 entry.
+
+Scale mismatch still applies to the full vision: the full pipelined
+core + GEMM accelerator would not comfortably fit a single shuttle
+submission's budget. The realistic committed scope, if this path is
+pursued, is a minimal scalar RV32I core (ALU/regfile/decoder/dmem_sram,
+no pipeline, no accelerator) — not the eventual FPGA target as-is.
+Final decision on whether/when to actually submit is still open.
 
 ## Current Status
 - [x] WSL2 + Ubuntu 24.04.4 LTS installed and confirmed
