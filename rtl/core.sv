@@ -11,7 +11,7 @@
 // every single cycle, no exceptions.
 //
 // Supports what decoder.sv supports: R-type/I-type ALU instructions,
-// B-type branches, JAL/JALR jumps, and LOAD/STORE.
+// B-type branches, JAL/JALR jumps, LOAD/STORE, and LUI/AUIPC.
 module core #(
     parameter INIT_FILE = "progs/basic_test.hex",  // passed through to imem
     // 0 (default): dmem.sv, the flip-flop array -- used for simulation
@@ -39,6 +39,8 @@ module core #(
   logic        branch_taken_on_zero;
   logic        jal;
   logic        jalr;
+  logic        lui;
+  logic        auipc;
   logic        mem_read;
   logic        mem_write;
   logic [1:0]  mem_size;
@@ -50,6 +52,7 @@ module core #(
   logic        alu_is_zero;
   logic        branch_taken;
   logic [31:0] pc_plus_4;
+  logic [31:0] pc_plus_imm;
   logic [31:0] dmem_rdata;
   logic [31:0] load_data;
   logic        load_wait;
@@ -94,6 +97,10 @@ module core #(
   assign alu_is_zero  = (alu_result == 32'b0);
   assign branch_taken = branch && (branch_taken_on_zero ? alu_is_zero : !alu_is_zero);
   assign pc_plus_4     = pc + 32'd4;
+  // Same adder JAL/branch targets need; AUIPC's writeback (below) reuses
+  // it too, since "pc + imm" is exactly what AUIPC computes — just
+  // written to rd instead of becoming the next PC.
+  assign pc_plus_imm   = pc + imm;
 
   // Five possible next-PC sources, in priority order: a load still
   // waiting on its data holds the PC in place (re-fetching itself next
@@ -104,7 +111,7 @@ module core #(
   // based on opcode). Otherwise, the ordinary pc+4.
   assign pc_next = load_stall           ? pc                       :
                    jalr                 ? {alu_result[31:1], 1'b0} :
-                   (jal || branch_taken) ? (pc + imm)               :
+                   (jal || branch_taken) ? pc_plus_imm              :
                    pc_plus_4;
 
   imem #(.INIT_FILE(INIT_FILE)) u_imem (
@@ -126,6 +133,8 @@ module core #(
       .branch_taken_on_zero_o (branch_taken_on_zero),
       .jal_o                  (jal),
       .jalr_o                 (jalr),
+      .lui_o                  (lui),
+      .auipc_o                (auipc),
       .mem_read_o             (mem_read),
       .mem_write_o            (mem_write),
       .mem_size_o             (mem_size),
@@ -146,10 +155,18 @@ module core #(
       // load_wait=1) has load_stall=0, and that's when the write lands.
       .we_i     (reg_we && !load_stall),
       .waddr_i  (rd),
-      // JAL/JALR write the return address (pc+4), not the ALU's result
-      // — the ALU is either unused (JAL) or busy computing JALR's own
-      // jump target (rs1+imm), neither of which belongs in rd.
-      .wdata_i  ((jal || jalr) ? pc_plus_4 : (mem_read ? load_data : alu_result)),
+      // JAL/JALR write the return address (pc+4); LUI writes the
+      // decoded immediate directly; AUIPC writes pc+imm. None of these
+      // three go through the ALU's result — for JAL/LUI the ALU is
+      // simply unused, and for JALR/AUIPC it's busy computing a
+      // different sum (JALR's own jump target) or isn't the right
+      // operand source at all (AUIPC/LUI have no real rs1 to feed
+      // rdata1 — see decoder.sv's header comment).
+      .wdata_i  ((jal || jalr) ? pc_plus_4   :
+                 lui            ? imm         :
+                 auipc          ? pc_plus_imm :
+                 mem_read       ? load_data   :
+                                  alu_result),
       .raddr1_i (rs1),
       .rdata1_o (rdata1),
       .raddr2_i (rs2),

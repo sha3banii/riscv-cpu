@@ -1,11 +1,18 @@
 `timescale 1ns / 1ps
 
-// Decodes R-type, I-type ALU, B-type (branch), JAL/JALR (jump), and now
-// LOAD/STORE instructions. U-type is the only thing left unimplemented:
-// any other opcode falls into the default case below, which holds every
-// *_o control flag low. That is deliberate, not an oversight — it means
-// the core will do nothing (not something wrong) when it meets an
-// instruction it doesn't understand yet.
+// Decodes R-type, I-type ALU, B-type (branch), JAL/JALR (jump),
+// LOAD/STORE, and U-type (LUI/AUIPC) instructions. Any other opcode
+// falls into the default case below, which holds every *_o control
+// flag low. That is deliberate, not an oversight — it means the core
+// will do nothing (not something wrong) when it meets an instruction
+// it doesn't understand yet.
+//
+// LUI/AUIPC need their own writeback path in core.sv, not the ALU's:
+// U-type has no rs1 field at all (instr_i[19:15] is part of the
+// immediate here, not a register number), so letting the ALU use
+// rdata1 as its "a" operand the way JALR/LOAD/STORE do would read a
+// garbage register. core.sv instead writes imm_o directly for LUI,
+// and pc+imm_o for AUIPC — see lui_o/auipc_o below.
 //
 // Branches reuse the ALU rather than a dedicated comparator: BEQ/BNE map
 // to ALU_SUB (equal <=> result is zero), BLT/BGE to ALU_SLT, and
@@ -45,6 +52,9 @@ module decoder (
     output logic        jal_o,   // 1 = JAL  (target = pc + imm_o)
     output logic        jalr_o,  // 1 = JALR (target = alu_result with
                                   // bit 0 cleared; alu_result = rs1+imm_o)
+
+    output logic        lui_o,    // 1 = LUI   (writes imm_o into rd)
+    output logic        auipc_o,  // 1 = AUIPC (writes pc+imm_o into rd)
 
     output logic        mem_read_o,          // 1 = this is a load
     output logic        mem_write_o,         // 1 = this is a store
@@ -104,6 +114,18 @@ module decoder (
   logic [31:0] imm_stype;
   assign imm_stype = {{20{instr_i[31]}}, instr_i[31:25], instr_i[11:7]};
 
+  // U-type immediate (LUI/AUIPC): the simplest of all five formats —
+  // instr_i[31:12] IS the top 20 bits of the result directly, with the
+  // bottom 12 bits always zero. No sign-extension step is needed the
+  // way the other formats need one: placing a 20-bit field straight
+  // into bits 31:12 already reproduces the correct signed 32-bit value
+  // on its own (instr_i[31] lands exactly on the result's own sign
+  // bit), unlike imm_itype/imm_btype/imm_jtype/imm_stype, which start
+  // from a narrower field and must explicitly replicate its top bit
+  // upward to fill the rest of the word.
+  logic [31:0] imm_utype;
+  assign imm_utype = {instr_i[31:12], 12'b0};
+
   // imm_o carries whichever decode is relevant to the current
   // instruction's opcode; neither path is evaluated by anything that
   // doesn't ask for it (R-type's alu_src_b_o=0 means imm_itype is never
@@ -112,10 +134,12 @@ module decoder (
   // the ordinary I-type one.
   always_comb begin
     case (opcode)
-      OPCODE_B_TYPE: imm_o = imm_btype;
-      OPCODE_JAL:    imm_o = imm_jtype;
-      OPCODE_STORE:  imm_o = imm_stype;
-      default:       imm_o = imm_itype;
+      OPCODE_B_TYPE:  imm_o = imm_btype;
+      OPCODE_JAL:     imm_o = imm_jtype;
+      OPCODE_STORE:   imm_o = imm_stype;
+      OPCODE_LUI:     imm_o = imm_utype;
+      OPCODE_AUIPC:   imm_o = imm_utype;
+      default:        imm_o = imm_itype;
     endcase
   end
 
@@ -126,6 +150,8 @@ module decoder (
   localparam logic [6:0] OPCODE_JALR   = 7'b1100111;
   localparam logic [6:0] OPCODE_LOAD   = 7'b0000011;
   localparam logic [6:0] OPCODE_STORE  = 7'b0100011;
+  localparam logic [6:0] OPCODE_LUI    = 7'b0110111;
+  localparam logic [6:0] OPCODE_AUIPC  = 7'b0010111;
 
   // alu_op_o values, copied from rtl/alu.sv so the two files can't drift
   // silently out of sync if alu.sv's encoding ever changes.
@@ -149,6 +175,8 @@ module decoder (
     branch_taken_on_zero_o = 1'b1;  // arbitrary; irrelevant while branch_o=0
     jal_o                  = 1'b0;
     jalr_o                 = 1'b0;
+    lui_o                  = 1'b0;
+    auipc_o                = 1'b0;
     mem_read_o          = 1'b0;
     mem_write_o         = 1'b0;
     mem_size_o          = 2'b10;  // arbitrary; irrelevant while mem_read_o
@@ -262,9 +290,30 @@ module decoder (
         endcase
       end
 
+      OPCODE_LUI: begin
+        // Writes imm_o (already the full {imm[31:12], 12'b0} value)
+        // straight into rd — core.sv bypasses the ALU for this, since
+        // rdata1 isn't a real register value here. alu_src_b_o/
+        // alu_op_o stay at their defaults, same "don't care, left
+        // harmless" situation as JAL's.
+        reg_we_o = 1'b1;
+        lui_o    = 1'b1;
+      end
+
+      OPCODE_AUIPC: begin
+        // Writes pc+imm_o into rd — core.sv computes that sum
+        // directly (the same pc+imm adder already used for JAL/branch
+        // targets), not through the ALU, for the same rdata1-isn't-
+        // meaningful reason as LUI above.
+        reg_we_o = 1'b1;
+        auipc_o  = 1'b1;
+      end
+
       default: begin
-        // Not yet implemented: U-type.
-        reg_we_o = 1'b0;
+        // Not yet implemented: anything outside R/I/B/JAL/JALR/LOAD/
+        // STORE/LUI/AUIPC (e.g. SYSTEM — ECALL/EBREAK/CSR — and
+        // FENCE). reg_we_o and every other control flag stay at their
+        // safe defaults above.
       end
     endcase
   end
