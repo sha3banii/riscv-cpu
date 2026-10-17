@@ -1,26 +1,46 @@
 `timescale 1ns / 1ps
 
-// Stage 1 of this project's pipelining work (see docs/design-notes.md's
-// 2026-10-17 "pipelining scope" entry for the full plan): a real 5-stage
-// IF/ID/EX/MEM/WB structure with pipeline registers at every boundary,
-// but DELIBERATELY NO HAZARD HANDLING YET -- no stalls for data or
-// load-use hazards, no flush for control hazards, no forwarding. This
-// is intentional, not an oversight: the goal of this stage is to prove
-// the basic staging/signal-threading is wired correctly before adding
-// hazard logic on top of it, matching how this whole project has
-// always proved one piece at a time.
+// Stage 2 of this project's pipelining work (see docs/design-notes.md's
+// 2026-10-17 "pipelining scope" entry for the full plan): adds
+// stall-only hazard handling on top of stage 1's plain IF/ID/EX/MEM/WB
+// staging -- correctness over performance, matching how every other
+// phase of this project has proved a simple version before optimizing.
 //
-// Direct consequence: this core is only correct on a hazard-free
-// instruction stream (no branch/jump at all yet -- PC always just
-// advances by 4, see pc_next below -- and enough independent
-// instructions between any register write and its later read; see
-// sim/progs/pipeline_stage1_test.hex / the matching testbench for
-// exactly how much separation that requires). Branches/jumps are fully
-// DECODED and their target/taken values computed in EX, but nothing
-// uses them to redirect the PC yet -- wiring that without the matching
-// flush logic would be worse than not wiring it at all (silently wrong
-// instead of simply absent). Stage 2 adds stalling (data, load-use,
-// control) together; stage 3 adds forwarding + early branch resolution.
+// Data hazards (including load-use -- see below): stall_data_hazard
+// compares the ID-stage instruction's rs1/rs2 against the destination
+// register of every instruction still in flight (EX, MEM, or WB, i.e.
+// anything that hasn't yet actually written the regfile) and holds
+// the ID-stage instruction in place, injecting a bubble into EX, for
+// as many cycles as it takes for the producer to drain past WB.
+// regfile.sv's BYPASS_EN=0 means a WB-stage write during cycle T is
+// only visible to a read starting cycle T+1 -- confirmed directly
+// from its read assignment (plain reg_out[raddr], no same-cycle
+// forwarding term) before relying on it here.
+//
+// There's deliberately no separate "load-use" case: with no
+// forwarding at all yet, a load and a plain ALU op become visible to
+// the regfile at the exact same relative cycle (5 stages after their
+// own IF), so the same uniform stall rule already covers both. Load-
+// use only becomes a DISTINCT case once forwarding exists (stage 3) --
+// forwarding can resolve a regular ALU-result dependency immediately,
+// but a load's value genuinely isn't ready until MEM finishes, one
+// cycle later than an ALU result's end-of-EX availability, so it
+// keeps needing its own one-cycle stall even then.
+//
+// Control hazards: all branches/jumps resolve in EX (reusing the ALU,
+// same as before -- no early resolution yet, that's stage 3) and
+// always flush on redirect, regardless of whether the branch was
+// actually mispredicted in the sense of costing anything cheaper --
+// simplest correct approach, not the fastest one. Because resolution
+// happens 2 stages after IF, both the instruction currently in ID
+// (this cycle) and the one that was in IF last cycle (now about to
+// enter ID) are wrong-path and need squashing -- flush handles the
+// first, the one-cycle-delayed flush_d handles the second.
+//
+// Expect this stage to be CORRECT but SLOWER than the single-cycle
+// core.sv on anything with real dependencies or branches -- stalling
+// is the "prove it's right" step; stage 3's forwarding is what's
+// supposed to recover (and ideally surpass) single-cycle performance.
 //
 // Same core.sv is untouched and still the default everywhere else --
 // this is a new, separate module so nothing already passing is at risk.
@@ -32,6 +52,17 @@ module core_pipelined #(
     input logic clk_i,
     input logic rst_ni
 );
+
+  // Hazard/flush signals -- declared here so pc_next (right below) can
+  // use them; actually computed further down once the signals they
+  // depend on exist (rd_mem/rd_wb for stall_data_hazard; alu_result_ex/
+  // branch_taken_ex/jal_ex/jalr_ex for flush/pc_redirect_target_ex).
+  // SystemVerilog doesn't require declaration-before-use within a
+  // module, but a human reader does, hence this note.
+  logic        flush;
+  logic        flush_d;
+  logic        stall_data_hazard;
+  logic [31:0] pc_redirect_target_ex;
 
   // ======================== IF stage ========================
   logic [31:0] pc, pc_next;
@@ -47,24 +78,37 @@ module core_pipelined #(
       .q_o    (pc)
   );
 
-  // No redirect yet (see header) -- always sequential. jal_ex/jalr_ex/
-  // branch_taken_ex exist below (computed, unused) purely so stage 2
-  // can wire them into this mux without restructuring anything else.
-  assign pc_next = pc + 32'd4;
+  // flush/stall_data_hazard/pc_redirect_target_ex are computed down in
+  // the EX stage (need alu_result_ex, branch_taken_ex, etc.) -- declared
+  // here, ahead of their use, since SystemVerilog nets don't need
+  // forward declarations but a reader does need to know these exist
+  // before reaching this assign.
+  assign pc_next = flush             ? pc_redirect_target_ex :
+                    stall_data_hazard ? pc                    :
+                    pc + 32'd4;
 
   imem_pipelined #(.INIT_FILE(INIT_FILE), .DEPTH_WORDS(IMEM_DEPTH_WORDS)) u_imem (
       .clk_i  (clk_i),
+      .hold_i (stall_data_hazard),
       .addr_i (pc),
       .instr_o(instr_id)
   );
 
-  // IF/ID register: just the PC value paired with instr_id above --
-  // both captured off the same `pc`, on the same clock edge, so they
-  // stay correctly matched to the same instruction.
+  // IF/ID register: just the PC value paired with instr_id above.
+  // Must be held in lockstep with instr_id's own hold (imem_pipelined's
+  // hold_i) during a stall -- found the hard way: pc freezes at the
+  // CURRENT cycle's value the moment a stall is detected, but by then
+  // IF has already moved pc past the stalled instruction's own address
+  // (fetch runs one stage ahead of the hazard check that triggers the
+  // stall). Without this same hold, pc_id would race ahead to that
+  // already-fetched-next-instruction's address while instr_id correctly
+  // stays frozen on the stalled instruction -- corrupting any branch
+  // target / JAL/JALR return address computed from pc_id for whatever
+  // instruction is actually stalled.
   logic [31:0] pc_id;
   always_ff @(posedge clk_i) begin
     if (!rst_ni) pc_id <= 32'b0;
-    else pc_id <= pc;
+    else if (!stall_data_hazard) pc_id <= pc;
   end
 
   // ======================== ID stage ========================
@@ -142,8 +186,17 @@ module core_pipelined #(
   logic [1:0]  mem_size_ex;
   logic        mem_load_unsigned_ex;
 
+  // Bubble (force a NOP's control signals) on reset, on a flush (this
+  // cycle's ID holds a wrong-path instruction -- the branch/jump's
+  // immediate successor), on flush_d (last cycle's IF, now in ID, is
+  // ALSO wrong-path), or on a data hazard (ID's instruction isn't
+  // ready to proceed yet -- held in place via pc_next/pc_id above,
+  // this is what keeps it from prematurely entering EX in the
+  // meantime). Only the signals that could cause a side effect need
+  // forcing to 0 -- rdata1_ex/imm_ex/etc are harmless garbage when
+  // nothing downstream acts on them.
   always_ff @(posedge clk_i) begin
-    if (!rst_ni) begin
+    if (!rst_ni || flush || flush_d || stall_data_hazard) begin
       reg_we_ex   <= 1'b0;
       mem_write_ex <= 1'b0;
       branch_ex_r <= 1'b0;
@@ -178,12 +231,7 @@ module core_pipelined #(
   // ======================== EX stage ========================
   logic [31:0] alu_b_ex, alu_result_ex;
   logic        alu_is_zero_ex;
-  // branch_taken_ex: computed now so stage 2 can wire it into pc_next
-  // without restructuring this stage again, but genuinely unused until
-  // then -- see this module's header for why that's deliberate.
-  /* verilator lint_off UNUSEDSIGNAL */
   logic        branch_taken_ex;
-  /* verilator lint_on UNUSEDSIGNAL */
   logic [31:0] pc_plus_imm_ex;
 
   assign alu_b_ex = alu_src_b_ex ? imm_ex : rdata2_ex;
@@ -195,10 +243,28 @@ module core_pipelined #(
       .result_o (alu_result_ex)
   );
 
-  // Computed but not yet used to redirect fetch -- see header.
   assign alu_is_zero_ex   = (alu_result_ex == 32'b0);
   assign branch_taken_ex  = branch_ex_r && (branch_taken_on_zero_ex ? alu_is_zero_ex : !alu_is_zero_ex);
   assign pc_plus_imm_ex   = pc_ex + imm_ex;
+
+  // Redirect whenever EX holds a taken branch or any JAL/JALR --
+  // JAL/JALR are unconditional, so jal_ex/jalr_ex alone (no taken
+  // check) is enough for them. JALR's target reuses alu_result_ex
+  // (rdata1_ex + imm_ex, decoder.sv already sets the ALU up for
+  // exactly that) with bit 0 cleared, same as core.sv's pc_next;
+  // branch/JAL both target pc+imm.
+  assign flush = branch_taken_ex || jal_ex || jalr_ex;
+  assign pc_redirect_target_ex = jalr_ex ? {alu_result_ex[31:1], 1'b0} : pc_plus_imm_ex;
+
+  // One-cycle-delayed flush: resolution happens in EX, 2 stages after
+  // IF, so TWO wrong-path instructions are already in flight when a
+  // redirect is decided -- whatever's in ID this cycle (flush) and
+  // whatever was in IF last cycle, now entering ID this cycle but not
+  // yet latched into ID/EX until NEXT cycle (flush_d, checked then).
+  always_ff @(posedge clk_i) begin
+    if (!rst_ni) flush_d <= 1'b0;
+    else flush_d <= flush;
+  end
 
   // EX/MEM register. dmem's OWN addr_i/we_i/wdata_i/size_i ports are
   // driven directly from this stage's combinational outputs below
@@ -237,6 +303,17 @@ module core_pipelined #(
       mem_load_unsigned_mem    <= mem_load_unsigned_ex;
     end
   end
+
+  // Data hazard (covers load-use too -- see header): stall whenever ID's
+  // rs1/rs2 matches a still-in-flight destination register (anything in
+  // EX, MEM, or WB that hasn't actually written the regfile yet). x0 is
+  // excluded since writing it is architecturally a no-op (regfile.sv
+  // ties it off entirely -- see its own gen_regs[0] special case), never
+  // a real hazard.
+  assign stall_data_hazard =
+      (reg_we_ex  && rd_ex  != 5'd0 && (rd_ex  == rs1 || rd_ex  == rs2)) ||
+      (reg_we_mem && rd_mem != 5'd0 && (rd_mem == rs1 || rd_mem == rs2)) ||
+      (reg_we_wb  && rd_wb  != 5'd0 && (rd_wb  == rs1 || rd_wb  == rs2));
 
   // ======================== MEM stage ========================
   // addr_i/we_i/wdata_i/size_i driven straight from EX's combinational

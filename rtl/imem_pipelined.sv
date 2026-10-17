@@ -14,6 +14,16 @@ module imem_pipelined #(
     parameter     INIT_FILE   = "progs/basic_test.hex"
 ) (
     input  logic        clk_i,
+    // When held, instr_o keeps its current value instead of re-latching
+    // mem[addr_i] -- needed because a data-hazard stall freezes the PC
+    // (so the SAME address keeps getting presented), but a frozen PC
+    // alone doesn't stop THIS register from re-capturing whatever that
+    // address holds every cycle regardless; without hold_i, the
+    // instruction already fetched into IF the cycle a stall is first
+    // detected overwrites the stalled instruction sitting in ID one
+    // cycle later. core_pipelined.sv drives this from its own
+    // stall_data_hazard.
+    input  logic        hold_i,
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [31:0] addr_i,
     /* verilator lint_on UNUSEDSIGNAL */
@@ -29,7 +39,7 @@ module imem_pipelined #(
   end
 
   always_ff @(posedge clk_i) begin
-    instr_o <= mem[addr_i[ADDR_BITS+1:2]];
+    if (!hold_i) instr_o <= mem[addr_i[ADDR_BITS+1:2]];
   end
 
 endmodule

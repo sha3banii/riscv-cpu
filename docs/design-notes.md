@@ -1458,3 +1458,93 @@ spirit as the existing `-Wno-DECLFILENAME`) rather than editing six
 testbenches to wire up ports they don't use. Full regression (12
 testbenches + the new stage-1 test) and the 44-test riscv-arch-test
 sweep all reconfirmed passing after the fix.
+
+## 2026-10-17 — Pipelining Stage 2: stall-only hazard handling, two real bugs found
+
+Added data-hazard stalling, load-use handling (folded into the same
+uniform rule -- see below), and always-flush-on-redirect control-hazard
+handling directly to rtl/core_pipelined.sv (not a new module -- stage 1's
+plain staging is the base this builds on, and stage 1's own testbench/
+program still pass completely unchanged against the now-enhanced module,
+confirming the additions don't disturb the hazard-free case).
+
+**Data hazards, including load-use**: stall_data_hazard compares ID's
+rs1/rs2 against the destination register of every instruction still in
+flight (EX, MEM, or WB -- anything that hasn't actually written the
+regfile yet) and holds the ID-stage instruction in place, bubbling EX,
+until the producer drains past WB. Confirmed directly from regfile.sv's
+read assignment (plain `reg_out[raddr]`, no same-cycle forwarding term,
+since BYPASS_EN=0 here) that a WB-stage write during cycle T only
+becomes visible to a read starting cycle T+1 -- this is what fixes the
+stall's exact length, not a guess. Deliberately no separate "load-use"
+case: with zero forwarding anywhere yet, a load and a plain ALU result
+become visible to the regfile at the identical relative cycle (5 stages
+after their own IF), so the same uniform rule already covers both --
+load-use only becomes a distinct, special case once forwarding exists
+(stage 3), since forwarding can resolve an ALU-result dependency
+immediately but a load's value genuinely isn't ready until MEM
+finishes, one cycle later.
+
+**Control hazards**: all branches/jumps resolve in EX (reusing the ALU,
+same as before) and always flush on redirect -- correctness over
+speed, deferring early resolution to stage 3. Since resolution happens
+2 stages after IF, two wrong-path instructions are already in flight
+when a redirect is decided: whatever's in ID that cycle (flush) and
+whatever was in IF the cycle before, now entering ID (flush_d, a one-
+cycle-delayed copy of flush).
+
+**Two real, found-not-assumed bugs, both the same root shape**: PC
+freezing during a stall doesn't automatically freeze everything that
+depends on the frozen PC, because the freeze is detected one cycle
+"too late" relative to IF's own progress (fetch always runs one stage
+ahead of the hazard check that triggers a stall).
+
+1. imem_pipelined's own internal register updates unconditionally
+   every cycle. Freezing `pc` during a stall just means the SAME
+   address gets presented again -- but the instruction that was
+   *already* fetched into IF the cycle the stall was first detected
+   (using the pre-stall, already-advanced PC) still overwrites the
+   stalled instruction sitting in ID one cycle later. Found via a
+   cycle-by-cycle $display trace after a hand-derived timing argument
+   said the design should already work and the first real run
+   (tb_core_pipelined_stage2.sv) showed every single hazard-dependent
+   result silently staying at its reset value of 0 -- the stalled
+   instruction was being skipped entirely, not delayed. Fixed by
+   giving imem_pipelined.sv a `hold_i` input (driven by
+   stall_data_hazard) that suppresses its internal update instead of
+   letting it re-latch every cycle regardless.
+2. pc_id (the explicit PC-tracking register paired with instr_id) had
+   the identical gap: it was captured unconditionally (`pc_id <= pc`
+   every cycle), which seemed safe since `pc` itself stays constant
+   during a stall -- but by the time a stall is first detected, `pc`
+   has *already* advanced past the stalled instruction's own address
+   (same one-cycle lag as bug 1). pc_id would race ahead to that
+   already-fetched next instruction's address while instr_id correctly
+   stayed frozen, desynchronizing the two. Silent for pure ALU/load
+   hazards (which don't use pc_id), but corrupted branch-target and
+   JAL/JALR return-address arithmetic for the specific case of a
+   branch/jump that ALSO has a data hazard of its own (e.g. `beq`
+   depending on a register written one instruction earlier) --
+   exactly two of the test program's cases hit this and failed
+   (a taken branch landing 4 bytes past its real target, skipping the
+   correct post-branch instruction entirely; a JALR return address off
+   by one instruction). Fixed by gating pc_id's update with the same
+   stall_data_hazard condition as imem_pipelined's hold_i.
+
+**Verification**: sim/progs/pipeline_stage2_test.hex (pipeline_stage2.S,
+assembled via the real toolchain), specifically built to exercise what
+stage 1 avoided -- back-to-back dependent instructions (1 and 2
+instructions apart), a load consumed by the very next instruction, a
+not-taken branch, a taken branch, and a JAL and a JALR each landing on
+a dependent instruction. All checks pass after the two fixes above
+(sim/tb_core_pipelined_stage2.sv). Full regression (12 existing
+testbenches + stage 1's own test) and the 44-test riscv-arch-test
+sweep (which targets the untouched single-cycle core.sv, not touched
+this round) all reconfirmed passing.
+
+**Expected, not yet measured**: this stage trades correctness for
+speed on purpose -- cycle counts on anything with real dependencies or
+branches should be measurably worse than the single-cycle core.sv,
+not better. Stage 3 (forwarding + early branch resolution) is what's
+supposed to recover and, per CLAUDE.md's reference ladder, ideally
+surpass it.
