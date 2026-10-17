@@ -1,40 +1,41 @@
 `timescale 1ns / 1ps
 
-// Stage 3a of this project's pipelining work (see docs/design-notes.md's
-// 2026-10-17 "pipelining scope" entry for the full plan): replaces
-// stage 2's stall-only data-hazard handling with forwarding. EX/MEM and
-// MEM/WB stage results are routed directly into the ALU's inputs, so a
-// dependent instruction no longer has to wait for the regfile write to
-// land -- stall_data_hazard and the hold_i/pc_id-freeze machinery it
-// needed are gone entirely, not just unused.
+// Stage 3b of this project's pipelining work (see docs/design-notes.md's
+// 2026-10-17 "pipelining scope" entry for the full plan): adds early
+// branch resolution on top of stage 3a's forwarding. Branches now
+// resolve in ID instead of EX, via a second ALU instance (u_alu_id)
+// reusing the exact same comparison decoder.sv already sets up
+// (alu_src_b_o=0, alu_op_o=SUB/SLT/SLTU by funct3 -- see decoder.sv's
+// OPCODE_BRANCH case) -- just fed from ID's own operands instead of
+// EX's. Resolving one stage earlier halves the misprediction penalty
+// for a taken branch: only ONE wrong-path instruction is ever in
+// flight (whatever was in IF the cycle the branch was in ID) instead
+// of two.
 //
-// Perhaps-surprising result, specific to THIS core's memory design, not
-// a general pipelining truth: there's no separate "load-use" stall
-// needed either. The textbook load-use hazard exists because a typical
-// pipeline's memory access completes partway through (or at the very
-// end of) the MEM stage, so the loaded value isn't combinationally
-// available until a further register (MEM/WB) latches it. Here,
-// dmem.sv's read is ALREADY registered -- its address is presented
-// during the producer's EX stage, and dmem's own internal register
-// makes the data valid starting the very first cycle of MEM, with
-// nothing further to wait for. A consumer one instruction behind is in
-// EX exactly when the producer is in MEM, and load_data_mem (fed by
-// fwd_value_mem below) is already stable by then. Forwarding from MEM
-// stage covers loads exactly the same way it covers a plain ALU result.
+// JAL/JALR are deliberately NOT moved to ID this stage -- a real, not
+// accidental, scope line. JAL needs no register at all (target =
+// pc+imm) so moving it would be free, but JALR needs rs1, and giving
+// it the same early-resolution treatment would mean forwarding into ID
+// for JALR's target too, on top of what branches already need, for a
+// smaller win than branches (less frequent in the riscv-arch-test data
+// already measured this session). They keep resolving in EX exactly as
+// stage 2/3a, via the unchanged flush/flush_d mechanism.
 //
-// fwd_value_mem mirrors the WB-stage wdata_wb mux one stage earlier, so
-// whichever of alu_result/load_data/pc_plus_4/imm/pc_plus_imm is
-// actually this instruction's real result is what gets forwarded, not
-// just alu_result (which would be wrong for a load, JAL/JALR, LUI, or
-// AUIPC). WB-stage forwarding reuses wdata_wb directly, since that's
-// already the exact same computation.
-//
-// Priority: EX/MEM forwarding wins over MEM/WB forwarding when both
-// happen to match (a closer producer is more recent in program order
-// than a farther one, so its value is the correct one to use).
-//
-// Control hazards unchanged from stage 2 for now (still EX-resolved,
-// always-flush) -- early branch resolution is stage 3b, on top of this.
+// Early resolution needs its OWN forwarding into ID (EX/MEM/WB
+// producers feeding rdata1_id_fwd/rdata2_id_fwd), reusing the same
+// fwd_value_mem/wdata_wb sources stage 3a already built for EX, plus a
+// new fwd_value_ex for an EX-stage producer (the immediately preceding
+// instruction) -- a producer this close wasn't reachable by stage 3a's
+// EX-stage forwarding at all (EX doesn't forward to itself), so this is
+// new. The one case fwd_value_ex can't cover: if that producer is
+// itself a LOAD, its value plain doesn't exist yet (dmem hasn't even
+// captured its address until the EX->MEM edge) -- stall_branch_on_ex_load
+// catches exactly this, stalling the branch for the one cycle it takes
+// for the load to reach MEM, where fwd_value_mem (already proven
+// sufficient for loads in stage 3a) takes over. This stall reuses the
+// identical hold_i/pc_id-freeze pattern stage 2 needed and got wrong
+// the first time -- applied correctly from the start this round rather
+// than rediscovered.
 //
 // Same core.sv is untouched and still the default everywhere else --
 // this is a new, separate module so nothing already passing is at risk.
@@ -49,12 +50,18 @@ module core_pipelined #(
 
   // Flush/redirect signals -- declared here so pc_next (right below)
   // can use them; actually computed further down once the signals
-  // they depend on exist (alu_result_ex/branch_taken_ex/jal_ex/
-  // jalr_ex). SystemVerilog doesn't require declaration-before-use
-  // within a module, but a human reader does, hence this note.
+  // they depend on exist. SystemVerilog doesn't require declaration-
+  // before-use within a module, but a human reader does, hence this
+  // note. flush/pc_redirect_target_ex: JAL/JALR, resolved in EX, same
+  // as stage 2. flush_id/pc_redirect_target_id: branches, resolved in
+  // ID this stage. stall_branch_on_ex_load: the one residual case
+  // early resolution can't forward around -- see header.
   logic        flush;
   logic        flush_d;
   logic [31:0] pc_redirect_target_ex;
+  logic        flush_id;
+  logic [31:0] pc_redirect_target_id;
+  logic        stall_branch_on_ex_load;
 
   // ======================== IF stage ========================
   logic [31:0] pc, pc_next;
@@ -70,32 +77,36 @@ module core_pipelined #(
       .q_o    (pc)
   );
 
-  // flush/pc_redirect_target_ex are computed down in the EX stage
-  // (need alu_result_ex, branch_taken_ex, etc.) -- declared here,
-  // ahead of their use, since SystemVerilog nets don't need forward
-  // declarations but a reader does need to know these exist before
-  // reaching this assign.
-  assign pc_next = flush ? pc_redirect_target_ex : pc + 32'd4;
+  // Priority: flush (JAL/JALR in EX -- older in program order than
+  // anything ID currently holds) over flush_id (branch in ID) over
+  // stall_branch_on_ex_load over plain pc+4. If EX ever redirects, ID
+  // is holding B's successor already discarded by that redirect, so
+  // whatever ID's own branch-resolution logic concluded this cycle is
+  // moot regardless -- this priority is what makes that safe to ignore.
+  assign pc_next = flush                   ? pc_redirect_target_ex :
+                    flush_id                 ? pc_redirect_target_id :
+                    stall_branch_on_ex_load   ? pc                     :
+                    pc + 32'd4;
 
-  // hold_i tied off: no stall condition exists in this stage (see
-  // header) -- imem_pipelined's own registered fetch latency is the
-  // only latency involved, nothing extra to freeze for.
+  // hold_i: only stall_branch_on_ex_load freezes fetch now -- see
+  // header for why this specific case can't be forwarded around.
   imem_pipelined #(.INIT_FILE(INIT_FILE), .DEPTH_WORDS(IMEM_DEPTH_WORDS)) u_imem (
       .clk_i  (clk_i),
-      .hold_i (1'b0),
+      .hold_i (stall_branch_on_ex_load),
       .addr_i (pc),
       .instr_o(instr_id)
   );
 
-  // IF/ID register: just the PC value paired with instr_id above --
-  // both captured off the same `pc`, on the same clock edge, so they
-  // stay correctly matched to the same instruction. (Stage 2 needed an
-  // extra hold condition here to stay in lockstep with a stall; with
-  // no stall condition left, that's gone too.)
+  // IF/ID register: just the PC value paired with instr_id above.
+  // Gated by the same stall_branch_on_ex_load as imem_pipelined's
+  // hold_i -- stage 2 found the hard way that pc_id races ahead of a
+  // frozen instr_id without this, corrupting exactly the kind of
+  // pc-based arithmetic (here, the branch target pc_id+imm_id) this
+  // stall exists to protect in the first place.
   logic [31:0] pc_id;
   always_ff @(posedge clk_i) begin
     if (!rst_ni) pc_id <= 32'b0;
-    else pc_id <= pc;
+    else if (!stall_branch_on_ex_load) pc_id <= pc;
   end
 
   // ======================== ID stage ========================
@@ -161,6 +172,77 @@ module core_pipelined #(
   logic [31:0] pc_plus_4_id;
   assign pc_plus_4_id = pc_id + 32'd4;
 
+  // Early branch resolution's own forwarding, into ID instead of EX --
+  // see this module's header. fwd_value_ex is the one new source (the
+  // immediately preceding instruction, still in EX): final for a plain
+  // ALU op or JAL/JALR/LUI/AUIPC, but genuinely doesn't exist yet for a
+  // load (mem_read_ex) -- that case is caught by
+  // stall_branch_on_ex_load below, not by this mux, so its omission
+  // here is intentional, not a gap. fwd_value_mem/wdata_wb reuse stage
+  // 3a's own EX-stage forwarding sources unchanged. Priority: EX/MEM
+  // (closest producer) over MEM/WB, same reasoning as stage 3a.
+  // rdata1_id_fwd/rdata2_id_fwd feed ONLY the branch comparator below
+  // -- nothing else in ID needs an early-forwarded value.
+  logic [31:0] fwd_value_ex;
+  assign fwd_value_ex = (jal_ex || jalr_ex) ? pc_plus_4_ex   :
+                         lui_ex              ? imm_ex         :
+                         auipc_ex            ? pc_plus_imm_ex :
+                                               alu_result_ex;
+
+  logic [31:0] rdata1_id_fwd, rdata2_id_fwd;
+  assign rdata1_id_fwd =
+      (reg_we_ex  && rd_ex  != 5'd0 && rd_ex  == rs1 && !mem_read_ex) ? fwd_value_ex  :
+      (reg_we_mem && rd_mem != 5'd0 && rd_mem == rs1)                 ? fwd_value_mem :
+      (reg_we_wb  && rd_wb  != 5'd0 && rd_wb  == rs1)                 ? wdata_wb      :
+                                                                         rdata1_id;
+  assign rdata2_id_fwd =
+      (reg_we_ex  && rd_ex  != 5'd0 && rd_ex  == rs2 && !mem_read_ex) ? fwd_value_ex  :
+      (reg_we_mem && rd_mem != 5'd0 && rd_mem == rs2)                 ? fwd_value_mem :
+      (reg_we_wb  && rd_wb  != 5'd0 && rd_wb  == rs2)                 ? wdata_wb      :
+                                                                         rdata2_id;
+
+  // stall_branch_on_ex_load: branch_id needs rs1 and/or rs2 (decoder.sv
+  // always sets alu_src_b_o=0 for a branch -- register-register
+  // compare, never an immediate), and the immediately preceding
+  // instruction (still in EX) is a load targeting one of them.
+  assign stall_branch_on_ex_load =
+      branch_id && mem_read_ex && reg_we_ex && rd_ex != 5'd0 &&
+      (rd_ex == rs1 || rd_ex == rs2);
+
+  // Second ALU instance, reusing decoder.sv's existing branch setup
+  // (alu_src_b_o=0, alu_op_o=SUB/SLT/SLTU by funct3) a stage earlier
+  // than before -- same comparison stage 2/3a did in EX, just fed from
+  // ID's (forwarded) operands instead.
+  logic [31:0] alu_result_id;
+  alu u_alu_id (
+      .a_i      (rdata1_id_fwd),
+      .b_i      (rdata2_id_fwd),
+      .op_i     (alu_op_id),
+      .result_o (alu_result_id)
+  );
+
+  logic branch_taken_id;
+  assign branch_taken_id = branch_id && (branch_taken_on_zero_id ? (alu_result_id == 32'b0) : (alu_result_id != 32'b0));
+
+  // Gated by !stall_branch_on_ex_load: while that stall holds, this
+  // cycle's comparison may be using a not-yet-valid forwarded operand
+  // (there's nothing yet to forward from an EX-stage load) -- the real
+  // resolution happens on the later cycle once the stall clears and
+  // the branch re-evaluates with a correct, now-forwardable operand.
+  assign flush_id = branch_taken_id && !stall_branch_on_ex_load;
+  assign pc_redirect_target_id = pc_id + imm_id;
+
+  // One wrong-path instruction when a branch resolves in ID (half of
+  // stage 2's two, since resolution is a stage earlier): whatever's in
+  // IF the same cycle flush_id fires, using the pre-redirect PC. It
+  // isn't latched into ID/EX until the cycle after it reaches ID --
+  // flush_id_d (declared with the EX-stage flush_d, used in the same
+  // ID/EX bubble condition) is what squashes it there. Unlike stage
+  // 2's EX-resolved flush, flush_id itself needs no immediate bubble
+  // this cycle: ID still holds the branch itself when flush_id fires,
+  // and a branch (reg_we_id=0 always) flowing through to EX unbubbled
+  // is already as harmless as an explicit bubble would be.
+
   // ID/EX register: everything EX/MEM/WB will need, carried forward.
   // rs1_ex/rs2_ex (the raw register INDICES, not values) are new this
   // stage -- needed to check EX's own hazard sources (MEM/WB) against,
@@ -171,24 +253,25 @@ module core_pipelined #(
   logic        reg_we_ex;
   logic        alu_src_b_ex;
   logic [3:0]  alu_op_ex;
-  logic        branch_ex_r, branch_taken_on_zero_ex;
   logic        jal_ex, jalr_ex, lui_ex, auipc_ex;
   logic        mem_read_ex, mem_write_ex;
   logic [1:0]  mem_size_ex;
   logic        mem_load_unsigned_ex;
 
-  // Bubble (force a NOP's control signals) on reset, on a flush (this
-  // cycle's ID holds a wrong-path instruction -- the branch/jump's
-  // immediate successor), or on flush_d (last cycle's IF, now in ID,
-  // is ALSO wrong-path). No data-hazard condition anymore -- forwarding
-  // replaces it entirely (see header). Only the signals that could
-  // cause a side effect need forcing to 0 -- rdata1_ex/imm_ex/etc are
-  // harmless garbage when nothing downstream acts on them.
+  // Bubble (force a NOP's control signals) on reset, on flush (JAL/
+  // JALR in EX, this cycle's ID is its wrong-path successor), on
+  // flush_d (one-cycle-delayed copy, for the instruction that was in
+  // IF when flush fired), or on flush_id_d (branches resolved in ID
+  // one stage earlier -- same role, one wrong-path instruction instead
+  // of two, see flush_id's own declaration above for why no immediate,
+  // un-delayed term is needed for it here). No data-hazard condition
+  // -- forwarding replaces it entirely (stage 3a). branch_id/
+  // branch_taken_on_zero_id no longer carried into EX at all: branches
+  // fully resolve in ID now, nothing left for EX to do with one.
   always_ff @(posedge clk_i) begin
-    if (!rst_ni || flush || flush_d) begin
+    if (!rst_ni || flush || flush_d || flush_id_d) begin
       reg_we_ex   <= 1'b0;
       mem_write_ex <= 1'b0;
-      branch_ex_r <= 1'b0;
       jal_ex      <= 1'b0;
       jalr_ex     <= 1'b0;
       lui_ex      <= 1'b0;
@@ -206,8 +289,6 @@ module core_pipelined #(
       reg_we_ex               <= reg_we_id;
       alu_src_b_ex            <= alu_src_b_id;
       alu_op_ex               <= alu_op_id;
-      branch_ex_r             <= branch_id;
-      branch_taken_on_zero_ex <= branch_taken_on_zero_id;
       jal_ex                  <= jal_id;
       jalr_ex                 <= jalr_id;
       lui_ex                  <= lui_id;
@@ -248,8 +329,6 @@ module core_pipelined #(
                                                             rdata2_ex;
 
   logic [31:0] alu_b_ex, alu_result_ex;
-  logic        alu_is_zero_ex;
-  logic        branch_taken_ex;
   logic [31:0] pc_plus_imm_ex;
 
   assign alu_b_ex = alu_src_b_ex ? imm_ex : rdata2_ex_fwd;
@@ -261,27 +340,31 @@ module core_pipelined #(
       .result_o (alu_result_ex)
   );
 
-  assign alu_is_zero_ex   = (alu_result_ex == 32'b0);
-  assign branch_taken_ex  = branch_ex_r && (branch_taken_on_zero_ex ? alu_is_zero_ex : !alu_is_zero_ex);
   assign pc_plus_imm_ex   = pc_ex + imm_ex;
 
-  // Redirect whenever EX holds a taken branch or any JAL/JALR --
-  // JAL/JALR are unconditional, so jal_ex/jalr_ex alone (no taken
-  // check) is enough for them. JALR's target reuses alu_result_ex
-  // (rdata1_ex + imm_ex, decoder.sv already sets the ALU up for
-  // exactly that) with bit 0 cleared, same as core.sv's pc_next;
-  // branch/JAL both target pc+imm.
-  assign flush = branch_taken_ex || jal_ex || jalr_ex;
+  // Redirect whenever EX holds any JAL/JALR -- branches no longer
+  // reach here at all (resolved in ID, see flush_id above). JALR's
+  // target reuses alu_result_ex (rdata1_ex_fwd + imm_ex, decoder.sv
+  // already sets the ALU up for exactly that) with bit 0 cleared, same
+  // as core.sv's pc_next; JAL targets pc+imm.
+  assign flush = jal_ex || jalr_ex;
   assign pc_redirect_target_ex = jalr_ex ? {alu_result_ex[31:1], 1'b0} : pc_plus_imm_ex;
 
-  // One-cycle-delayed flush: resolution happens in EX, 2 stages after
-  // IF, so TWO wrong-path instructions are already in flight when a
-  // redirect is decided -- whatever's in ID this cycle (flush) and
-  // whatever was in IF last cycle, now entering ID this cycle but not
-  // yet latched into ID/EX until NEXT cycle (flush_d, checked then).
+  // One-cycle-delayed flush/flush_id: resolution happens in EX (JAL/
+  // JALR, 2 stages after IF -- two wrong-path instructions, flush then
+  // flush_d) or in ID (branches, 1 stage after IF -- one wrong-path
+  // instruction, flush_id_d alone; flush_id's own declaration above
+  // explains why no un-delayed term is needed for it in the ID/EX
+  // bubble condition).
+  logic flush_id_d;
   always_ff @(posedge clk_i) begin
-    if (!rst_ni) flush_d <= 1'b0;
-    else flush_d <= flush;
+    if (!rst_ni) begin
+      flush_d    <= 1'b0;
+      flush_id_d <= 1'b0;
+    end else begin
+      flush_d    <= flush;
+      flush_id_d <= flush_id;
+    end
   end
 
   // EX/MEM register. dmem's OWN addr_i/we_i/wdata_i/size_i ports are

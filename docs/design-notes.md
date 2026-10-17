@@ -1596,3 +1596,67 @@ stage 2's test program completing (last register write, x30) in just
 44 in stage 2's own stall-based trace -- a real, substantial speedup,
 not just a correctness-preserving refactor. Full regression (12
 existing testbenches + both pipeline tests) all pass.
+
+## 2026-10-17 — Pipelining Stage 3b: early branch resolution
+
+Moved branch resolution from EX to ID, on top of stage 3a's
+forwarding. A second ALU instance (u_alu_id) reuses decoder.sv's
+existing branch setup (alu_src_b_o=0, alu_op_o=SUB/SLT/SLTU by funct3
+-- same comparison stage 2/3a did in EX) fed from ID's own, now-
+forwarded operands. Resolving one stage earlier halves the
+misprediction penalty for a taken branch: only one wrong-path
+instruction is ever in flight (whatever was in IF the cycle the branch
+was in ID), not two.
+
+**Deliberate scope line, not an oversight**: JAL/JALR stay EX-resolved,
+unchanged from stage 2/3a. JAL needs no register at all (target =
+pc+imm) so moving it would have been free, but JALR needs rs1, and
+giving it the same treatment would mean forwarding into ID for JALR's
+target too, on top of what branches already need, for a smaller win
+than branches (less frequent in the riscv-arch-test data already
+measured this session -- see the 2026-10-17 sweep entry's per-test
+load/branch counts).
+
+**Early resolution needs its own forwarding into ID**, separate from
+stage 3a's EX-stage forwarding (which only feeds EX, and EX doesn't
+forward to itself): a new fwd_value_ex covers the immediately
+preceding instruction, still in EX when the branch is in ID -- a
+producer this close wasn't reachable by stage 3a's forwarding at all.
+fwd_value_mem/wdata_wb are reused unchanged from stage 3a for the
+MEM/WB-stage cases.
+
+**One residual case forwarding genuinely can't cover, not a workaround
+for a design gap**: if that immediately-preceding producer is itself
+a LOAD, fwd_value_ex has nothing valid to offer -- the loaded value
+doesn't exist yet (dmem hasn't even captured its address until the
+EX->MEM edge). stall_branch_on_ex_load catches exactly this and
+stalls the branch for the one cycle it takes for the load to reach
+MEM, where fwd_value_mem (already proven sufficient for loads in stage
+3a) takes over. Applied the stage 2 lesson immediately this time
+rather than rediscovering it: the same hold_i/pc_id-freeze pattern
+that stage 2 got wrong on the first attempt (pc_id racing ahead of a
+frozen instr_id, corrupting pc-based arithmetic) was built correctly
+from the start here, and the new test case for this specific scenario
+(see below) passed on the first real run with no further fixes
+needed.
+
+**Verification**: added a new case to pipeline_stage2.S/
+tb_core_pipelined_stage2.sv specifically exercising this residual
+stall -- a store/load pair followed immediately by a branch comparing
+the just-loaded value, with a dead instruction that must be skipped
+and a live one that must execute. All checks pass, including the two
+pre-existing pipeline tests unchanged. Full regression (12 existing
+testbenches + both pipeline tests) passes. Measured the (now
+38-instruction) test program's final write landing at cycle 44 -- close
+to the theoretical stall-free minimum (~42: 38 instructions + 4-cycle
+fill), with the gap matching the one expected residual stall.
+
+This completes the originally-scoped 3-stage pipelining plan (pipeline
+registers -> stall-only correctness -> forwarding + early branch
+resolution). Still open, deliberately deferred: re-measuring
+CoreMark/MHz and the full riscv-arch-test sweep against
+core_pipelined.sv (currently only exercised by its own two targeted
+test programs, not the broader suites core.sv already passes), and
+the FPGA LUT/FF number that motivated starting this whole pipelining
+effort -- imem_pipelined's registered read should now map to real
+BRAM cleanly, but that hasn't actually been attempted yet.

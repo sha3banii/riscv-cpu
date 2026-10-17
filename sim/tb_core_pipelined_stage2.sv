@@ -47,9 +47,7 @@ module tb_core_pipelined_stage2;
     repeat (120) @(posedge clk);
     #1;
 
-    check("x1",  DUT.u_regfile.gen_regs[1].reg_inst.q_o, 32'd5);
     check("x6 (add x1,x1, hazard 1 instr back)",  DUT.u_regfile.gen_regs[6].reg_inst.q_o, 32'd10);
-    check("x2",  DUT.u_regfile.gen_regs[2].reg_inst.q_o, 32'd7);
     check("x3",  DUT.u_regfile.gen_regs[3].reg_inst.q_o, 32'd1);
     check("x7 (add x2,x2, hazard 2 instrs back)", DUT.u_regfile.gen_regs[7].reg_inst.q_o, 32'd14);
     check("x4",  DUT.u_regfile.gen_regs[4].reg_inst.q_o, 32'd42);
@@ -81,6 +79,13 @@ module tb_core_pipelined_stage2;
     check("x28", DUT.u_regfile.gen_regs[28].reg_inst.q_o, 32'd2);
     check("x29", DUT.u_regfile.gen_regs[29].reg_inst.q_o, 32'd3);
     check("x30", DUT.u_regfile.gen_regs[30].reg_inst.q_o, 32'd4);
+
+    // Early-resolution residual case: branch depending on an
+    // immediately-preceding LOAD (stall_branch_on_ex_load) -- the one
+    // case forwarding can't cover, still needs a stall.
+    check("x31 (lw back what x1=5 stored)", DUT.u_regfile.gen_regs[31].reg_inst.q_o, 32'd5);
+    check("x1 (dead_c must be skipped, stays 5)", DUT.u_regfile.gen_regs[1].reg_inst.q_o, 32'd5);
+    check("x2 (stall_taken: branch-on-load correctly taken)", DUT.u_regfile.gen_regs[2].reg_inst.q_o, 32'd888);
 
     if (errors == 0) $display("ALL TESTS PASSED");
     else $display("%0d TEST(S) FAILED", errors);
