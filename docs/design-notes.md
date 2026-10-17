@@ -914,3 +914,118 @@ core + dmem_sram + imem equivalent + minimal UART?). Resolving the
 remaining 2 antenna violations on dmem_sram (see 2026-10-14 entry)
 is still open too, and would need resolving before any real submission
 regardless of final scope.
+
+## 2026-10-17 — Final plan: SRAM macro rebuild (Track A) + LUI/AUIPC + riscv-arch-test smoke test (Track B)
+
+Two independent tracks, agreed after exploring both the ASIC memory
+macro choice and what running riscv-arch-test actually requires. Not
+yet started -- this is the plan, captured before implementation.
+
+**Why two independent tracks, not one sequential list**: Track A
+(SRAM macro selection) only affects the real ASIC/OpenLane flow --
+it's invisible to Verilator simulation, where imem.sv/dmem.sv are
+plain register arrays regardless of which real macro would back them
+in silicon. Track B (closing the LUI/AUIPC gap, running
+riscv-arch-test) needs none of Track A's output. Doing A first (per
+explicit preference) is fine; if A stalls, B isn't blocked.
+
+### Track A -- proper imem/dmem rebuild on the right SRAM macro
+
+Motivation: dmem_sram.sv today uses 4 instances of an 8-bit-wide
+macro (sky130_sram_1kbyte_1rw1r_8x1024_8) to fake 32-bit-word access --
+needed because that was the macro we happened to find first. The same
+PDK bundle also has sky130_sram_2kbyte_1rw1r_32x512_8, natively 32-bit
+wide: two of those (one for imem, one for dmem) measure smaller
+(0.569mm^2 vs 0.813mm^2 for dmem alone today) AND cover imem too
+(which has no real macro at all right now) AND use roughly half the
+leakage power (0.0177 vs 4x0.0095=0.038) AND need none of the
+lane-splitting wrapper logic, since the 2KB macro's wmask0 is natively
+4 bits (one per byte) -- the macro handles byte/halfword writes
+itself. Settled on the SHAPE (one macro per memory, no lane-splitting)
+but not yet the final SIZE -- 1KB/32x256 matches today's actual 1KB
+need with 2x headroom, but whether a SINGLE-PORT ("1rw", not "1rw1r")
+variant exists at that size is still open; we don't use the second
+read port in this design (imem/dmem stay separate, no port-sharing),
+so a single-port macro would likely be smaller still for the same
+capacity. Steps:
+
+1. Survey the full macro catalog -- not just the 4 variants in our
+   locally-installed PDK copy, but the broader set seen in the
+   shuttle repo (1KB/2KB/4KB/8KB, each in 1rw1r and 1rw-only flavors).
+   Build a resource table: name, width x depth, total capacity, port
+   config, physical area, leakage power, units-verified or not. (We
+   already know 4KB/8KB shuttle-sourced LEFs may carry the same
+   2000-vs-1000 database-micron units bug the 1KB one originally had
+   -- re-verify per macro, don't assume.)
+2. Specifically resolve the single-port question above before
+   finalizing a size/shape pick.
+3. Build imem_sram.sv (new) and a rebuilt, simplified dmem_sram.sv
+   using the chosen macro -- one instance each, no lane_sel/din0
+   per-lane routing, relying on the macro's own multi-bit wmask0 for
+   byte/halfword stores.
+4. Dedicated testbenches for each (tb_imem_sram.sv, new
+   tb_dmem_sram.sv) against the real macro model, following the
+   existing tb_dmem_sram.sv pattern -- verify functional equivalence
+   to the generic imem.sv/dmem.sv (word/byte/halfword read/write,
+   neighbor-safety, alignment) before trusting either. This is the
+   same discipline that caught two real bugs (wrong din0 routing, a
+   testbench timing assumption) the first time around -- "equivalent
+   to the generic version" is established by deliberately testing the
+   macro-backed version separately, not assumed.
+5. Core-level integration test with BOTH imem_sram and dmem_sram wired
+   in together (extends the tb_core_loadstore_sram.sv pattern, which
+   only exercised dmem_sram).
+6. Re-run the full OpenLane ASIC flow with the new macros. Confirm the
+   expected area/power improvement actually materializes, and that
+   timing/DRC/LVS/antenna results stay clean (or improve) -- don't
+   assume the numbers above transfer perfectly to a real P&R run.
+7. Document real findings (not projected ones) here.
+
+### Track B -- close the LUI/AUIPC gap, smoke-test riscv-arch-test
+
+Motivation: tried to scope riscv-arch-test's "I" (base integer,
+unprivileged) suite as a lighter-weight alternative to riscv-tests
+(which needs Zicsr + trap handling we don't have at all). Confirmed
+via PicoRV32's own existing port that the unprivileged suite doesn't
+need CSRs/traps -- but found a real, confirmed blocker anyway: every
+single generated test file's shared entry macro (RVTEST_BEGIN) does
+`LA(ra, rvmodel_boot); jalr ra` before any real test logic runs, and
+LA expands to LUI+ADDI (or AUIPC+ADDI) -- neither of which exists in
+decoder.sv (confirmed via grep, not assumed). This is a real,
+pre-existing RV32I base-ISA gap this exercise surfaced, not a
+riscv-arch-test-specific problem -- real compiled C already needed
+AUIPC (dot_product.c) and LUI (global_array.c) earlier, we just never
+ran either program, only inspected their disassembly.
+
+1. Implement LUI + AUIPC in decoder.sv/core.sv. Verify against the
+   existing full regression plus new targeted tests.
+2. Write our own rvmodel_macros.h -- our own RVMODEL_BOOT/HALT_PASS/
+   HALT_FAIL convention (e.g. magic-address write + infinite loop,
+   watched by our testbench -- same spirit as PicoRV32's own port,
+   which does exactly this since it also has no CSRs/traps).
+3. Write a Harvard-aware link.ld: TWO memory regions (imem, dmem),
+   sized to our CURRENT 1KB/1KB depths (not whatever Track A ends up
+   with -- these are independent), each legitimately based at 0x0
+   (true Harvard, no shared address map, unlike the standard
+   single-`ram`-region template this needs to replace). Include
+   explicit per-region size-overflow assertions, mirroring PicoRV32's
+   own link.ld pattern.
+4. Write the testbench: load a compiled riscv-arch-test program, run
+   it, watch for our halt signal, read back the signature region.
+5. Attempt I-add-00.S as the first real test. Expect at least one more
+   gap to surface (RVTEST_SIGUPD's actual instruction needs haven't
+   been verified yet, only its call sites seen) -- plan to iterate,
+   not expect it to run clean on the first try.
+6. Once one test passes cleanly, expand to the rest of the rv32i/I
+   suite.
+7. Separately, later, explicitly NOT bundled into this pass: decide
+   whether to pursue true compliance (comparing against a golden
+   signature from the SAIL formal reference model, which we don't
+   have set up) versus treating "runs to completion with a sane
+   signature" as sufficient for now. Passing riscv-arch-test, once
+   reachable, proves ISA-semantic correctness for the base integer
+   ISA -- not timing, not physical signoff, not anything outside base
+   RV32I, and not "production quality" on its own; it's one layer in
+   the verification pyramid this project's already building
+   (hand-tests -> ISA compliance -> real GCC output -> FPGA -> ASIC
+   signoff -> silicon bring-up).
