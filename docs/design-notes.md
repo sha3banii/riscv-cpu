@@ -1029,3 +1029,45 @@ ran either program, only inspected their disassembly.
    the verification pyramid this project's already building
    (hand-tests -> ISA compliance -> real GCC output -> FPGA -> ASIC
    signoff -> silicon bring-up).
+
+## 2026-10-17 — imem_sram scoped out of Track A; pipelining is the real fix, not a workaround
+
+While building the single-port SRAM macro wrapper (see the macro
+survey entry above), found that imem.sv's fetch path is purely
+combinational (`assign instr_o = mem[...]`, no clock at all) --
+unlike dmem.sv, which we already made synchronous. Every real SRAM
+macro is inherently registered (same one-cycle latency dmem_sram
+already has), so wrapping one for imem would require stalling EVERY
+instruction fetch, not just loads -- roughly halving the core's
+throughput, a real regression against the project's own tracked
+CoreMark/MHz target, and a change touching cycle-count assertions in
+nearly every existing testbench.
+
+**This is the same gap already flagged (2026-10-13 entry) as
+"imem.sv's own combinational-read limitation... explicitly left for
+later."** We're now at that later, and the right fix isn't a stall --
+it's the 5-stage pipeline already on CLAUDE.md's own roadmap
+("Realistic near-term target: 1.0-1.5 CoreMark/MHz with a basic
+5-stage pipeline"). A stall wastes a cycle doing nothing useful while
+waiting on registered memory; a real pipeline stage register doesn't
+wait at all -- a different instruction occupies that cycle, one stage
+behind, so throughput stays at 1 instruction/cycle even though any
+single instruction's latency through fetch is still a cycle. The
+SRAM macro's own registered output *is* the pipeline register a real
+fetch stage needs anyway -- using real SRAM for imem stops costing
+anything extra once the core is actually pipelined.
+
+Not a small addition, though: pipelining's real cost isn't the
+register itself, it's hazard handling -- data hazards (forwarding,
+e.g. ADD x1,x2,x3 immediately followed by ADD x4,x1,x5) and control
+hazards (branches resolving after instructions behind them have
+already been fetched). regfile.sv already has a BYPASS_EN parameter
+with a comment anticipating exactly this ("no pipeline overlap, so no
+hazard to forward around here") -- half-designed already, dormant
+until the pipeline exists to use it.
+
+**Decision**: scope imem_sram out of the current optimization pass.
+dmem_sram gets the real-SRAM-macro rebuild now (dmem.sv is already
+synchronous, no fetch-stall problem to solve); imem_sram waits for
+the pipeline redesign, at which point it stops being a special case
+at all.

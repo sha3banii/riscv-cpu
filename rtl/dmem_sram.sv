@@ -1,37 +1,53 @@
 `timescale 1ns / 1ps
 
-// Data memory backed by a real OpenRAM-generated sky130 SRAM macro
-// (sky130_sram_1kbyte_1rw1r_8x1024_8: 8-bit wide, 1024-deep — confirmed
-// against its actual behavioral model at
-// asic/dmem_sram/macro/sky130_sram_1kbyte_1rw1r_8x1024_8.v, not assumed).
-// Four parallel instances, one per byte lane of a 32-bit word, give
-// 4 x 1024 = 4096 bytes total — more than dmem.sv's 1024-byte
-// simulation/FPGA version "for free," since paying for 4 lanes' width
-// to support halfword/word access already buys the full depth of each
-// lane. The big win this solves: a single 1024-deep byte array with a
-// combinational select mux (dmem.sv's original ASIC attempt) needed a
-// ~1024-to-1 mux and badly violated timing; here, each lane's address
-// decode happens INSIDE the already-characterized macro, and the only
-// logic we actually synthesize is a 4-way lane-select mux.
+// Data memory backed by a real OpenRAM-generated sky130 SRAM macro --
+// sky130_sram_1kbyte_1rw_32x256_8: natively 32 bits wide, single-ported
+// (no second read port to tie off), with a 4-bit write mask (one bit
+// per byte) built into the macro itself. Replaces an earlier version
+// that used 4 instances of an 8-bit-wide macro to fake word width; one
+// instance of a word-wide macro does the same job with no lane-select/
+// per-lane din routing at all, and measures smaller (one ~0.107mm^2
+// macro vs four ~0.203mm^2 ones) -- see docs/design-notes.md's
+// 2026-10-17 entries for the real area/power numbers and the macro
+// survey behind this choice.
 //
-// Same external interface as dmem.sv, but two real differences:
+// Real wrinkle found in this specific macro's own files, not assumed
+// correct from its name: its behavioral model declares ADDR_WIDTH=9
+// (512-word depth), but its header comment says "Words: 256" and its
+// LEF is physically sized to match a 256-word (1KB), not 512-word
+// (2KB), macro -- a real inconsistency in the vendor files. Treated as
+// 256 words (matching the name and the physical LEF size, which is the
+// actual silicon), not 512 (which the permissive simulation model
+// would allow but real silicon likely doesn't support): addr0's top
+// bit is always tied to 0, real addressing only ever uses addr0[7:0].
+// Same 1024-byte total capacity as dmem.sv and the original dmem_sram
+// (the previous version's 4096 bytes was a side effect of needing 4
+// lanes for width, not a deliberate capacity target -- actual usage
+// today is nowhere near either number).
+//
+// Also has a "spare" 33rd data bit (din0[32]/dout0[32], gated by its
+// own spare_wen0 pin) for post-fab column redundancy/repair -- tied
+// off (spare_wen0=0, din0[32]=0), dout0[32] ignored. Not used by us.
+//
+// Same external interface as dmem.sv, and the same two real
+// differences from it as the previous dmem_sram.sv had:
 //   1. Halfword/word accesses must be naturally aligned (addr_i[0]=0
-//      for halfword, addr_i[1:0]=00 for word) — a multi-byte access
-//      can't cross a word boundary, since all 4 lanes share one word
-//      address. dmem.sv (the flip-flop array) has no such restriction.
-//      This is standard for real memory subsystems — plenty of real
-//      embedded cores don't support misaligned access at all — and
-//      nothing in decoder.sv/core.sv currently generates one anyway.
-//   2. One extra cycle of latency versus dmem.sv on top of the macro's
-//      own (byte_sel/size are latched here so the read-assembly mux
-//      uses the same cycle's dout0 values they correspond to) — see
-//      the testbench for the exact timing this produces.
+//      for halfword, addr_i[1:0]=00 for word) -- a multi-byte access
+//      can't cross a word boundary, since the macro is addressed by
+//      whole 32-bit words. dmem.sv (the flip-flop array) has no such
+//      restriction, but nothing in decoder.sv/core.sv generates a
+//      misaligned access anyway.
+//   2. One extra cycle of latency versus dmem.sv, from the macro's own
+//      registered read (byte_sel/size are latched here so the
+//      read-assembly mux uses the same cycle's dout0 value they
+//      correspond to) -- see the testbench for the exact timing.
 module dmem_sram (
     input  logic        clk_i,
     /* verilator lint_off UNUSEDSIGNAL */
-    input  logic [31:0] addr_i,   // byte address; only bits [11:0] used
-                                   // (4096-byte range) — see imem.sv for
-                                   // why the full width is kept anyway
+    input  logic [31:0] addr_i,   // byte address; only bits [9:0] used
+                                   // (1024-byte range) -- see imem.sv
+                                   // for why the full width is kept
+                                   // anyway
     /* verilator lint_on UNUSEDSIGNAL */
     input  logic        we_i,
     input  logic [31:0] wdata_i,
@@ -39,20 +55,35 @@ module dmem_sram (
     output logic [31:0] rdata_o
 );
 
-  logic [9:0] word_addr;
+  logic [7:0] word_addr;  // 256 words -- see the header comment on why
+                          // this is 8 bits, not the macro's permissive 9
   logic [1:0] byte_sel;
-  assign word_addr = addr_i[11:2];
+  assign word_addr = addr_i[9:2];
   assign byte_sel   = addr_i[1:0];
 
-  // Which lane(s) this access touches — used both to gate each lane's
-  // web0 on a write, and (latched below) to pick which lane(s)' dout0
-  // the read-assembly mux selects.
-  logic [3:0] lane_sel;
+  // Which byte(s) this access touches -- feeds the macro's own wmask0
+  // directly (no per-lane instance selection needed, unlike the
+  // previous 4-macro version).
+  logic [3:0] wmask0;
   always_comb begin
     case (size_i)
-      2'b00:   lane_sel = 4'b0001 << byte_sel;             // byte: one lane
-      2'b01:   lane_sel = 4'b0011 << {byte_sel[1], 1'b0};  // halfword: a pair
-      default: lane_sel = 4'b1111;                         // word: all four
+      2'b00:   wmask0 = 4'b0001 << byte_sel;             // byte: one byte
+      2'b01:   wmask0 = 4'b0011 << {byte_sel[1], 1'b0};  // halfword: a pair
+      default: wmask0 = 4'b1111;                         // word: all four
+    endcase
+  end
+
+  // Byte/halfword store data always sits in wdata_i's LOW bits (same
+  // contract as dmem.sv). Replicating it across every byte position of
+  // din0 is safe regardless of which position wmask0 actually selects
+  // -- the macro only writes the masked byte(s), so the unmasked
+  // copies are simply ignored, not a correctness risk.
+  logic [31:0] din0;
+  always_comb begin
+    case (size_i)
+      2'b00:   din0 = {4{wdata_i[7:0]}};
+      2'b01:   din0 = {wdata_i[15:8], wdata_i[7:0], wdata_i[15:8], wdata_i[7:0]};
+      default: din0 = wdata_i;
     endcase
   end
 
@@ -65,122 +96,27 @@ module dmem_sram (
     size_reg     <= size_i;
   end
 
-  logic [7:0] dout0 [3:0];  // each lane's registered read data
-  logic [7:0] lane_din [3:0];
+  logic [32:0] dout0;  // bit 32 is the macro's spare bit; ignored below
 
-  // Byte/halfword store data always sits in wdata_i's LOW bits (same
-  // contract as dmem.sv: mem[addr]<=wdata_i[7:0] for a byte, regardless
-  // of target address) — NOT a fixed per-lane slice of wdata_i, which
-  // would only be right for a word store where every lane is active.
-  // For a halfword, which half of wdata_i a given lane gets depends on
-  // whether it's the even or odd lane of its pair, not on byte_sel
-  // directly (byte_sel picks WHICH pair).
-  always_comb begin
-    case (size_i)
-      2'b00: begin
-        lane_din[0] = wdata_i[7:0];
-        lane_din[1] = wdata_i[7:0];
-        lane_din[2] = wdata_i[7:0];
-        lane_din[3] = wdata_i[7:0];
-      end
-      2'b01: begin
-        lane_din[0] = wdata_i[7:0];
-        lane_din[1] = wdata_i[15:8];
-        lane_din[2] = wdata_i[7:0];
-        lane_din[3] = wdata_i[15:8];
-      end
-      default: begin
-        lane_din[0] = wdata_i[7:0];
-        lane_din[1] = wdata_i[15:8];
-        lane_din[2] = wdata_i[23:16];
-        lane_din[3] = wdata_i[31:24];
-      end
-    endcase
-  end
-
-  // Four explicit instances, not a generate-for loop: a generate block's
-  // instance name (gen_lane[i].u_lane) becomes a Verilog *escaped
-  // identifier* in the synthesized netlist, and OpenLane's macro
-  // placement/PDN-hook config matches instance names by regex against
-  // that escaped form — a real, confirmed source of "no match found"
-  // errors running the actual ASIC flow (see docs/design-notes.md).
-  // Plain names (u_lane0..u_lane3) sidestep that entirely.
-  sky130_sram_1kbyte_1rw1r_8x1024_8 u_lane0 (
-      .clk0   (clk_i),
-      .csb0   (1'b0),
-      .web0   (!(we_i && lane_sel[0])),
-      .wmask0 (1'b1),  // gates writes; see the macro's model — web0
-                       // alone isn't enough, wmask0 must also be 1
-      .addr0  (word_addr),
-      .din0   (lane_din[0]),
-      .dout0  (dout0[0]),
-      .clk1   (clk_i),
-      .csb1   (1'b1),  // second port unused
-      .addr1  (10'b0),
-      /* verilator lint_off PINCONNECTEMPTY */
-      .dout1  ()
-      /* verilator lint_on PINCONNECTEMPTY */
+  sky130_sram_1kbyte_1rw_32x256_8 u_dmem_macro (
+      .clk0       (clk_i),
+      .csb0       (1'b0),               // always selected
+      .web0       (!we_i),              // active low
+      .wmask0     (wmask0),
+      .spare_wen0 (1'b0),                // never write the spare bit
+      .addr0      ({1'b0, word_addr}),  // top bit tied low -- see header
+      .din0       ({1'b0, din0}),
+      .dout0      (dout0)
   );
 
-  sky130_sram_1kbyte_1rw1r_8x1024_8 u_lane1 (
-      .clk0   (clk_i),
-      .csb0   (1'b0),
-      .web0   (!(we_i && lane_sel[1])),
-      .wmask0 (1'b1),
-      .addr0  (word_addr),
-      .din0   (lane_din[1]),
-      .dout0  (dout0[1]),
-      .clk1   (clk_i),
-      .csb1   (1'b1),
-      .addr1  (10'b0),
-      /* verilator lint_off PINCONNECTEMPTY */
-      .dout1  ()
-      /* verilator lint_on PINCONNECTEMPTY */
-  );
-
-  sky130_sram_1kbyte_1rw1r_8x1024_8 u_lane2 (
-      .clk0   (clk_i),
-      .csb0   (1'b0),
-      .web0   (!(we_i && lane_sel[2])),
-      .wmask0 (1'b1),
-      .addr0  (word_addr),
-      .din0   (lane_din[2]),
-      .dout0  (dout0[2]),
-      .clk1   (clk_i),
-      .csb1   (1'b1),
-      .addr1  (10'b0),
-      /* verilator lint_off PINCONNECTEMPTY */
-      .dout1  ()
-      /* verilator lint_on PINCONNECTEMPTY */
-  );
-
-  sky130_sram_1kbyte_1rw1r_8x1024_8 u_lane3 (
-      .clk0   (clk_i),
-      .csb0   (1'b0),
-      .web0   (!(we_i && lane_sel[3])),
-      .wmask0 (1'b1),
-      .addr0  (word_addr),
-      .din0   (lane_din[3]),
-      .dout0  (dout0[3]),
-      .clk1   (clk_i),
-      .csb1   (1'b1),
-      .addr1  (10'b0),
-      /* verilator lint_off PINCONNECTEMPTY */
-      .dout1  ()
-      /* verilator lint_on PINCONNECTEMPTY */
-  );
-
-  // Little-endian: lane 0 is the least-significant byte, same as
-  // dmem.sv. Raw bits, zero-filled upper bits — sign-extension is still
-  // core.sv's job, not memory's, same contract as dmem.sv.
+  // Little-endian: byte 0 is the least-significant byte, same as
+  // dmem.sv. Raw bits, zero-filled upper bits -- sign-extension is
+  // still core.sv's job, not memory's.
   always_comb begin
     case (size_reg)
-      2'b00: rdata_o = {24'b0, dout0[byte_sel_reg]};
-      2'b01: begin
-        if (byte_sel_reg[1]) rdata_o = {16'b0, dout0[3], dout0[2]};
-        else                 rdata_o = {16'b0, dout0[1], dout0[0]};
-      end
-      default: rdata_o = {dout0[3], dout0[2], dout0[1], dout0[0]};
+      2'b00:   rdata_o = {24'b0, dout0[8*byte_sel_reg +: 8]};
+      2'b01:   rdata_o = byte_sel_reg[1] ? {16'b0, dout0[31:16]} : {16'b0, dout0[15:0]};
+      default: rdata_o = dout0[31:0];
     endcase
   end
 
