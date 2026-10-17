@@ -1131,3 +1131,81 @@ positive) is well understood, corroborated independently by KLayout,
 and not considered blocking for this component. imem_sram remains
 deliberately out of scope pending the pipeline redesign (see the
 2026-10-17 imem_sram-scoping entry above).
+
+## 2026-10-17 — ACT4 toolchain adopted; our own DUT config builds real self-checking ELFs
+
+Track B, steps 2-ish through the self-checking-ELF milestone. Adopted
+the real riscv-arch-test ACT4 framework (not a hand-rolled signature-
+dump shortcut -- see the discussion earlier this session on why: ACT4
+bakes Sail-computed golden answers into each ELF, giving a real
+pass/fail verdict for free, instead of leaving us to separately stand
+up Sail ourselves later anyway).
+
+**Toolchain installed**: mise (manages uv/Ruby/Bundler for the UDB
+gem), the RISC-V Sail reference model (release 0.16, prebuilt binary),
+and a prebuilt riscv32-unknown-elf GCC 16.1.0 toolchain (the project's
+existing system riscv64-unknown-elf-gcc is only 13.2.0; ACT4 hard-
+requires GCC 15+ -- a real version-check failure caught before
+chasing it as something else). Sanity-checked the whole chain first
+against the existing PicoRV32 example config (385 ELFs, all succeeded)
+before writing anything of our own, to separate "is the tooling itself
+working" from "is our own config correct."
+
+**Our own DUT config** (riscv-arch-test-config/): a UDB architecture
+file, rvmodel_macros.h, link.ld, sail.json, and test_config.yaml,
+modeled on PicoRV32's own config (also CSR-less, unprivileged-only)
+but NOT a copy -- real, deliberate differences from PicoRV32 captured
+with reasoning, not just values changed:
+- No M/C/Zmmul/Zca -- this core has none of them.
+- TRAP_ON_* all false: unlike PicoRV32 (which traps via CATCH_ILLINSN
+  on illegal/unimplemented/reserved encodings), decoder.sv's default
+  case is a silent no-op, not a trap.
+- MISALIGNED_LDST true (and the two new parameters UDB requires once
+  that's true -- MISALIGNED_MAX_ATOMICITY_GRANULE_SIZE=4,
+  MISALIGNED_SPLIT_STRATEGY=sequential_bytes, plus flipping
+  MISALIGNED_LDST_EXCEPTION_PRIORITY from PicoRV32's "high" to the
+  UDB-enforced "low" once granule size > 1): unlike PicoRV32 (which
+  catches misalignment via CATCH_MISALIGN), dmem.sv has no alignment
+  check at all -- any byte address works correctly.
+- RVMODEL_HALT_PASS/FAIL: this core has no ebreak/trap mechanism of
+  any kind, so termination is a pure memory-write convention (a magic
+  word to a reserved address) instead of PicoRV32's own similar
+  but differently-addressed approach.
+
+**Real, non-obvious problem found and fixed**: giving imem and dmem
+both DMEM_ORIGIN=IMEM_ORIGIN=0x0 in link.ld (matching how our actual
+Harvard hardware has no issue with this, since fetch/data access are
+physically separate ports) breaks Sail, which uses one flat, unified
+address space with no notion of our two separate ports -- it would see
+code and data as *overlapping*, corrupting the golden-value
+computation. Fixed by giving dmem a nonzero, non-overlapping base
+address purely for Sail's benefit; real hardware is unaffected either
+way since dmem.sv already truncates to its own low address bits
+regardless of the nominal linked address.
+
+**Second real problem, iteratively discovered across several build
+attempts**: the self-checking ELFs this framework generates are much
+bigger than dmem.sv/imem.sv's real 1024-byte depths -- one test's
+signature data alone (I-add-00, SIGUPD_COUNT=402) overflowed a
+32KB dmem budget by 5624 bytes, and I-jal-00's compiled code needed
+over 128KB of imem. Both regions ended up generously oversized (imem
+256KB, dmem 64KB) through repeated measure-and-enlarge iterations
+rather than a single calculation, since different instructions'
+tests vary a lot in both code and signature size. This is legitimate
+compliance-testing infrastructure sizing, not a hardware target --
+same reasoning as using a real SRAM macro for dmem_sram.sv being a
+separate, ASIC-specific concern from what plain simulation needs.
+core.sv will need new IMEM_DEPTH_BYTES/DMEM_DEPTH_BYTES-style
+parameters (not yet added) so this testbench can override depth
+without touching the 1024-byte default every other testbench relies
+on.
+
+**Result**: `make` against our own config exits 0, producing 44 real
+self-checking ELFs under rv32i/I (including I-add-00.elf), each with
+Sail-computed golden signatures baked in.
+
+**Not yet done**: core.sv doesn't yet expose depth-override parameters
+for imem/dmem (needed before any of these ELFs can actually run in
+Verilator against a correctly-sized memory) -- and no testbench exists
+yet to load an ELF's segments, run it, watch RVMODEL_HALT_ADDR for the
+halt signal, and report the result. That's the next concrete step.

@@ -1,0 +1,8 @@
+name: riscv-cpu-rv32i
+compiler_exe: /home/faisal/tools/riscv32-gcc/bin/riscv32-unknown-elf-gcc
+objdump_exe: /home/faisal/tools/riscv32-gcc/bin/riscv32-unknown-elf-objdump
+ref_model_exe: sail_riscv_sim
+udb_config: riscv-cpu-rv32i.yaml
+linker_script: link.ld
+dut_include_dir: . # rvmodel_macros.h lives alongside this file
+include_priv_tests: False # this core implements no CSRs and no privileged state
