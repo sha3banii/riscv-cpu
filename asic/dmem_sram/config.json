@@ -2,24 +2,21 @@
     "DESIGN_NAME": "dmem_sram",
     "VERILOG_FILES": [
         "dir::../../rtl/dmem_sram.sv",
-        "dir::macro/sky130_sram_1kbyte_1rw1r_8x1024_8_blackbox.v"
+        "dir::macro/sky130_sram_1kbyte_1rw1r_32x256_8_blackbox.v"
     ],
     "CLOCK_PORT": "clk_i",
     "CLOCK_PERIOD": 25,
-    "EXTRA_LEFS": ["dir::macro/sky130_sram_1kbyte_1rw1r_8x1024_8.lef"],
-    "EXTRA_LIBS": ["dir::macro/sky130_sram_1kbyte_1rw1r_8x1024_8_TT_1p8V_25C.lib"],
-    "EXTRA_GDS_FILES": ["dir::macro/sky130_sram_1kbyte_1rw1r_8x1024_8.gds"],
+    "EXTRA_LEFS": ["dir::macro/sky130_sram_1kbyte_1rw1r_32x256_8.lef"],
+    "EXTRA_LIBS": ["dir::macro/sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib"],
+    "EXTRA_GDS_FILES": ["dir::macro/sky130_sram_1kbyte_1rw1r_32x256_8.gds"],
     "FP_SIZING": "absolute",
-    "DIE_AREA": [0, 0, 1150, 1120],
+    "DIE_AREA": [0, 0, 650, 600],
     "PL_TARGET_DENSITY": 0.3,
     "MACRO_PLACEMENT_CFG": "dir::macro_placement.cfg",
     "VDD_NETS": ["vccd1"],
     "GND_NETS": ["vssd1"],
     "FP_PDN_MACRO_HOOKS": [
-        "u_lane0 vccd1 vssd1 vccd1 vssd1",
-        "u_lane1 vccd1 vssd1 vccd1 vssd1",
-        "u_lane2 vccd1 vssd1 vccd1 vssd1",
-        "u_lane3 vccd1 vssd1 vccd1 vssd1"
+        "u_dmem_macro vccd1 vssd1 vccd1 vssd1"
     ],
     "GRT_ANTENNA_ITERS": 10,
     "GRT_ANTENNA_MARGIN": 25,

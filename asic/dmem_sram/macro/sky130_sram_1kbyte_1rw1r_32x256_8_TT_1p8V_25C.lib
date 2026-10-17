@@ -1,4 +1,4 @@
-library (sky130_sram_1kbyte_1rw1r_8x1024_8_TT_1p8V_25C_lib){
+library (sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C_lib){
     delay_model : "table_lookup";
     time_unit : "1ns" ;
     voltage_unit : "1V" ;
@@ -58,38 +58,38 @@ library (sky130_sram_1kbyte_1rw1r_8x1024_8_TT_1p8V_25C_lib){
     type (data){
     base_type : array;
     data_type : bit;
-    bit_width : 8;
-    bit_from : 7;
+    bit_width : 32;
+    bit_from : 31;
     bit_to : 0;
     }
 
     type (addr){
     base_type : array;
     data_type : bit;
-    bit_width : 10;
-    bit_from : 9;
+    bit_width : 8;
+    bit_from : 7;
     bit_to : 0;
     }
 
     type (wmask){
     base_type : array;
     data_type : bit;
-    bit_width : 1;
-    bit_from : 0;
+    bit_width : 4;
+    bit_from : 3;
     bit_to : 0;
     }
 
-cell (sky130_sram_1kbyte_1rw1r_8x1024_8){
+cell (sky130_sram_1kbyte_1rw1r_32x256_8){
     memory(){ 
     type : ram;
-    address_width : 10;
-    word_width : 8;
+    address_width : 8;
+    word_width : 32;
     }
     interface_timing : true;
     dont_use  : true;
     map_only   : true;
     dont_touch : true;
-    area : 203273.238;
+    area : 190712.55;
 
     pg_pin(vccd1) {
          voltage_name : VCCD1;
@@ -102,9 +102,9 @@ cell (sky130_sram_1kbyte_1rw1r_8x1024_8){
     }
 
     leakage_power () {
-      value : 0.009517;
+      value : 0.009516;
     }
-    cell_leakage_power : 0.009517;
+    cell_leakage_power : 0.009516;
     bus(din0){
         bus_type  : data; 
         direction  : input; 
@@ -113,7 +113,7 @@ cell (sky130_sram_1kbyte_1rw1r_8x1024_8){
             address : addr0; 
             clocked_on  : clk0; 
         }
-        pin(din0[7:0]){
+        pin(din0[31:0]){
         timing(){ 
             timing_type : setup_rising; 
             related_pin  : "clk0"; 
@@ -152,20 +152,20 @@ cell (sky130_sram_1kbyte_1rw1r_8x1024_8){
         memory_read(){ 
             address : addr0; 
         }
-        pin(dout0[7:0]){
+        pin(dout0[31:0]){
         timing(){ 
             timing_sense : non_unate; 
             related_pin : "clk0"; 
             timing_type : falling_edge; 
             cell_rise(CELL_TABLE) {
-            values("0.363, 0.392, 0.508",\
-                   "0.363, 0.392, 0.508",\
-                   "0.363, 0.392, 0.508");
+            values("0.339, 0.368, 0.484",\
+                   "0.339, 0.368, 0.484",\
+                   "0.339, 0.368, 0.484");
             }
             cell_fall(CELL_TABLE) {
-            values("0.363, 0.392, 0.508",\
-                   "0.363, 0.392, 0.508",\
-                   "0.363, 0.392, 0.508");
+            values("0.339, 0.368, 0.484",\
+                   "0.339, 0.368, 0.484",\
+                   "0.339, 0.368, 0.484");
             }
             rise_transition(CELL_TABLE) {
             values("0.002, 0.005, 0.016",\
@@ -186,7 +186,7 @@ cell (sky130_sram_1kbyte_1rw1r_8x1024_8){
         direction  : input; 
         capacitance : 0.006889999999999999;  
         max_transition       : 0.04;
-        pin(addr0[9:0]){
+        pin(addr0[7:0]){
         timing(){ 
             timing_type : setup_rising; 
             related_pin  : "clk0"; 
@@ -223,7 +223,7 @@ cell (sky130_sram_1kbyte_1rw1r_8x1024_8){
         direction  : input; 
         capacitance : 0.006889999999999999;  
         max_transition       : 0.04;
-        pin(wmask0[0:0]){
+        pin(wmask0[3:0]){
         timing(){ 
             timing_type : setup_rising; 
             related_pin  : "clk0"; 
@@ -328,57 +328,57 @@ cell (sky130_sram_1kbyte_1rw1r_8x1024_8){
         internal_power(){
             when : "!csb0 & !web0"; 
             rise_power(scalar){
-                values("9.389093e+00");
+                values("9.589466e+00");
             }
             fall_power(scalar){
-                values("9.389093e+00");
+                values("9.589466e+00");
             }
         }
         internal_power(){
             when : "csb0 & !web0"; 
             rise_power(scalar){
-                values("9.389093e+00");
+                values("9.589466e+00");
             }
             fall_power(scalar){
-                values("9.389093e+00");
+                values("9.589466e+00");
             }
         }
         internal_power(){
             when : "!csb0 & web0"; 
             rise_power(scalar){
-                values("9.389093e+00");
+                values("9.589466e+00");
             }
             fall_power(scalar){
-                values("9.389093e+00");
+                values("9.589466e+00");
             }
         }
         internal_power(){
             when : "csb0 & web0"; 
             rise_power(scalar){
-                values("9.389093e+00");
+                values("9.589466e+00");
             }
             fall_power(scalar){
-                values("9.389093e+00");
+                values("9.589466e+00");
             }
         }
         timing(){ 
             timing_type :"min_pulse_width"; 
             related_pin  : clk0; 
             rise_constraint(scalar) {
-                values("0.9405"); 
+                values("0.8955"); 
             }
             fall_constraint(scalar) {
-                values("0.9405"); 
+                values("0.8955"); 
             }
          }
         timing(){ 
             timing_type :"minimum_period"; 
             related_pin  : clk0; 
             rise_constraint(scalar) {
-                values("1.881"); 
+                values("1.791"); 
             }
             fall_constraint(scalar) {
-                values("1.881"); 
+                values("1.791"); 
             }
          }
     }
@@ -391,20 +391,20 @@ cell (sky130_sram_1kbyte_1rw1r_8x1024_8){
         memory_read(){ 
             address : addr1; 
         }
-        pin(dout1[7:0]){
+        pin(dout1[31:0]){
         timing(){ 
             timing_sense : non_unate; 
             related_pin : "clk1"; 
             timing_type : falling_edge; 
             cell_rise(CELL_TABLE) {
-            values("0.363, 0.392, 0.508",\
-                   "0.363, 0.392, 0.508",\
-                   "0.363, 0.392, 0.508");
+            values("0.339, 0.368, 0.484",\
+                   "0.339, 0.368, 0.484",\
+                   "0.339, 0.368, 0.484");
             }
             cell_fall(CELL_TABLE) {
-            values("0.363, 0.392, 0.508",\
-                   "0.363, 0.392, 0.508",\
-                   "0.363, 0.392, 0.508");
+            values("0.339, 0.368, 0.484",\
+                   "0.339, 0.368, 0.484",\
+                   "0.339, 0.368, 0.484");
             }
             rise_transition(CELL_TABLE) {
             values("0.002, 0.005, 0.016",\
@@ -425,7 +425,7 @@ cell (sky130_sram_1kbyte_1rw1r_8x1024_8){
         direction  : input; 
         capacitance : 0.006889999999999999;  
         max_transition       : 0.04;
-        pin(addr1[9:0]){
+        pin(addr1[7:0]){
         timing(){ 
             timing_type : setup_rising; 
             related_pin  : "clk1"; 
@@ -497,39 +497,39 @@ cell (sky130_sram_1kbyte_1rw1r_8x1024_8){
         internal_power(){
             when : "!csb1"; 
             rise_power(scalar){
-                values("9.389093e+00");
+                values("9.589466e+00");
             }
             fall_power(scalar){
-                values("9.389093e+00");
+                values("9.589466e+00");
             }
         }
         internal_power(){
             when : "csb1"; 
             rise_power(scalar){
-                values("9.389093e+00");
+                values("9.589466e+00");
             }
             fall_power(scalar){
-                values("9.389093e+00");
+                values("9.589466e+00");
             }
         }
         timing(){ 
             timing_type :"min_pulse_width"; 
             related_pin  : clk1; 
             rise_constraint(scalar) {
-                values("0.9405"); 
+                values("0.8955"); 
             }
             fall_constraint(scalar) {
-                values("0.9405"); 
+                values("0.8955"); 
             }
          }
         timing(){ 
             timing_type :"minimum_period"; 
             related_pin  : clk1; 
             rise_constraint(scalar) {
-                values("1.881"); 
+                values("1.791"); 
             }
             fall_constraint(scalar) {
-                values("1.881"); 
+                values("1.791"); 
             }
          }
     }

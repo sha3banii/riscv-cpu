@@ -1,36 +1,33 @@
 `timescale 1ns / 1ps
 
 // Data memory backed by a real OpenRAM-generated sky130 SRAM macro --
-// sky130_sram_1kbyte_1rw_32x256_8: natively 32 bits wide, single-ported
-// (no second read port to tie off), with a 4-bit write mask (one bit
-// per byte) built into the macro itself. Replaces an earlier version
-// that used 4 instances of an 8-bit-wide macro to fake word width; one
-// instance of a word-wide macro does the same job with no lane-select/
-// per-lane din routing at all, and measures smaller (one ~0.107mm^2
-// macro vs four ~0.203mm^2 ones) -- see docs/design-notes.md's
-// 2026-10-17 entries for the real area/power numbers and the macro
-// survey behind this choice.
+// sky130_sram_1kbyte_1rw1r_32x256_8: natively 32 bits wide, 256 words
+// deep (1024 bytes, matching dmem.sv's capacity exactly -- confirmed
+// clean, no vendor-file inconsistency this time: ADDR_WIDTH=8 really
+// does mean 256 words, and DATA_WIDTH=32 with no spare bit). Dual-port
+// (1rw1r), same macro family as the original 4-lane version -- but one
+// instance instead of four, since this one is already 32 bits wide
+// and has a 4-bit write mask (one per byte) built in. No lane-select/
+// per-lane din routing logic needed at all.
 //
-// Real wrinkle found in this specific macro's own files, not assumed
-// correct from its name: its behavioral model declares ADDR_WIDTH=9
-// (512-word depth), but its header comment says "Words: 256" and its
-// LEF is physically sized to match a 256-word (1KB), not 512-word
-// (2KB), macro -- a real inconsistency in the vendor files. Treated as
-// 256 words (matching the name and the physical LEF size, which is the
-// actual silicon), not 512 (which the permissive simulation model
-// would allow but real silicon likely doesn't support): addr0's top
-// bit is always tied to 0, real addressing only ever uses addr0[7:0].
-// Same 1024-byte total capacity as dmem.sv and the original dmem_sram
-// (the previous version's 4096 bytes was a side effect of needing 4
-// lanes for width, not a deliberate capacity target -- actual usage
-// today is nowhere near either number).
+// This replaces an earlier attempt at a single-port 32x256 macro
+// (sky130_sram_1kbyte_1rw_32x256_8): smaller in principle (~0.107mm^2
+// vs this macro's ~0.191mm^2), but that macro has no publicly
+// available Liberty (timing) or GDS view anywhere found after an
+// extensive search (see docs/design-notes.md's 2026-10-17 entries) --
+// it appears to be a one-off from a single shuttle project, never
+// fully characterized or published elsewhere. This macro has complete,
+// verified-correct-units LEF/LIB/Verilog/GDS, all sourced from the
+// same local PDK bundle that already powered a real, clean OpenLane
+// run -- chosen for being actually usable today over a smaller macro
+// that isn't. Still ~4.3x smaller than the original 4-lane approach
+// (~0.191mm^2 vs ~0.813mm^2) for the same 1024-byte capacity.
 //
-// Also has a "spare" 33rd data bit (din0[32]/dout0[32], gated by its
-// own spare_wen0 pin) for post-fab column redundancy/repair -- tied
-// off (spare_wen0=0, din0[32]=0), dout0[32] ignored. Not used by us.
+// The second port (clk1/csb1/addr1/dout1) is unused -- tied off, same
+// as the original 4-lane version did on each of its 4 instances.
 //
 // Same external interface as dmem.sv, and the same two real
-// differences from it as the previous dmem_sram.sv had:
+// differences from it as the previous dmem_sram.sv versions had:
 //   1. Halfword/word accesses must be naturally aligned (addr_i[0]=0
 //      for halfword, addr_i[1:0]=00 for word) -- a multi-byte access
 //      can't cross a word boundary, since the macro is addressed by
@@ -55,15 +52,15 @@ module dmem_sram (
     output logic [31:0] rdata_o
 );
 
-  logic [7:0] word_addr;  // 256 words -- see the header comment on why
-                          // this is 8 bits, not the macro's permissive 9
+  logic [7:0] word_addr;  // 256 words, 8 bits -- matches ADDR_WIDTH
+                          // exactly, no restriction needed this time
   logic [1:0] byte_sel;
   assign word_addr = addr_i[9:2];
   assign byte_sel   = addr_i[1:0];
 
   // Which byte(s) this access touches -- feeds the macro's own wmask0
   // directly (no per-lane instance selection needed, unlike the
-  // previous 4-macro version).
+  // 4-macro version this replaces).
   logic [3:0] wmask0;
   always_comb begin
     case (size_i)
@@ -96,17 +93,22 @@ module dmem_sram (
     size_reg     <= size_i;
   end
 
-  logic [32:0] dout0;  // bit 32 is the macro's spare bit; ignored below
+  logic [31:0] dout0;
 
-  sky130_sram_1kbyte_1rw_32x256_8 u_dmem_macro (
-      .clk0       (clk_i),
-      .csb0       (1'b0),               // always selected
-      .web0       (!we_i),              // active low
-      .wmask0     (wmask0),
-      .spare_wen0 (1'b0),                // never write the spare bit
-      .addr0      ({1'b0, word_addr}),  // top bit tied low -- see header
-      .din0       ({1'b0, din0}),
-      .dout0      (dout0)
+  sky130_sram_1kbyte_1rw1r_32x256_8 u_dmem_macro (
+      .clk0  (clk_i),
+      .csb0  (1'b0),       // always selected
+      .web0  (!we_i),      // active low
+      .wmask0(wmask0),
+      .addr0 (word_addr),
+      .din0  (din0),
+      .dout0 (dout0),
+      .clk1  (clk_i),
+      .csb1  (1'b1),       // second port unused
+      .addr1 (8'b0),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .dout1 ()
+      /* verilator lint_on PINCONNECTEMPTY */
   );
 
   // Little-endian: byte 0 is the least-significant byte, same as
@@ -116,7 +118,7 @@ module dmem_sram (
     case (size_reg)
       2'b00:   rdata_o = {24'b0, dout0[8*byte_sel_reg +: 8]};
       2'b01:   rdata_o = byte_sel_reg[1] ? {16'b0, dout0[31:16]} : {16'b0, dout0[15:0]};
-      default: rdata_o = dout0[31:0];
+      default: rdata_o = dout0;
     endcase
   end
 
