@@ -23,6 +23,7 @@ obj_dir/
 *.bin
 *.hex
 !sim/progs/*.hex
+sim/progs/arch_test_sweep/
 build/
 asic/*/runs/
 

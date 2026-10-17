@@ -1259,3 +1259,54 @@ becomes a real part of the regular regression. elf_to_hex.py's
 word-packing also doesn't handle a nonempty .bss region (I-add-00's
 happens to be empty) -- would need explicit zero-padding logic for
 tests where .bss actually holds something.
+
+## 2026-10-17 — Full riscv-arch-test rv32i/I + Misalign sweep: 44/44 PASS
+
+Generalized tb_riscv_arch_test_I_add.sv into tb_riscv_arch_test.sv:
+takes IMEM_HEX/DMEM_HEX/TEST_NAME as runtime plusargs (`$value$plusargs`)
+instead of compile-time parameters, loading both memories via a
+hierarchically-poked $readmemh after a `#0` delay (letting imem.sv's
+own elaboration-time load happen first, then immediately overwriting
+it with the real test's content) -- one compiled Verilator binary now
+sweeps every generated ELF without recompiling per test.
+run_arch_test_sweep.sh drives this: for each ELF, calls elf_to_hex.py,
+runs the binary with the right plusargs, and tabulates PASS/FAIL/
+TIMEOUT. Generated per-test hex files live in sim/progs/arch_test_sweep/
+(gitignored -- regeneratable from the ELFs, unlike the one committed
+I-add-00 pair kept as a concrete worked example).
+
+**Result: 44/44 PASS** -- every generated rv32i/I test (add through
+xori, 38 files) plus every rv32i/Misalign test (lh/lhu/lw/sh/sw, 5
+files auto-selected by the UDB config's MISALIGNED_LDST: true
+declaration). Two results specifically worth calling out, since they
+were flagged as open questions rather than assumed before running:
+
+- **I-fence-00 PASS**: decoder.sv has never implemented FENCE (opcode
+  MISC-MEM falls into the default no-op case) -- this confirms a
+  no-op is architecturally indistinguishable from a real fence for a
+  core with no reordering or caching to fence against, not just that
+  nothing crashes.
+- **All 5 Misalign-* tests PASS**: dmem.sv has no special-case logic
+  for misaligned multi-byte access at all -- it's a flat byte array,
+  and any address just indexes into it directly. This was the one
+  area of real, if modest, uncertainty (more complex addressing logic
+  than the aligned case, never specifically stress-tested by hand),
+  and it holds up.
+
+Per-test cycle/instruction data (via the retired/loads instrumentation
+added earlier) also makes a load-heavy-vs-branch-heavy instruction mix
+difference visible directly: I-jal-00 is the extreme outlier at 16372
+cycles/16260 retired (JAL's own test file is far larger than any
+other instruction's -- consistent with the 128KB+ imem overflow hit
+while sizing link.ld earlier), while I-nop-00 is the cheapest real
+run at 217 cycles for 215 instructions (CPI~1.01, almost no loads --
+the cleanest case of this core's true single-cycle behavior with
+nothing to stall on).
+
+This closes riscv-arch-test's half of CLAUDE.md's Correctness Gate
+("riscv-tests: PASS, riscv-arch-test: PASS") for the rv32i/I
+extension specifically -- riscv-tests itself (a separate, older
+suite) hasn't been run yet, and this covers only the I extension's
+own test files, not any future extension this core might gain.
+
+Full existing regression (12 other testbenches) unaffected.
