@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Convert a riscv-arch-test self-checking ELF into two $readmemh-format
+hex files for this project's core: one for imem (32-bit words, matching
+imem.sv's mem[] element width) and one for dmem (8-bit bytes, matching
+dmem.sv's).
+
+Uses objcopy -O binary to extract exactly the sections link.ld placed in
+each region (verified against I-add-00.elf's real section layout: all
+three text sections are contiguous starting at 0, .data starts at
+DMEM_ORIGIN) -- not a generic ELF loader, deliberately scoped to how
+this specific link.ld lays things out.
+"""
+import subprocess
+import sys
+
+OBJCOPY = "riscv32-unknown-elf-objcopy"
+
+
+def extract(elf_path, sections, out_path):
+    cmd = [OBJCOPY, "-O", "binary"]
+    for s in sections:
+        cmd += [f"--only-section={s}"]
+    cmd += [elf_path, out_path]
+    subprocess.run(cmd, check=True)
+    with open(out_path, "rb") as f:
+        return f.read()
+
+
+def write_word_hex(data: bytes, out_path: str):
+    # Pad to a multiple of 4 bytes (a partial trailing word gets
+    # zero-filled in the high bytes -- same as how an uninitialized
+    # array position would read anyway).
+    pad = (-len(data)) % 4
+    data = data + b"\x00" * pad
+    with open(out_path, "w") as f:
+        for i in range(0, len(data), 4):
+            b0, b1, b2, b3 = data[i], data[i + 1], data[i + 2], data[i + 3]
+            word = (b3 << 24) | (b2 << 16) | (b1 << 8) | b0
+            f.write(f"{word:08x}\n")
+
+
+def write_byte_hex(data: bytes, out_path: str):
+    with open(out_path, "w") as f:
+        for b in data:
+            f.write(f"{b:02x}\n")
+
+
+def main():
+    if len(sys.argv) != 4:
+        print(f"usage: {sys.argv[0]} <elf> <imem_hex_out> <dmem_hex_out>")
+        sys.exit(1)
+    elf_path, imem_out, dmem_out = sys.argv[1:4]
+
+    imem_bin = extract(
+        elf_path,
+        [".text.init", ".text.rvtest", ".text.rvmodel"],
+        imem_out + ".bin",
+    )
+    dmem_bin = extract(elf_path, [".data"], dmem_out + ".bin")
+
+    write_word_hex(imem_bin, imem_out)
+    write_byte_hex(dmem_bin, dmem_out)
+    print(f"imem: {len(imem_bin)} bytes -> {imem_out}")
+    print(f"dmem: {len(dmem_bin)} bytes -> {dmem_out}")
+
+
+if __name__ == "__main__":
+    main()

@@ -21,7 +21,17 @@ module core #(
     // own header for the two real differences: natural alignment
     // required, one extra cycle of load latency -- core.sv's load_wait
     // already accounts for that, not size-specific).
-    parameter USE_SRAM_DMEM = 0
+    parameter USE_SRAM_DMEM = 0,
+    // Pass-through overrides for imem.sv/dmem.sv's own depth parameters.
+    // Defaults match imem.sv/dmem.sv's own defaults (1KB each) -- every
+    // existing testbench relies on that and is untouched by adding
+    // these. Only used with USE_SRAM_DMEM=0 (dmem_sram.sv has no depth
+    // parameter at all; its capacity is fixed by the real macro).
+    // Needed for riscv-arch-test's self-checking ELFs, whose compiled
+    // code and baked-in signature data are far bigger than this core's
+    // real 1KB/1KB targets -- see riscv-arch-test-config/link.ld.
+    parameter int IMEM_DEPTH_WORDS = 256,
+    parameter int DMEM_DEPTH_BYTES = 1024
 ) (
     input logic clk_i,
     input logic rst_ni
@@ -114,7 +124,7 @@ module core #(
                    (jal || branch_taken) ? pc_plus_imm              :
                    pc_plus_4;
 
-  imem #(.INIT_FILE(INIT_FILE)) u_imem (
+  imem #(.INIT_FILE(INIT_FILE), .DEPTH_WORDS(IMEM_DEPTH_WORDS)) u_imem (
       .addr_i  (pc),
       .instr_o (instr)
   );
@@ -201,7 +211,7 @@ module core #(
           .rdata_o (dmem_rdata)
       );
     end else begin : gen_dmem_ff
-      dmem u_dmem (
+      dmem #(.DEPTH_BYTES(DMEM_DEPTH_BYTES)) u_dmem (
           .clk_i   (clk_i),
           .addr_i  (alu_result),
           .we_i    (mem_write),

@@ -1209,3 +1209,53 @@ for imem/dmem (needed before any of these ELFs can actually run in
 Verilator against a correctly-sized memory) -- and no testbench exists
 yet to load an ELF's segments, run it, watch RVMODEL_HALT_ADDR for the
 halt signal, and report the result. That's the next concrete step.
+
+## 2026-10-17 — First real riscv-arch-test PASS: I-add-00, Sail-verified
+
+Closed Track B's whole arc: core.sv gained IMEM_DEPTH_WORDS/
+DMEM_DEPTH_BYTES override parameters (defaults unchanged at 256
+words/1024 bytes -- every existing testbench relies on that and is
+unaffected), a new elf_to_hex.py converts a riscv-arch-test ELF's
+imem/dmem segments into $readmemh-compatible hex (objcopy -O binary
+per-section, then packed into 32-bit words for imem / plain bytes for
+dmem -- scoped to this project's specific link.ld layout, not a
+generic ELF loader), and tb_riscv_arch_test_I_add.sv loads I-add-00's
+real compiled+signed ELF, runs it, and watches dmem for the
+RVMODEL_HALT_PASS/FAIL magic word (dmem.sv's own address truncation
+means the linked halt address 0x8FFF8 lands at array index 0xFFF8,
+confirmed and used directly rather than assumed).
+
+**Result: PASS, after 4577 cycles.** This is a materially different
+kind of evidence than anything else in this project's test suite —
+every other testbench's "expected" value was something we wrote by
+hand; I-add-00's golden signature was computed by the actual RISC-V
+Sail reference model, independent of our own understanding of what
+ADD should do. A pass here means our core's ADD instruction, plus
+everything the test's own entry/exit sequence depends on (AUIPC for
+the LA-based boot jump, SW/BEQ/JAL for RVTEST_SIGUPD's signature
+recording, our own memory-write halt convention), all agree with the
+official architecture -- not just with each other.
+
+Full existing regression (all 12 other testbenches) still passes
+unchanged.
+
+**What this does and doesn't prove, stated plainly**: this confirms
+ADD's instruction-level semantics match the RISC-V spec, exhaustively
+across the test's ~400 generated cases (operand corners, register
+combinations) -- genuinely more thorough than the hand-written ALU/
+decoder tests already in this suite. It says nothing about the other
+36 rv32i/I test files (not run yet), nothing about timing/physical
+signoff, and nothing about this core's eventual GEMM-accelerator
+extensions or system-level behavior. One real compliance data point,
+not a certification -- the next, cheap step is running the rest of
+the generated rv32i/I suite (all 44 ELFs already exist) through the
+same loader/testbench pattern.
+
+**Known rough edges, not yet cleaned up**: tb_riscv_arch_test_I_add.sv
+is hardcoded to I-add-00 specifically (file paths, not yet
+parameterized to take any ELF as an argument) -- generalizing it to
+loop over all 44 generated ELFs is the natural next step before this
+becomes a real part of the regular regression. elf_to_hex.py's
+word-packing also doesn't handle a nonempty .bss region (I-add-00's
+happens to be empty) -- would need explicit zero-padding logic for
+tests where .bss actually holds something.
