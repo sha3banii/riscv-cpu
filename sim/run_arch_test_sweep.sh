@@ -16,7 +16,7 @@ SWEEP_DIR="progs/arch_test_sweep"
 mkdir -p "$SWEEP_DIR"
 
 echo "Building tb_riscv_arch_test..."
-verilator --binary --timing --trace -Wall -Wno-DECLFILENAME \
+verilator --binary --timing --trace -Wall -Wno-DECLFILENAME -Wno-PINMISSING \
   -I../rtl ../rtl/*.sv tb_riscv_arch_test.sv --top-module tb_riscv_arch_test \
   >/tmp/arch_test_sweep_build.log 2>&1 || { cat /tmp/arch_test_sweep_build.log; exit 1; }
 

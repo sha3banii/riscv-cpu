@@ -63,6 +63,9 @@ SRC_alu      := $(RTL_DIR)/alu.sv
 SRC_decoder  := $(RTL_DIR)/decoder.sv
 SRC_regfile  := $(RTL_DIR)/d_ff.sv $(RTL_DIR)/regfile.sv
 SRC_dmem     := $(RTL_DIR)/dmem.sv
+SRC_fpga_top := $(RTL_DIR)/d_ff.sv $(RTL_DIR)/alu.sv $(RTL_DIR)/decoder.sv \
+                $(RTL_DIR)/regfile.sv $(RTL_DIR)/imem.sv $(RTL_DIR)/dmem.sv \
+                $(RTL_DIR)/core.sv $(RTL_DIR)/fpga_top.sv
 
 SRC := $(SRC_$(TOP))
 
@@ -70,7 +73,7 @@ SRC := $(SRC_$(TOP))
 
 check-fpga-env:
 	if [ -z "$(SRC)" ]; then
-	  echo "ERROR: unknown TOP='$(TOP)'. Known targets: and_gate d_ff alu decoder regfile dmem"
+	  echo "ERROR: unknown TOP='$(TOP)'. Known targets: and_gate d_ff alu decoder regfile dmem fpga_top"
 	  exit 1
 	fi
 	if [ ! -d "$(F4PGA_INSTALL_DIR)/$(FPGA_FAM)/conda" ]; then

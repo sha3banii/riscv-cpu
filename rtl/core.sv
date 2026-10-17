@@ -34,7 +34,18 @@ module core #(
     parameter int DMEM_DEPTH_BYTES = 1024
 ) (
     input logic clk_i,
-    input logic rst_ni
+    input logic rst_ni,
+    // Debug-only outputs, not part of this core's real architectural
+    // interface: a synthesis top level (fpga_top.sv) needs some
+    // observable effect to keep this core's logic from being proven
+    // dead and deleted (see fpga_top.sv's header). Hierarchical dot-
+    // access to these same internal signals from a sibling module
+    // (the first thing tried) isn't reliably synthesizable in Yosys's
+    // SV frontend -- it silently resolved to a 1-bit implicit wire
+    // instead of erroring, which is worse than just not working.
+    // Plain output ports are the portable way to do this.
+    output logic        retired_o,
+    output logic [31:0] pc_o
 );
 
   logic [31:0] pc, pc_next;
@@ -240,5 +251,8 @@ module core #(
   // write port above (wdata_i, we_i) — writeback isn't a separate step
   // in time here, it's just where this single cycle's combinational
   // chain ends up.
+
+  assign retired_o = !load_stall;
+  assign pc_o       = pc;
 
 endmodule

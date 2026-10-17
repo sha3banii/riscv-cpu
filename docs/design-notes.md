@@ -1310,3 +1310,151 @@ suite) hasn't been run yet, and this covers only the I extension's
 own test files, not any future extension this core might gain.
 
 Full existing regression (12 other testbenches) unaffected.
+
+## 2026-10-17 — fpga_top.sv: a full-core LUT number isn't available yet, and why
+
+Built rtl/fpga_top.sv (Makefile TOP=fpga_top) to give core.sv -- whose
+only ports are clk_i/rst_ni -- some synthesis-visible effect, since
+standalone it collapses to 2 IBUF cells and nothing else (2026-10-03
+entry). core.sv itself stays untouched; fpga_top.sv instantiates it
+and exposes a heartbeat + PC bits to 4 LEDs. First attempt tried
+hierarchical dot-access to core's internal signals (u_core.pc, etc.)
+from fpga_top -- Yosys's SV frontend doesn't reliably support this for
+synthesis the way Verilator does for simulation: it silently resolved
+`u_core.pc` to a 1-bit implicit wire and set an out-of-range slice to
+undef, rather than erroring. Fix: added two small, purely-additive
+debug output ports to core.sv (retired_o, pc_o) exposing signals it
+already computes -- no existing port changed, every existing testbench
+unaffected (confirmed by re-running the full regression + the 44-test
+riscv-arch-test sweep).
+
+**First synthesis attempt (basic_test.hex, 4 real instructions, rest
+implicitly zero): 38 LUTs, 36 FFs.** Collapsed, not minimal -- "Number
+of memories: 0" in the synth log means imem's 256-deep array never
+mapped to real BRAM; since its $readmemh content is a synthesis-time
+constant and almost all of it is trivially zero, Yosys correctly
+proved every branch/jump/load/store/LUI/AUIPC decode path unreachable
+for this specific tiny program and deleted them.
+
+**Second attempt (diverse_opcodes.hex, built via the installed
+riscv32-unknown-elf toolchain from a hand-written assembly source
+exercising every RV32I instruction type once with non-constant
+operands): 48,588 LUTs.** The opposite failure mode, equally
+unusable: with genuinely incompressible content in all 256 entries,
+Yosys has no choice but to synthesize imem's address decode as a
+literal 256-way 32-bit combinational mux built from raw LUTs --
+something no real design would ever do with a block RAM available.
+dmem's ~8800 FF count in this run is legitimate (matches its known
+1024-byte flip-flop-array design); the LUT explosion is specifically
+imem's ROM-as-LUTs artifact.
+
+**Root cause, not a flow misconfiguration**: imem.sv's read is purely
+combinational (asynchronous). Xilinx BRAM primitives are
+synchronous-read-only, so there was never a chance of BRAM inference
+succeeding regardless of program content -- the two failed attempts
+bracket the same underlying gap from opposite directions (too-trivial
+content under-counts by deleting real logic; too-diverse content
+over-counts by forcing a ROM-as-LUTs expansion), confirming there's no
+usable middle-ground program to pick. A meaningful full-core LUT
+number needs imem's read to actually be registered first. That's not
+a quick fix on its own either -- see the next entry.
+
+docs/metrics.md's LUT/FF fields stay explicitly TBD rather than
+publish either number.
+
+## 2026-10-17 — Pipelining: scoping and Stage 1 (pipeline registers, no hazards)
+
+Registering imem's read (the fix the entry above needs) isn't free on
+its own: it adds one cycle of latency between presenting an address
+and getting the instruction back, exactly like dmem already has for
+loads. Without anything else changing, every instruction -- not just
+loads -- would need a stall-and-retry cycle, roughly doubling cycle
+count across the board. The only way to register the read without
+that regression is a real pipeline: fetch instruction N+1 while
+instruction N is still finishing decode/execute/writeback, hiding the
+latency behind other instructions' work instead of paying a dedicated
+stall. This is also just the next item on CLAUDE.md's own roadmap
+("basic 5-stage pipeline"), not a detour invented to solve the LUT
+problem -- every reference core in CLAUDE.md's own ladder shows the
+same thing directly: PicoRV32 (no pipeline) sits at ~0.9 CoreMark/MHz;
+VexRiscv (pipelined) reaches 1.4-3.9.
+
+**Agreed build order** (staged, matching this project's practice of
+proving one piece before adding the next):
+1. Pipeline registers only, no hazard handling -- verify against a
+   hazard-free program (enough independent instructions between any
+   dependent pair; no branches/jumps at all, since redirect isn't
+   wired yet).
+2. Stall-only hazard handling (data, load-use, always-flush-on-
+   branch) -- correct but slow. Full regression + the 44-test
+   riscv-arch-test sweep should all still PASS, with worse cycle
+   counts than the single-cycle core.
+3. Forwarding + early branch resolution -- CPI should improve past
+   single-cycle here, and CLAUDE.md's 1.0-1.5 CoreMark/MHz target
+   becomes reachable.
+4. Re-measure everything: CoreMark/MHz, the full riscv-arch-test
+   sweep's cycle counts, and (closing the loop from the entry above) a
+   real FPGA LUT/FF number, since imem's registered read is now a
+   natural, free part of IF/ID.
+
+**Stage 1, done**: rtl/core_pipelined.sv, a new module alongside the
+existing rtl/core.sv (not a replacement -- every existing testbench
+keeps targeting the single-cycle core, completely unaffected). Real
+IF/ID/EX/MEM/WB staging with a pipeline register at each boundary.
+Key design decision: dmem.sv's (and the new rtl/imem_pipelined.sv's)
+own internal registered-read ARE the EX/MEM and IF/ID boundary's
+memory-specific latch -- each is driven directly from the producing
+stage's combinational output, not through an extra register -- so
+their existing one-cycle registered-read timing lines up exactly with
+the next stage's needs, with zero added latency. A separate explicit
+pipeline register at each boundary carries everything else (control
+flags, rd, pc-derived values for JAL/JALR/AUIPC/LUI) across, mirroring
+core.sv's own existing wdata_i writeback mux almost exactly, just with
+each term now arriving via a register instead of being available
+same-cycle.
+
+Deliberately NOT done yet, consistent with "pipeline registers only"
+being the whole point of this stage: no PC redirect on branch/jump
+(pc_next is unconditionally pc+4; branch_taken/jump targets are fully
+computed in EX but unused -- wiring redirect without the matching
+flush logic would be worse than not wiring it, since it'd silently
+execute wrong-path instructions instead of just lacking the feature
+yet), no data-hazard stall or forwarding (BYPASS_EN=0, same as
+core.sv), no load-use stall.
+
+**Verification**: sim/progs/pipeline_stage1_test.hex (from a new
+hand-written assembly source, assembled via the installed
+riscv32-unknown-elf toolchain -- not hand-encoded, to avoid opcode
+mistakes), 42 instructions exercising every RV32I instruction type,
+built specifically to be hazard-free: at least 10 independent
+instructions between any register write and its later read (well past
+this no-forwarding pipeline's 4-instruction minimum safe spacing --
+instruction k entries after a write has its own register-read at
+cycle pc_write+k+1, which only needs k>=4 to land strictly after the
+write's WB at pc_write+4), and no branches/jumps at all. Every
+expected value hand-traced and confirmed correct on the first real
+run: sim/tb_core_pipelined_stage1.sv, all checks PASS.
+
+**One real bug found and fixed along the way, unrelated to the
+pipeline logic itself**: used `always_ff @(posedge clk_i or negedge
+rst_ni)` (asynchronous reset) for the new pipeline registers, while
+d_ff.sv (and everything built on it so far) uses synchronous reset
+(`always_ff @(posedge clk_i) if (!rst_ni) ...`). Verilator's
+SYNCASYNCNET warning caught the inconsistency; fixed by matching the
+existing synchronous-reset convention everywhere in
+core_pipelined.sv, not by suppressing the warning.
+
+**One real regression found and fixed, from the EARLIER debug-port
+addition to core.sv, not from this stage's own work**: adding
+retired_o/pc_o to core.sv's port list (previous entry) broke every
+OTHER existing testbench's build -- Verilator's -Wall flags an
+unconnected output port (PINMISSING) as a hard error by default, and
+none of the 6 testbenches instantiating plain core.sv connect the two
+new debug ports they have no reason to care about. This was a real
+process gap: the regression was declared clean right after that edit
+without actually re-running it. Fixed with a targeted
+`-Wno-PINMISSING` in sim/Makefile and run_arch_test_sweep.sh (same
+spirit as the existing `-Wno-DECLFILENAME`) rather than editing six
+testbenches to wire up ports they don't use. Full regression (12
+testbenches + the new stage-1 test) and the 44-test riscv-arch-test
+sweep all reconfirmed passing after the fix.
