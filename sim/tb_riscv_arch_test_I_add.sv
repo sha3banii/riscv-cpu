@@ -59,11 +59,25 @@ module tb_riscv_arch_test_I_add;
                        DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX+0]};
 
   int cycles;
+  int retired;      // one per cycle where load_stall=0 -- every such
+                     // cycle completes exactly one instruction, either
+                     // a fresh non-load one or the second half of a
+                     // load that stalled the cycle before
+  int loads_executed;
   localparam int MAX_CYCLES = 200_000;  // safety timeout -- this core
                                          // has no trap mechanism, so a
                                          // genuine hang (e.g. an
                                          // unexpected jump into data)
                                          // would otherwise run forever
+
+  /* verilator lint_off BLKSEQ */
+  always @(posedge clk) begin
+    if (rst_n) begin
+      if (!DUT.load_stall) retired++;
+      if (DUT.mem_read && !DUT.load_wait) loads_executed++;
+    end
+  end
+  /* verilator lint_on BLKSEQ */
 
   initial begin
     $readmemh("progs/I-add-00.dmem.hex", DUT.gen_dmem_ff.u_dmem.mem);
@@ -76,6 +90,8 @@ module tb_riscv_arch_test_I_add;
     rst_n = 1;
 
     cycles = 0;
+    retired = 0;
+    loads_executed = 0;
     while (halt_word !== HALT_PASS_MAGIC && halt_word !== HALT_FAIL_MAGIC
            && cycles < MAX_CYCLES) begin
       @(posedge clk); #1;
@@ -83,7 +99,8 @@ module tb_riscv_arch_test_I_add;
     end
 
     if (halt_word === HALT_PASS_MAGIC) begin
-      $display("PASS: I-add-00 halted PASS after %0d cycles", cycles);
+      $display("PASS: I-add-00 halted PASS after %0d cycles (%0d instructions retired, %0d of them loads)",
+                cycles, retired, loads_executed);
       $display("ALL TESTS PASSED");
     end else if (halt_word === HALT_FAIL_MAGIC) begin
       $display("FAIL: I-add-00 halted FAIL after %0d cycles (Sail-computed signature mismatch)", cycles);
