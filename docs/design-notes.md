@@ -1548,3 +1548,51 @@ branches should be measurably worse than the single-cycle core.sv,
 not better. Stage 3 (forwarding + early branch resolution) is what's
 supposed to recover and, per CLAUDE.md's reference ladder, ideally
 surpass it.
+
+## 2026-10-17 — Pipelining Stage 3a: forwarding replaces all data-hazard stalls
+
+Replaced stage 2's stall_data_hazard (and the hold_i/pc_id-freeze
+machinery it needed) entirely with forwarding: EX/MEM and MEM/WB
+register values route directly into the ALU's a_i/b_i inputs (and into
+a store's wdata_i -- found this needed fixing too, since rdata2_ex
+feeds dmem directly and a store's value-to-write needs forwarding
+exactly like any other register use). fwd_value_mem mirrors the
+WB-stage wdata_wb mux one stage earlier, so forwarding gives whichever
+value (alu_result/load_data/pc_plus_4/imm/pc_plus_imm) is actually an
+instruction's real result, not just alu_result_mem -- forwarding a
+load or a JAL/JALR/LUI/AUIPC result needed this, a plain ALU op
+wouldn't have exposed the gap. EX/MEM forwarding takes priority over
+MEM/WB when both match (the closer producer is the more recent one in
+program order).
+
+**Genuinely surprising result, specific to this core's own memory
+design rather than a general pipelining fact**: no separate load-use
+stall is needed either, even though every reference on 5-stage RISC-V
+pipelines says it's unavoidable even with forwarding. The usual reason
+load-use needs its own stall is that a typical pipeline's MEM stage
+performs the memory access itself, so the loaded value isn't
+available until a further register (MEM/WB) latches it. Here,
+dmem.sv's read was already registered before any of this pipelining
+work started (its address is presented during the producer's EX
+stage, matching how the real sky130 SRAM macro behaves -- see the
+2026-10-13 entry), so the data is already valid starting the very
+first cycle of MEM, nothing further to wait for. A consumer one
+instruction behind a load is in EX exactly when the load is in MEM,
+and fwd_value_mem (via load_data_mem) is already stable by then --
+forwarding covers a load exactly the same way it covers a plain ALU
+result. This is a direct benefit of a design decision made for a
+completely different reason (matching real SRAM timing) paying off
+unexpectedly here.
+
+Control hazards unchanged from stage 2 (still EX-resolved, always-
+flush) -- that's stage 3b.
+
+**Verification**: both existing pipeline testbenches (stage 1's
+hazard-free program, stage 2's hazard-exercising program) pass
+unchanged on the first run with no further fixes needed -- a good
+sign after stage 2 needed two real bug fixes to get right. Measured
+stage 2's test program completing (last register write, x30) in just
+39 cycles with forwarding, versus not having completed even by cycle
+44 in stage 2's own stall-based trace -- a real, substantial speedup,
+not just a correctness-preserving refactor. Full regression (12
+existing testbenches + both pipeline tests) all pass.
