@@ -1660,3 +1660,67 @@ test programs, not the broader suites core.sv already passes), and
 the FPGA LUT/FF number that motivated starting this whole pipelining
 effort -- imem_pipelined's registered read should now map to real
 BRAM cleanly, but that hasn't actually been attempted yet.
+
+## 2026-10-17 — core_pipelined.sv's first riscv-arch-test run: 44/44 PASS, one real bug found and fixed
+
+Built tb_riscv_arch_test_pipelined.sv (mirrors tb_riscv_arch_test.sv,
+adjusted for core_pipelined's hierarchy -- no gen_dmem_ff wrapper,
+dmem is u_dmem directly) and generalized run_arch_test_sweep.sh to
+take a testbench name argument. First run: **44/44 TIMEOUT** -- every
+single test, including I-nop-00, the simplest one.
+
+Traced it down to a genuine infinite loop (PC cycling 0x2340/0x2344/
+0x2348 forever -- a `j <self>` instruction behaving exactly as
+designed, structurally correct hardware). The real question was how
+execution got there at all: a backward trace from the first entry
+into that address range led to an AUIPC+JALR "far call" idiom (`auipc
+ra, 0x2; jalr -92(ra)`, a standard compiler-generated pattern for a
+PC-relative call beyond a 12-bit immediate's reach) immediately
+followed by the callee's own `ret` (`jalr x0, ra, 0`). The JALR
+computed its own target correctly (confirmed by EX-stage forwarding
+correctly picking up the preceding AUIPC's result). The `ret`
+afterward did not: it computed a target of 0x2340 instead of the
+correct return address, landing in dead code instead of coming back.
+
+**Root cause: a real gap in the forwarding design, not a JALR-specific
+bug.** The original JALR's own return-address write lands in the
+regfile at the exact same cycle `ret`'s ID stage reads it -- `ret` is
+effectively "immediately next" in pipeline terms even though it's far
+away in static code, because the JALR's own redirect collapsed the
+distance. This same-cycle producer-WB/consumer-ID coincidence is
+exactly what happens whenever a producer and consumer are 3
+instructions apart (in program order, or effectively that close via a
+redirect): the plain regfile read misses it (BYPASS_EN=0, no same-
+cycle write-then-read forwarding), and by the time the consumer
+reaches EX the cycle after, the producer has already fully drained
+past WB with nothing left in EX-stage or ID-stage forwarding to catch.
+Neither stage 3a's EX-stage forwarding nor stage 3b's branch-specific
+ID-stage forwarding checks this particular timing window -- and none
+of this project's own hand-written hazard tests happened to test
+exactly 3-instructions-apart (1 and 2 were covered explicitly; 10+ was
+stage 1's hazard-free baseline), so nothing caught it until a real,
+externally-generated program did.
+
+**Fix: enabled regfile.sv's own BYPASS_EN**, not more forwarding
+paths. regfile.sv already had this parameter, built and documented for
+exactly this situation ("Disable it for a single-cycle core; enable it
+once writeback is a latched pipeline register") -- core_pipelined.sv
+is now that pipeline, and wdata_wb is a combinational function of
+MEM/WB-stage REGISTERED values, not a live same-cycle signal looping
+back through the regfile's own outputs, so this is the documented-safe
+case, confirmed by rereading regfile.sv's own bypass logic before
+relying on it. One-line fix, universal: it corrects the ID-stage read
+for every instruction type, not just the one that exposed it.
+
+**Verification**: re-ran the sweep -- 44/44 PASS. Cycle counts are
+directly comparable to the single-cycle core's own numbers from the
+earlier sweep: load-heavy tests improved meaningfully (I-add-00: 4577
+-> 4199; I-lw-00: 1242 -> 1254, roughly flat since this one isn't
+load-dependency-heavy), JAL-heavy tests are roughly flat or slightly
+worse (I-jal-00: 16372 -> 16656 -- expected, JAL still costs its full
+2-bubble EX-resolved penalty every time, unoptimized by design this
+round). Added a small, dedicated regression test (pipeline_bypass.S /
+tb_core_pipelined_bypass.sv) reproducing the exact 3-apart timing with
+a plain ADD, isolated from the specific AUIPC+JALR+ret shape that
+first exposed it -- passes. Full regression (12 single-cycle
+testbenches + all 3 pipelined hand-written tests) unaffected.

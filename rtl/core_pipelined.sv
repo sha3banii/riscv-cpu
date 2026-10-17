@@ -152,12 +152,24 @@ module core_pipelined #(
   logic        reg_we_wb;
   logic [4:0]  rd_wb;
 
-  // BYPASS_EN=0: no same-cycle write-then-read forwarding yet -- a
-  // write from WB and a read from ID to the same register in the same
-  // cycle sees the OLD value. Deliberately wrong for a tightly-spaced
-  // dependency (that's exactly what stage 2's hazard handling fixes);
-  // harmless for this stage's hazard-free-by-construction test program.
-  regfile #(.BYPASS_EN(1'b0)) u_regfile (
+  // BYPASS_EN=1: safe now and genuinely needed, not just safe. Found
+  // the hard way, running real riscv-arch-test ELFs: when a producer's
+  // WB lands in the EXACT SAME cycle as a different, later
+  // instruction's ID-stage read (the "3 instructions apart" case --
+  // whether genuinely 3 static instructions apart, or effectively that
+  // close because a redirect collapsed the distance, as happened here
+  // with an AUIPC+JALR far-call idiom immediately followed by a `ret`),
+  // neither the plain regfile read (misses without this bypass) nor
+  // any of this module's own EX-stage/ID-stage forwarding paths catch
+  // it -- by the time the consumer reaches EX (or, for branches, by
+  // the time ID's own forwarding mux checks WB), the producer has
+  // already fully drained past WB with nothing left to forward from.
+  // wdata_i here is wdata_wb, a combinational function of MEM/WB-stage
+  // REGISTERED values -- not a live same-cycle signal looping back
+  // through this regfile's own outputs -- so this is exactly the safe
+  // case regfile.sv's own header describes ("once writeback is a
+  // latched pipeline register"), not the single-cycle core's unsafe one.
+  regfile #(.BYPASS_EN(1'b1)) u_regfile (
       .clk_i    (clk_i),
       .rst_ni   (rst_ni),
       .we_i     (reg_we_wb),
