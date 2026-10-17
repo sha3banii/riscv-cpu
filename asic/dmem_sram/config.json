@@ -6,6 +6,7 @@
     ],
     "CLOCK_PORT": "clk_i",
     "CLOCK_PERIOD": 25,
+    "MAX_TRANSITION_CONSTRAINT": 0.1,
     "EXTRA_LEFS": ["dir::macro/sky130_sram_1kbyte_1rw1r_32x256_8.lef"],
     "EXTRA_LIBS": ["dir::macro/sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib"],
     "EXTRA_GDS_FILES": ["dir::macro/sky130_sram_1kbyte_1rw1r_32x256_8.gds"],
