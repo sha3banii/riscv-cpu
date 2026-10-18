@@ -157,9 +157,16 @@ sequence, and PCB responsibility, is in docs/design-notes.md's
 
 Scale mismatch still applies to the full vision: the full pipelined
 core + GEMM accelerator would not comfortably fit a single shuttle
-submission's budget. The realistic committed scope, if this path is
-pursued, is a minimal scalar RV32I core (ALU/regfile/decoder/dmem_sram,
-no pipeline, no accelerator) — not the eventual FPGA target as-is.
+submission's 10mm² budget. Corrected 2026-10-18 (an earlier version of
+this entry pre-scoped the ASIC submission down to a single-cycle core
+with no pipeline — that was premature and is not the actual plan):
+the ASIC track targets whichever core design wins on performance
+(pipelined included, same core the FPGA path is built on), not a
+pre-emptively reduced one. Area is a constraint to check once the real
+design is finalized, not a reason to de-scope before we're ready to
+make that call. If it turns out to exceed 10mm², that gets dealt with
+at that point (trim the design, split across submissions, or
+reconsider), not decided in advance.
 Final decision on whether/when to actually submit is still open.
 
 ## Current Status
