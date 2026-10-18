@@ -26,6 +26,8 @@ obj_dir/
 sim/progs/arch_test_sweep/
 build/
 asic/*/runs/
+fpga/vivado_runs/
+*.dcp
 
 # OS/editor cruft
 .vscode/

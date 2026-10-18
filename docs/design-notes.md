@@ -1724,3 +1724,48 @@ tb_core_pipelined_bypass.sv) reproducing the exact 3-apart timing with
 a plain ADD, isolated from the specific AUIPC+JALR+ret shape that
 first exposed it -- passes. Full regression (12 single-cycle
 testbenches + all 3 pipelined hand-written tests) unaffected.
+
+## 2026-10-17 — riscv-tests confirmed blocked on missing Zicsr/trap support, not just deprioritized
+
+Revisited the 2026-10-13 Track B note ("riscv-arch-test's unprivileged
+suite as a lighter-weight alternative to riscv-tests, which needs
+Zicsr + trap handling we don't have at all") to check whether that
+was still accurate before treating riscv-tests as a quick, independent
+task. Cloned riscv-tests + its env submodule and read env/p/
+riscv_test.h directly rather than relying on the earlier note's own
+memory of why it was skipped.
+
+**Confirmed, with the actual macro text, not just reasoning**:
+RVTEST_CODE_BEGIN -- the shared boilerplate every single test file in
+every riscv-tests suite uses, including rv32ui (the "unprivileged"
+base integer suite, the closest analog to what we already pass via
+riscv-arch-test) -- writes mtvec/pmpaddr0/pmpcfg0/mnstatus/satp/mie/
+medeleg/mideleg/mepc, reads mhartid, executes mret (a privileged
+instruction), and the ENTIRE pass/fail reporting mechanism
+(RVTEST_PASS/RVTEST_FAIL) is built on ecall triggering a trap into a
+trap_vector handler that reads mcause to decide what happened. None of
+this is optional or DUT-configurable the way riscv-arch-test's
+rvmodel_macros.h is -- it's baked directly into riscv-tests' own
+shared environment header.
+
+This core has no CSRs, no privilege modes, and no trap handling of any
+kind (opcode 1110011/SYSTEM is entirely unimplemented in decoder.sv).
+Running riscv-tests as-is isn't a configuration problem to work around
+with a custom macro file the way riscv-arch-test's DUT-config system
+allowed -- it would require actually implementing Zicsr and basic
+trap/exception handling first, a new category of core functionality
+on the same scale as the pipelining work just finished, not a quick
+task to fit in alongside the Vivado investigation.
+
+**Not pursuing this further without an explicit decision to take it
+on** -- CLAUDE.md's Correctness Gate lists "riscv-tests: PASS" as a
+requirement, and significant performance work (the whole pipelining
+effort) has already happened without it, so this is a real, known gap
+worth flagging plainly rather than quietly deferring again. The
+practical choice is between (a) implementing Zicsr + traps for real
+(the textbook-correct path, substantial scope) or (b) treating
+riscv-arch-test's rv32i/I + Misalign 44/44 pass as the de facto
+correctness gate for what this core actually implements, and either
+formally revising CLAUDE.md's gate to say so or leaving riscv-tests as
+an explicitly deferred, scope-gated future item. Either is a real
+decision, not something to default into.

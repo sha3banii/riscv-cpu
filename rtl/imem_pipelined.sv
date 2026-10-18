@@ -32,6 +32,13 @@ module imem_pipelined #(
 
   localparam int ADDR_BITS = $clog2(DEPTH_WORDS);
 
+  // ram_style="block": hints (Yosys) / forces (Vivado) BRAM mapping
+  // for this array instead of discrete flip-flops+LUT-mux logic.
+  // Trying this because a registered read alone wasn't sufficient --
+  // "Number of memories: 0" in the synth log either way, same dual-
+  // sided dead-code-elimination/LUT-mux-explosion problem core.sv's
+  // own imem.sv had -- see docs/design-notes.md's 2026-10-17 entries.
+  (* ram_style = "block" *)
   logic [31:0] mem [0:DEPTH_WORDS-1];
 
   initial begin

@@ -45,7 +45,19 @@ module core_pipelined #(
     parameter int DMEM_DEPTH_BYTES = 1024
 ) (
     input logic clk_i,
-    input logic rst_ni
+    input logic rst_ni,
+    // Debug-only, mirroring core.sv's own retired_o/pc_o (added there
+    // for the same reason -- see fpga_top.sv's header): not part of
+    // this core's real architectural interface, just enough
+    // observable effect to keep a synthesis top level from proving
+    // this core's logic has no effect and deleting it. retired_o is
+    // an approximation, not a precise architectural count -- there's
+    // no per-stage valid bit in this design, so reg_we_wb (true for
+    // most instruction types, but not branches/stores/fence) is the
+    // simplest available proxy for "something happened," same spirit
+    // as core.sv's own debug port, not a metric to report numbers from.
+    output logic        retired_o,
+    output logic [31:0] pc_o
 );
 
   // Flush/redirect signals -- declared here so pc_next (right below)
@@ -484,5 +496,8 @@ module core_pipelined #(
                      auipc_wb            ? pc_plus_imm_wb :
                      mem_read_wb         ? load_data_wb   :
                                            alu_result_wb;
+
+  assign retired_o = reg_we_wb;
+  assign pc_o       = pc;
 
 endmodule
