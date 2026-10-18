@@ -1998,3 +1998,87 @@ own published "regular" config Xilinx-7-series number (908 Slice LUTs,
 48 as memory, ~250MHz, itself measured via Vivado's own
 report_utilization per a verified web search) is the direct comparison
 point once a real number exists.
+
+## 2026-10-18 — License activated; first real Vivado synthesis numbers, and a real dmem.sv finding
+
+**License unblocked.** User generated a node-locked license through Xilinx's
+account portal (Vivado Basic Tier, the current name for the WebPACK-equivalent
+free tier -- the old "HL WebPACK, Node-Locked" name from older documentation
+no longer appears in the portal). Host ID confirmed authoritative via Vivado's
+own `lmutil lmhostid` (not just `ip link`'s MAC report, though they agree):
+`00155dd3ec86`. License file installed at `~/.Xilinx/Xilinx.lic`
+(`$XILINXD_LICENSE_FILE`) -- `vivado -mode batch` now reports "A valid Vivado
+Design Suite BASIC license has been detected," expires 2027-10-18.
+
+**fpga_top (single-cycle core) -- first real synthesis attempt failed, for a
+real and useful reason.** `synth_design` itself completed, but `place_design`
+hit a hard DRC error: the design needs 35,624 LUTs against the XC7A35T's
+20,800 available (171%) -- not a close miss, a design that doesn't fit this
+part at all as currently built.
+
+Root cause, confirmed directly from the synthesis log, not guessed:
+`dmem.sv`'s write process does `mem[addr0]<=...; mem[addr1]<=...;
+mem[addr2]<=...; mem[addr3]<=...` (up to 4 independent byte writes per
+process, for a word store) -- Vivado's own warning is explicit:
+"Trying to implement RAM 'mem_reg' in registers. Block RAM or DRAM
+implementation is not possible... RAM has multiple writes via different
+ports in same process." Confirmed via `report_utilization`: LUT as Memory
+= 0, 1024 individual byte flip-flops instead, each needing its own
+write-enable decode logic compared against up to 4 possible addresses
+every cycle, and the output read mux built the same way -- O(size) LUT
+cost instead of O(log size), which is why it explodes the way it does.
+
+Isolated how much of this is dmem-size-driven vs. core-logic-driven with
+three quick synth-only (no place/route) runs, varying only
+DMEM_DEPTH_BYTES: 16 bytes -> 1598 LUTs, 256 bytes -> 11608 LUTs (55.8%,
+fits), 1024 bytes (the actual default) -> 35624 LUTs (171%, doesn't fit).
+Confirms the core logic itself is reasonably sized -- 1598 LUTs is 1.76x
+PicoRV32's published 908-LUT reference number, respectable for a first,
+unoptimized single-cycle design -- and the entire overage is dmem's
+write/read logic, which scales almost linearly with size instead of
+logarithmically like real RAM addressing would. All three were throwaway
+diagnostic edits to fpga_top.sv, reverted immediately after reading each
+report; nothing here is a permanent RTL change.
+
+**This is a real architectural tension, not a quick fix.** The obvious
+fix -- a word-aligned array with Xilinx's native byte-write-enable BRAM
+primitive (4-bit byte enable + one write address) -- only works when a
+store stays within one 4-byte-aligned word. riscv-arch-test's own
+Misalign-sw-00.S (currently passing, part of the 44/44) explicitly tests
+`sw x8, 1(x14)` -- a word store at a non-word-aligned offset, which
+genuinely spans two different words (bytes 1-3 of word N, byte 0 of word
+N+1). A single Xilinx BRAM write port can't do two different words in
+one cycle, so a naive byte-enable rewrite would silently break that
+passing test. Making it work for real would mean detecting the
+boundary-crossing case and splitting it into two sequential writes --
+a real, multi-cycle change to dmem's timing contract, which means
+core.sv's (and core_pipelined.sv's) stall logic needs to know about it
+too. That's a pipeline-timing-affecting redesign, not a local edit to one
+module -- flagging it as an open decision rather than picking an
+approach alone, per this project's own stated principle about not
+writing something unsupervised that goes beyond what was asked.
+
+**The genuinely good news: imem_pipelined.sv's BRAM bet paid off, with
+the real tool.** F4PGA/Yosys never inferred BRAM for either core's imem
+regardless of what was tried (see the 2026-10-17 entries) -- the whole
+reason pipelining was partly motivated by registering imem's read first.
+Tested directly against fpga_top_pipelined.sv (dmem shrunk to 16 bytes
+for this check, same throwaway-diagnostic pattern as above, to isolate
+imem's own behavior from dmem's known issue): `report_utilization`'s
+Memory section shows `RAMB18E1: 1` -- one real Block RAM tile allocated.
+Confirmed, not assumed -- the registered-read fix this project made to
+imem_pipelined.sv specifically to enable this now demonstrably works,
+with the tool that can actually show it. core_pipelined's own LUT count
+at this (dmem=16) size: 3182 -- roughly 2x the single-cycle core's 1598,
+a reasonable, expected cost for 5-stage pipeline registers, forwarding,
+and hazard logic, now with imem riding on real BRAM instead of LUTs.
+
+**Net state**: a real, trustworthy core-logic-only LUT baseline exists
+for both cores (1598 single-cycle, 3182 pipelined, both with imem on
+real BRAM for the pipelined case) -- genuinely comparable in spirit to
+how PicoRV32's own reference number is usually quoted (core logic, not
+a large attached memory). A full, realistic board build (with enough
+dmem to run something like CoreMark, not just a 16-byte placeholder)
+is blocked on resolving the dmem write-pattern issue above -- an open
+decision, not a tooling blocker, surfaced here for that reason rather
+than pushed forward unilaterally.
