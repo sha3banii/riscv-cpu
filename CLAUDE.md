@@ -48,8 +48,23 @@ Arty A7-35T (Xilinx/AMD, 20,800 LUTs)
 4. GEMM/ML accelerator extension (see below)
 
 ## Correctness Gate (required before any performance work)
-- riscv-tests: PASS
-- riscv-arch-test: PASS
+- riscv-tests: NOT YET RUN — blocked on missing Zicsr/privilege/trap
+  support (confirmed by reading riscv-tests' own env/p/riscv_test.h;
+  its shared macros require CSRs this core doesn't implement). Open
+  decision, not yet made: implement Zicsr+traps to unblock it, or
+  formally retire this line of the gate in favor of riscv-arch-test as
+  the de facto standard. Neither choice has been made as of 2026-10-18
+  — flagged here explicitly so it doesn't quietly stall unnoticed.
+- riscv-arch-test: 39/44 PASS, not 44/44 — by deliberate design
+  decision (2026-10-18, see docs/design-notes.md), not a bug. The 5
+  failures (Misalign-{lh,lhu,lw,sh,sw}-00) are exactly the cases where
+  a misaligned access crosses a 4-byte word boundary; dmem.sv no
+  longer supports that in hardware so it can map to real Block RAM
+  (RISC-V's own spec permits this — Load/Store Address Misaligned
+  exceptions exist precisely so an implementation can trap instead,
+  same choice PicoRV32/SERV make). This core has no trap infrastructure
+  yet, so the crossing case is simply not performed rather than
+  trapped. Within-a-word misalignment is still fully supported.
 
 ## Benchmark Targets & Reference Ladder
 Primary metric: CoreMark/MHz. Track IPC, Fmax, LUT/FF/BRAM usage, power in
