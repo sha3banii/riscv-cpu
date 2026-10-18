@@ -1769,3 +1769,142 @@ correctness gate for what this core actually implements, and either
 formally revising CLAUDE.md's gate to say so or leaving riscv-tests as
 an explicitly deferred, scope-gated future item. Either is a real
 decision, not something to default into.
+
+## 2026-10-18 — First real CoreMark/MHz number: 1.218 on the single-cycle core
+
+Ported CoreMark (eembc/coremark's own "barebones" target, the
+dedicated bare-metal porting path) to this core -- sw/coremark/
+(core_portme.c/h, ee_printf_stub.c, crt0.S, link.ld). CLAUDE.md's
+primary metric, never measured before now.
+
+**No real timer needed, by design, not by accident**: CoreMark/MHz =
+iterations * 1e6 / cycles (confirmed directly from core_main.c's own
+scoring code, not assumed) -- the clock-frequency terms cancel out
+algebraically, so the ratio doesn't depend on any assumed Hz value.
+barebones_clock() is a meaningless free-running counter; the real
+cycle count is measured externally by the testbench, same halt-and-
+watch pattern as every riscv-arch-test run. Avoided needing a real
+timer peripheral or UART entirely -- this core has neither.
+
+**Validation is automatic, not just "ran to completion"**: CoreMark's
+own core_main.c already carries known-good reference CRC values for
+list/matrix/state and compares against them internally
+(results[i].err), before portable_fini() is ever called. Reading
+res->err back (via the same offsetof trick used to recover the whole
+core_results struct from portable_fini's narrower core_portable*
+pointer -- core_main.c itself untouched, same "files used without
+modification" spirit the porting guide asks for) gives a real
+pass/fail signal sourced from CoreMark's own reference data, not
+something hand-rolled.
+
+**Two real bugs found getting here**:
+1. GNU ld places `*(.text)` glob matches in link/command-line order,
+   not program order -- crt0.S being last on the compile command line
+   put `iterate()` at address 0, not `_start`. This core's PC
+   hardware-resets to 0 with no ELF-entry-point mechanism (unlike a
+   loader reading e_entry), so whatever's physically there runs
+   first. Fixed the same way riscv-arch-test-config/link.ld already
+   does: a dedicated `.text.init` section, explicitly placed first.
+2. dmem.sv (unlike imem.sv) has no INIT_FILE of its own -- it starts
+   empty, meant to be populated by runtime stores, not pre-loaded
+   static data. Forgot to $readmemh CoreMark's .rodata/.data content
+   into it at all. Symptom: a GCC-generated switch-statement jump
+   table read back 0 instead of a real code address, jumping to
+   address 0 and silently restarting the entire program from _start
+   -- looked at first like a periodic infinite loop bug in the core
+   itself; traced it down (ALU/register value dump at the exact
+   dispatch cycle, then comparing the computed address's content
+   against what the ELF and the generated hex file actually say should
+   be there -- both correct) to the testbench simply never having
+   loaded dmem at all.
+
+Also generalized riscv-arch-test-config/elf_to_hex.py to accept
+optional section-name arguments (defaulting to its original
+hardcoded names, so the existing 44-test sweep is unaffected) rather
+than writing a separate, duplicate extraction script for CoreMark's
+plain `.text`/`.rodata`/`.data` section names.
+
+**Result** (ITERATIONS=1, -O2, rv32i/ilp32 -- disclosed per CoreMark's
+own run rules, which require the compiler flags used to be stated):
+halts correctly at cycle 820861, crc=0xe714 crclist=0xe714
+crcmatrix=0x1fd7 crcstate=0x8e3a, **err=0 (exact match against
+CoreMark's own known-good reference)**.
+
+**CoreMark/MHz = 1.218233.**
+
+Against CLAUDE.md's own reference ladder: SERV ~0.14, PicoRV32 ~0.9,
+VexRiscv small/full 1.4/3.9, SiFive E31 ~3.5, Apple M4 ~2.7 -- this
+single-cycle core already sits between PicoRV32 and VexRiscv-small,
+ahead of PicoRV32 specifically, without the pipeline at all. Already
+inside CLAUDE.md's own "realistic near-term target: 1.0-1.5
+CoreMark/MHz with a basic 5-stage pipeline" -- reached before the
+pipeline that target assumed.
+
+core_pipelined.sv's own CoreMark run is still in progress as of this
+entry (needed more than the 2M-cycle budget that worked for the
+single-cycle core -- being investigated: genuinely more total work
+from an architectural difference, or a new bug, same as the two
+above). Will follow up once resolved.
+
+## 2026-10-18 — core_pipelined.sv: wrong-path branches could override a correct redirect
+
+Running CoreMark against core_pipelined.sv (see the entry above) hit a
+genuine infinite loop: PC never progressed past 0x2350, looping
+forever. Confirmed with the same retirement-sequence diff technique
+used for the earlier BYPASS_EN bug (log every (rd, wdata) write from
+both core.sv and core_pipelined.sv given the identical program, diff
+the sequences) -- single-cycle completes correctly in 620601
+retirements; the pipeline was still retiring instructions well past
+1.5 million with no end, confirming genuine non-termination, not just
+slower execution of the same work.
+
+**Root cause**: a wrong-path branch -- one sitting in ID only because
+an OLDER EX-stage JAL/JALR redirect landed on it (flush this cycle, or
+flush_d the cycle after) -- still independently evaluates its own
+branch condition using whatever operands it happens to have, and nothing
+stopped its conclusion from redirecting pc_next. The ID/EX bubble
+(flush||flush_d||flush_id_d) already correctly suppresses that
+instruction's own register-write side effects, but that bubble has no
+say over pc_next, which flush_id drives on its own, independent path.
+Traced via a cycle-by-cycle signal dump at the exact divergence point
+(found by diffing retirement sequences until the first difference,
+then working backward instruction by instruction): a plain `addi
+s3,s3,1` (CoreMark's own per-algorithm dispatch loop counter) silently
+never incremented, because the wrong-path branch sitting in ID at that
+exact moment kept redirecting PC back to the top of the enclosing
+block instead.
+
+This is specifically NOT symmetric with flush (EX-resolved,
+JAL/JALR): flush is computed from jal_ex/jalr_ex, which are already
+registered, already-bubbled signals -- a wrong-path instruction's
+jal_ex is already forced to 0 by the time it would matter. flush_id/
+stall_branch_on_ex_load, by contrast, are computed combinationally,
+fresh every cycle, directly from the ID-stage decode with no bubble
+gating of their own -- that's the actual gap, not a general pattern
+needing a symmetric fix on the EX side too.
+
+**Fix**: gated both flush_id and stall_branch_on_ex_load with
+`!(flush || flush_d)` -- a wrong-path branch's conclusion is simply
+never allowed to redirect pc_next, regardless of what it concludes.
+Re-ran the full regression (12 single-cycle testbenches, all 3
+pipelined hand-written tests, the 44-test riscv-arch-test sweep) --
+all still pass, confirming the fix doesn't disturb anything already
+correct.
+
+**Result after the fix**: CoreMark no longer hangs -- halts at cycle
+29884. But err=3 (CRC mismatch): crclist is computed (wrong value) and
+crcmatrix/crcstate are still exactly 0, meaning those benchmarks never
+actually ran. A second, different-shaped bug: a retirement-sequence
+diff against the single-cycle core's correct run shows the pipeline
+now *skipping* a small cluster of retirements partway through
+core_bench_list's own internal loop (not an infinite loop this time --
+the program still terminates, just having silently dropped some work
+along the way), recurring at a consistent spacing. Not yet root-
+caused. Flagging this honestly as open rather than treating "it
+halts now" as "it's correct" -- CoreMark's own CRC check is exactly
+what caught this, not a hand-waved assumption that the first fix was
+sufficient.
+
+core.sv's own CoreMark run (the 1.218 CoreMark/MHz result in the
+entry above) is unaffected by any of this -- these bugs are specific
+to core_pipelined.sv's early-branch-resolution logic, not shared RTL.

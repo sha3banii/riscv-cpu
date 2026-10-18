@@ -46,17 +46,24 @@ def write_byte_hex(data: bytes, out_path: str):
 
 
 def main():
-    if len(sys.argv) != 4:
-        print(f"usage: {sys.argv[0]} <elf> <imem_hex_out> <dmem_hex_out>")
+    if len(sys.argv) not in (4, 6):
+        print(f"usage: {sys.argv[0]} <elf> <imem_hex_out> <dmem_hex_out> "
+              f"[<imem_sections_csv> <dmem_sections_csv>]")
+        print("  defaults match riscv-arch-test's own section names "
+              "(.text.init,.text.rvtest,.text.rvmodel / .data) -- pass "
+              "the last two args to override for a normal, non-ACT4 "
+              "compiled program (e.g. .text / .rodata,.data,.sdata)")
         sys.exit(1)
     elf_path, imem_out, dmem_out = sys.argv[1:4]
+    if len(sys.argv) == 6:
+        imem_sections = sys.argv[4].split(",")
+        dmem_sections = sys.argv[5].split(",")
+    else:
+        imem_sections = [".text.init", ".text.rvtest", ".text.rvmodel"]
+        dmem_sections = [".data"]
 
-    imem_bin = extract(
-        elf_path,
-        [".text.init", ".text.rvtest", ".text.rvmodel"],
-        imem_out + ".bin",
-    )
-    dmem_bin = extract(elf_path, [".data"], dmem_out + ".bin")
+    imem_bin = extract(elf_path, imem_sections, imem_out + ".bin")
+    dmem_bin = extract(elf_path, dmem_sections, dmem_out + ".bin")
 
     write_word_hex(imem_bin, imem_out)
     write_byte_hex(dmem_bin, dmem_out)

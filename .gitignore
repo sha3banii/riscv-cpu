@@ -28,6 +28,7 @@ build/
 asic/*/runs/
 fpga/vivado_runs/
 *.dcp
+sw/coremark/*.map
 
 # OS/editor cruft
 .vscode/
