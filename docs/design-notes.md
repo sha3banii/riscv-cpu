@@ -1908,3 +1908,93 @@ sufficient.
 core.sv's own CoreMark run (the 1.218 CoreMark/MHz result in the
 entry above) is unaffected by any of this -- these bugs are specific
 to core_pipelined.sv's early-branch-resolution logic, not shared RTL.
+
+## 2026-10-18 — Vivado installed in WSL2; blocked on license activation
+
+Deviates from CLAUDE.md's written plan ("Vivado: native Windows") --
+a deliberate change, not drift: F4PGA/Yosys genuinely cannot produce
+a usable full-core LUT number for either core (see the 2026-10-17
+fpga_top_pipelined entries -- it never maps imem to real BRAM
+regardless of program content, likely a VPR-specific limitation, not
+something an RTL attribute can route around). Vivado is Xilinx's own
+tool with no VPR abstraction layer in the way, and CLAUDE.md already
+names it the reference/sign-off tool for exactly these numbers --
+getting it running was worth doing now rather than waiting for a
+native-Windows setup session. The synthesis-only use case (what's
+needed right now) doesn't need the native-Windows pieces CLAUDE.md's
+plan was actually protecting (JTAG/USB hardware programming, which
+still needs usbipd-win or native Windows either way, unaffected by
+this).
+
+**Install**: AMD's Unified Installer (Makeself self-extracting
+archive) supports a fully headless, no-GUI batch flow --
+`xsetup -b ConfigGen` to generate a config file, edited to select only
+Artix-7 device support (Modules= line, one entry set to :1, everything
+else :0) plus a real destination path, then
+`xsetup -b Install -c <config> -a XilinxEULA,3rdPartyEULA`. Two real
+mistakes made getting the batch flags right, both self-correcting from
+the tool's own error messages rather than guessed: `-b ConfigGen`
+without `-p`/`-e` drops into an interactive product/edition menu that
+loops forever writing "Not a valid choice" to a log file at the
+reactive menu was fed EOF (caught and killed before it did real damage
+-- the log had already reached 2.3GB in a few minutes, cleaned up
+after); and the edition name "Vivado ML Standard" doesn't exist --
+the installer's own error message states the correct one ("Vivado
+Design Suite") directly.
+
+`AuthTokenGen` (needed before the real download/install can proceed)
+reads an AMD account email and password interactively from stdin --
+a genuine, correctly-identified blocker, handled by asking the user to
+run that one command themselves in their own terminal rather than
+asking them to paste credentials into this session at all. Confirmed
+in docs/design-notes.md's broader context: this is the kind of
+account-gated step that needs a human in the loop, not something to
+work around.
+
+**Locale bug, worked around without root**: the installed Vivado
+binary hard-fails with a C++ runtime exception
+(`std::runtime_error: locale::facet::_S_create_c_locale name not
+valid`) because `en_US.UTF-8` isn't generated on this WSL2 image, and
+Vivado's own startup script (`rdiArgs.sh`) unconditionally
+`export`s `LC_ALL=en_US.UTF-8`, overriding anything set beforehand --
+so simply setting `LC_ALL=C` first doesn't help. The suggested fix
+(`sudo locale-gen`) needs root, which isn't available this session.
+Worked around entirely without root: `localedef -i en_US -f UTF-8
+~/.locales/en_US.UTF-8` compiles the locale data into a user-owned
+directory (doesn't touch the system archive, so no root needed), and
+setting `LOCPATH=~/.locales` before invoking vivado lets glibc's
+actual `setlocale()` call find it -- confirmed this resolves the real
+C++ exception, even though the bash-level warning message still prints
+(that check specifically uses `locale -a`, which doesn't scan LOCPATH,
+a separate cosmetic-only gap). `vivado -version` runs cleanly with
+this in place.
+
+**Currently blocked, genuinely, not something to route around**:
+running an actual synthesis job (`vivado -mode batch -source
+fpga/vivado_synth.tcl -tclargs fpga_top`) fails with "Vivado Design
+Suite cannot be launched because a valid license was not found."
+Confirmed via a web search (not guessed) that even WebPACK's free tier
+requires generating a node-locked license through Xilinx's own web
+portal while signed into the account used to download the installer
+(select "Vivado Design Suite: HL WebPACK, Node-Locked License",
+generate, receive the .lic file by email) -- this machine's WSL2
+network adapter reports MAC `00:15:5d:d3:ec:86` as a candidate host ID
+if the portal asks for one, though WSL2 virtual adapters aren't
+guaranteed stable across reboots, worth flagging rather than assuming.
+Checked for a bundled, no-license-needed path first (found
+XilinxFree.lic, but confirmed by content inspection it only covers
+free IP cores like XAUI, not the base tool license actually
+blocking this) before concluding this needs the user's own account
+action -- same shape as AuthTokenGen, a credential-gated web step,
+not a technical gap to engineer around.
+
+**Next, once unblocked**: fpga/vivado_synth.tcl (already written,
+2026-10-17) runs full synth->opt->place->route->
+report_utilization/report_timing_summary for fpga_top or
+fpga_top_pipelined against the real Arty A7-35T part
+(xc7a35tcsg324-1), using fpga/arty_a7_35t.xdc's pin assignments
+(fetched verbatim from Digilent's own official master XDC). PicoRV32's
+own published "regular" config Xilinx-7-series number (908 Slice LUTs,
+48 as memory, ~250MHz, itself measured via Vivado's own
+report_utilization per a verified web search) is the direct comparison
+point once a real number exists.
