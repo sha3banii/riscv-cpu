@@ -39,17 +39,15 @@ module tb_coremark;
   always #5 clk = ~clk;
   /* verilator lint_on BLKSEQ */
 
+  // dmem.sv's mem[] is word-indexed (2026-10-18, see its own header) --
+  // HALT_INDEX/REPORT_INDEX are byte addresses matching
+  // core_portme.c's own COREMARK_HALT_ADDR/COREMARK_REPORT_BASE, both
+  // word-aligned, so /4 gives the word index directly.
   logic [31:0] halt_word;
-  assign halt_word = {DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX+3],
-                       DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX+2],
-                       DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX+1],
-                       DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX+0]};
+  assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX/4];
 
   function automatic logic [31:0] report_word(int idx);
-    int base;
-    base = REPORT_INDEX + idx * 4;
-    report_word = {DUT.gen_dmem_ff.u_dmem.mem[base+3], DUT.gen_dmem_ff.u_dmem.mem[base+2],
-                   DUT.gen_dmem_ff.u_dmem.mem[base+1], DUT.gen_dmem_ff.u_dmem.mem[base+0]};
+    report_word = DUT.gen_dmem_ff.u_dmem.mem[REPORT_INDEX/4 + idx];
   endfunction
 
   int cycles;

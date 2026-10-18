@@ -52,11 +52,11 @@ module tb_riscv_arch_test_I_add;
   always #5 clk = ~clk;
   /* verilator lint_on BLKSEQ */
 
+  // dmem.sv's mem[] is word-indexed (2026-10-18, see its own header) --
+  // HALT_INDEX is a word-aligned byte address, so /4 gives the word
+  // index directly.
   logic [31:0] halt_word;
-  assign halt_word = {DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX+3],
-                       DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX+2],
-                       DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX+1],
-                       DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX+0]};
+  assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX/4];
 
   int cycles;
   int retired;      // one per cycle where load_stall=0 -- every such

@@ -9,6 +9,8 @@
 *.sim/
 *.srcs/sources_1/bd/
 vivado_pid*.str
+clockInfo.txt
+tight_setup_hold_pins.txt
 
 # Simulation
 *.vcd

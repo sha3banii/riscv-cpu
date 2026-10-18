@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Convert a riscv-arch-test self-checking ELF into two $readmemh-format
-hex files for this project's core: one for imem (32-bit words, matching
-imem.sv's mem[] element width) and one for dmem (8-bit bytes, matching
-dmem.sv's).
+hex files for this project's core: one for imem and one for dmem, both
+32-bit words (matching imem.sv's and, since 2026-10-18, dmem.sv's own
+mem[] element width -- dmem.sv switched from a byte array to a word
+array with byte-enable writes to let synthesis map it to real Block
+RAM; see dmem.sv's own header).
 
 Uses objcopy -O binary to extract exactly the sections link.ld placed in
 each region (verified against I-add-00.elf's real section layout: all
@@ -39,12 +41,6 @@ def write_word_hex(data: bytes, out_path: str):
             f.write(f"{word:08x}\n")
 
 
-def write_byte_hex(data: bytes, out_path: str):
-    with open(out_path, "w") as f:
-        for b in data:
-            f.write(f"{b:02x}\n")
-
-
 def main():
     if len(sys.argv) not in (4, 6):
         print(f"usage: {sys.argv[0]} <elf> <imem_hex_out> <dmem_hex_out> "
@@ -66,7 +62,7 @@ def main():
     dmem_bin = extract(elf_path, dmem_sections, dmem_out + ".bin")
 
     write_word_hex(imem_bin, imem_out)
-    write_byte_hex(dmem_bin, dmem_out)
+    write_word_hex(dmem_bin, dmem_out)
     print(f"imem: {len(imem_bin)} bytes -> {imem_out}")
     print(f"dmem: {len(dmem_bin)} bytes -> {dmem_out}")
 

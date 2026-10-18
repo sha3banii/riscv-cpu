@@ -34,7 +34,8 @@ module fpga_top_pipelined (
   // instantiation -- symbiflow_synth's working directory isn't this
   // repo.
   core_pipelined #(
-      .INIT_FILE("/home/faisal/projects/riscv-cpu/sim/progs/basic_test.hex")
+      .INIT_FILE("/home/faisal/projects/riscv-cpu/sim/progs/basic_test.hex"),
+      .DMEM_DEPTH_BYTES(65536)
   ) u_core (
       .clk_i     (clk_i),
       .rst_ni    (rst_ni),

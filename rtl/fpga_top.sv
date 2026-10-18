@@ -47,7 +47,8 @@ module fpga_top (
   // registered first, is the real fix -- see docs/design-notes.md),
   // just enough to keep this one number meaningful.
   core #(
-      .INIT_FILE("/home/faisal/projects/riscv-cpu/sim/progs/diverse_opcodes.hex")
+      .INIT_FILE("/home/faisal/projects/riscv-cpu/sim/progs/diverse_opcodes.hex"),
+      .DMEM_DEPTH_BYTES(65536)
   ) u_core (
       .clk_i     (clk_i),
       .rst_ni    (rst_ni),

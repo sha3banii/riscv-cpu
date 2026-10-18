@@ -2082,3 +2082,185 @@ dmem to run something like CoreMark, not just a 16-byte placeholder)
 is blocked on resolving the dmem write-pattern issue above -- an open
 decision, not a tooling blocker, surfaced here for that reason rather
 than pushed forward unilaterally.
+
+## 2026-10-18 — dmem.sv rewritten for BRAM inference; misaligned accesses that cross a word boundary are no longer supported in hardware (decision: "option B")
+
+**The decision.** RISC-V's own unprivileged spec does not require hardware
+support for misaligned loads/stores at all -- it defines dedicated
+exception codes (Load Address Misaligned = 0x4, Store/AMO Address
+Misaligned = 0x6) specifically so an implementation can trap and let
+software/the execution environment handle it instead
+(https://docs.riscv.org/reference/rva20-rvi20-rva22/rvi20.html). Trapping
+isn't a hack; it's a spec-sanctioned, common choice -- PicoRV32 and SERV
+both make it by default. Decided to follow that precedent here: dmem.sv no
+longer supports a byte/halfword/word access whose bytes span two different
+4-byte words (e.g. a word store at a non-multiple-of-4 address). This core
+has no CSR/trap infrastructure yet (a separate, already-flagged gap), so
+"trap" isn't literally available as a behavior right now -- the
+boundary-crossing case is simply not performed: a store doesn't write the
+bytes that would land in the next word, and a boundary-crossing load
+returns 0 rather than silently-plausible-looking garbage. A
+within-a-word misaligned access (e.g. a halfword store at byte offset 1)
+is still fully supported -- only the crossing case is cut.
+
+**Why this needed deciding at all, not just fixing.** dmem.sv's old
+byte-indexed flip-flop array supported arbitrary misalignment for free
+(every byte was independently addressable), but synthesis logged why
+that's expensive: Vivado's own warning named the problem directly (see
+yesterday's entry) -- both the read and write processes touched multiple
+independent byte addresses in a single always_ff block, which blocks
+BRAM/DRAM inference entirely. The obvious BRAM-friendly fix (a word array
+with Xilinx's native byte-write-enable port) can only address one word
+per cycle. Making boundary-crossing accesses correct under that
+constraint means detecting the crossing case and splitting it into two
+sequential word accesses -- a real multi-cycle change to dmem's timing
+contract, which means core.sv's and core_pipelined.sv's stall logic would
+need to know about it too. That's pipeline-timing-affecting work, not a
+local edit to one module, which is why it was surfaced as an open
+decision rather than picked unilaterally.
+
+**The rewrite.** dmem.sv's storage changed from `logic [7:0]
+mem[0:DEPTH_BYTES-1]` to `logic [31:0] mem[0:DEPTH_BYTES/4-1]`. Writes now
+use a single word-aligned address with a 4-bit per-byte write-enable
+(`if (byte_we[i]) mem[word_addr][8*i+:8] <= wlane_i;`, one such statement
+per lane, all against the same address) -- this is Xilinx's own
+documented byte-enable BRAM inference template. Reads are a single-address
+registered read of the whole word (`rdata_word_q <= mem[word_addr];`),
+with sub-word extraction (byte/halfword select, zero-extension) done
+combinationally one cycle later against the registered byte offset and
+size -- not via multiple independent memory reads, which was the read
+side's own version of the same inference-blocking problem the write side
+had. The external interface (addr_i/we_i/wdata_i/size_i/rdata_o, and the
+one-cycle read latency core.sv's load_wait already accounts for) is
+unchanged -- this is purely an internal restructuring, not a timing or
+pipeline change, confirmed by every hand-written testbench and both
+CoreMark runs producing bit-identical results to before the rewrite (see
+Verification below).
+
+**Verification.**
+- tb_dmem.sv (the dedicated unit test): passes outright, unmodified --
+  none of its existing cases happen to cross a word boundary, so it
+  directly confirms the common-case behavior (word readback, byte/
+  halfword readback with correct endianness, neighbor-preserving byte/
+  halfword writes) is correct.
+- Full hand-written regression (16 testbenches): all pass except
+  tb_dmem_sram and tb_core_loadstore_sram, confirmed via `git stash` to
+  fail identically before this change too (a pre-existing, unrelated
+  missing-SRAM-macro-file environment issue, not caused by this rewrite).
+  tb_core_gcc needed a real fix -- it directly poked dmem's internal
+  array byte-by-byte (`DUT...mem[0]=8'd10; DUT...mem[1]=8'd0; ...`) to
+  preload test data; updated to one word-wide poke per index, matching
+  the new layout.
+- riscv-arch-test-config/elf_to_hex.py: dmem's hex output switched from
+  write_byte_hex to write_word_hex (already existed, already used for
+  imem) -- same little-endian word packing, now applied to both memories.
+- sim/tb_coremark.sv, tb_coremark_pipelined.sv,
+  tb_riscv_arch_test{,_I_add,_pipelined}.sv: all had hierarchical
+  references to dmem's mem[] array (direct $readmemh targets, and
+  HALT_INDEX/REPORT_INDEX reconstructed as 4 concatenated byte reads) --
+  updated to single word-indexed reads/writes (word index = byte
+  address / 4, since every address used was already word-aligned).
+- **CoreMark, core.sv (single-cycle): bit-identical to before the
+  rewrite** -- halts at cycle 820861, CoreMark/MHz = 1.218233, err=0
+  (CRCs match CoreMark's own known-good reference). Confirms the rewrite
+  is functionally transparent for real compiled code: GCC never emits a
+  boundary-crossing access on its own.
+- **CoreMark, core_pipelined.sv: also bit-identical to before** -- halts
+  at cycle 29884, err=3, crcmatrix/crcstate=0. This is the separate,
+  already-documented, not-yet-root-caused bug from yesterday's entry
+  (core_bench_matrix/state never actually running) -- confirmed unrelated
+  to today's change, since nothing about it moved.
+- **riscv-arch-test sweep, both cores: 39/44 PASS (was 44/44)**, and the
+  5 failures are exactly Misalign-lh-00, Misalign-lhu-00, Misalign-lw-00,
+  Misalign-sh-00, Misalign-sw-00 -- identical failure set on core.sv (via
+  tb_riscv_arch_test) and core_pipelined.sv (via
+  tb_riscv_arch_test_pipelined). Nothing else regressed. This is exactly
+  the expected, accepted cost of the option-B decision above, not a
+  surprise -- tracked explicitly in docs/metrics.md rather than left out
+  of the pass count.
+
+**Vivado proof that the fix actually solves the resource problem.**
+Temporarily (now a real, likely-permanent change, not one of the
+throwaway diagnostic edits from yesterday) gave fpga_top.sv's core
+instantiation DMEM_DEPTH_BYTES(65536) -- a real, CoreMark-capable 64KB,
+not a placeholder. `synth_design` against xc7a35tcsg324-1:
+**972 Slice LUTs (4.67% of 20800)** and **16 Block RAM Tiles (RAMB36E1)**
+for the full 64KB dmem. No RAM-inference warning this time. 972 LUTs is
+*below* PicoRV32's published 908-LUT reference's nearby neighborhood --
+essentially on par -- and lower even than yesterday's isolated
+"core-logic-only" baseline of 1598 LUT (measured with a 16-byte dmem
+placeholder), because at 16 bytes Vivado still built small FF-based
+storage with real decode overhead, while at 64KB it cleanly maps to real
+BRAM with zero residual LUT cost. This is the real payoff of today's
+rewrite: dmem no longer competes with core logic for LUT budget at all,
+regardless of how large it gets, up to the board's BRAM capacity
+(~900Kbit / ~112KB across 50 tiles on the Arty A7-35T).
+
+**Full place & route, fpga_top (core.sv), real numbers, not estimates.**
+Routed successfully (no errors) against xc7a35tcsg324-1 at the board's
+default 100MHz constraint (fpga/arty_a7_35t.xdc, fetched verbatim from
+Digilent's own master XDC). Post-route: **1042 Slice LUTs (5.01%), 541
+Slice Registers (1.30%), 16 Block RAM Tiles (RAMB36E1, 32%)** -- LUT
+count moved up slightly from synth-stage's 972 (place/route-driven
+replication and optimization, routine and expected, not a red flag).
+Timing: **WNS = -1.791ns at the 10ns/100MHz constraint** -- doesn't
+close at 100MHz as-is, giving a real achievable Fmax of roughly
+1/(10+1.791)ns ≈ 84.8MHz. Not surprising for a single-cycle design
+(the entire instruction -- fetch, decode, ALU, and now a real
+synchronous-read BRAM access -- has to complete within one clock
+period, with no pipeline stages to break the critical path up); this is
+exactly the kind of number a 5-stage pipeline exists to fix, and
+core_pipelined.sv's own routed Fmax is the direct way to check whether
+it does.
+
+**core_pipelined.sv, same real memory size -- and a genuinely new
+finding, not a regression.** fpga_top_pipelined.sv given the same
+DMEM_DEPTH_BYTES(65536) override, run through the identical full
+place & route flow. This is the FIRST time this core has ever reached
+place & route at all -- previously it never got past the same
+LUT-over-budget DRC failure fpga_top hit (dmem's old array blocked
+inference for both cores identically), so there is no "before" number
+for this core's real timing to regress from. Post-route: **2393 Slice
+LUTs (11.50%), 1588 Slice Registers (3.82%), 16 RAMB36E1 + 1 RAMB18
+(16.5 BRAM tiles, 33%)** -- confirms both imem_pipelined (the
+2026-10-17 registered-read fix) AND dmem now map to real BRAM in the
+same design, not just in isolation.
+
+Timing is the real story: **WNS = -9.329ns at 100MHz** -- Fmax ≈
+1/(10+9.329)ns ≈ 51.7MHz, actually *worse* than the single-cycle
+core's ≈84.8MHz, which is backwards from what pipelining is supposed
+to buy. Read the actual critical path (`report_timing`, not just the
+summary number) rather than guessing: the path starts at
+`u_core/u_dmem/mem_reg_2_3` (a dmem BRAM read), runs through
+load-data byte/halfword extraction, through several forwarding muxes,
+through a long `flush_id_d`-related LUT/CARRY4 chain (the early-
+branch-resolution hazard/flush network from the 2026-10-17 and
+2026-10-18 pc_next-redirect fixes), and lands on `u_core/u_pc/
+q_o_reg[30]/D` -- the PC register itself. 27 logic levels, 19.17ns of
+data path delay. In plain terms: a load's result can flow all the way
+from a BRAM read through forwarding and into an immediately-following
+branch's PC redirect, all within the budget of one clock cycle, and
+that chain is simply too long for 100MHz on this part. This is a
+genuinely new, substantive finding -- not something today's dmem
+rewrite caused (the same forwarding/hazard network existed before
+today; what's new is just that a real routed design now exists to
+measure it on at all) -- and a real scope decision (where to break
+that path up, e.g. delaying flush_id by a cycle or adding a pipeline
+register in the hazard network) that wasn't asked for and isn't
+decided here. Flagging it as open rather than picking a fix
+unilaterally, same reasoning as the dmem decision above.
+
+**Bottom line on resources, both cores, with a real 64KB memory:**
+
+| | LUT | FF | BRAM tiles | WNS @ 100MHz | Est. Fmax |
+|---|---|---|---|---|---|
+| core.sv (single-cycle) | 1042 (5.0%) | 541 (1.3%) | 16 | -1.791ns | ~84.8MHz |
+| core_pipelined.sv | 2393 (11.5%) | 1588 (3.8%) | 16.5 | -9.329ns | ~51.7MHz |
+
+Both comfortably fit the Arty A7-35T's LUT and BRAM budget. Neither
+currently meets the board's native 100MHz. The pipelined core's own
+Fmax being *lower* than the single-cycle core's, despite having
+better IPC on paper, is the real headline here -- it means the
+pipelined core is not yet a strict improvement in wall-clock terms,
+only in cycle count, until the load-to-branch critical path is
+addressed.
