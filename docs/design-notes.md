@@ -2264,3 +2264,71 @@ better IPC on paper, is the real headline here -- it means the
 pipelined core is not yet a strict improvement in wall-clock terms,
 only in cycle count, until the load-to-branch critical path is
 addressed.
+
+## 2026-10-18 (cont'd) — Phase 1 fix: core_pipelined.sv's CoreMark matrix/state bug (flush_id_d gap)
+
+Root cause found via the same lockstep retirement-sequence-diff
+methodology used for the original wrong-path-branch bug: ran CoreMark
+on both cores from scratch, diffed the full register-write sequences,
+found the first real divergence (not just a missing-retirement cluster
+this time, a genuine wrong VALUE) at a `lw s3,0(s3)` in
+core_list_mergesort. Traced backward from there with targeted signal
+dumps (first at the instruction/PC level, then down to flush/flush_id/
+flush_id_d/branch_taken_id/pc_next on specific cycles) until the exact
+mechanism was visible.
+
+**The bug**: core_list_mergesort has two branches back-to-back --
+`bgtz s0,41c` immediately followed by `blez s4,48c`. When the first
+one's flush_id correctly fires (redirecting PC to 0x41c), the second
+one is still sitting in ID one cycle later -- the same one-cycle
+"wrong-path instruction in flight" window that flush/flush_d exists to
+cover for EX-resolved JAL/JALR redirects. This second branch
+independently evaluates its own (irrelevant, wrong-path) condition,
+concludes true, and its flush_id hijacks pc_next to ITS OWN target
+(0x48c) instead of letting the first branch's real redirect (0x41c)
+land. The ID/EX bubble (flush||flush_d||flush_id_d) already correctly
+suppressed this wrong-path instruction's register-write side effects
+-- but, same as the earlier bug, that bubble has no say over pc_next,
+which flush_id drives independently.
+
+This is the exact same bug CLASS as 2026-10-18's earlier entry (a
+wrong-path branch overriding a correct redirect), just a second,
+parallel instance: that fix gated flush_id/stall_branch_on_ex_load
+against `flush || flush_d` (wrong-path due to an EX-resolved redirect)
+but missed the equivalent case for an ID-resolved one -- `flush_id_d`
+(a flush_id fired the cycle before) was already tracked and already
+used elsewhere (the ID/EX bubble) but never added to flush_id's own
+gate. **Fix**: extended both gates to
+`!(flush || flush_d || flush_id_d)`.
+
+Silently corrupting data without ever crashing or hanging (CoreMark
+simply finished "too fast," 29884 cycles, by skipping real work) is
+exactly why this needed a full retirement-sequence trace down to
+signal level -- there was no stack trace or assertion to point at it,
+just a CRC mismatch against CoreMark's own known-good reference.
+
+**Verification**: full hand-written regression (16 testbenches) all
+pass. riscv-arch-test sweep on both cores: 39/44, identical failure
+set (the 5 Misalign tests, unrelated, already-documented limitation)
+and identical cycle counts to before this fix -- confirms nothing
+that was already correct moved. **CoreMark on core_pipelined.sv: halts
+at cycle 957817, err=0, all four CRCs (crc/crclist/crcmatrix/crcstate)
+exactly match core.sv's own independently-verified values** --
+core_bench_matrix and core_bench_state actually run now, for the first
+time.
+
+**CoreMark/MHz, core_pipelined.sv: 1.044041** -- a real, valid number
+for the first time. Lower than core.sv's 1.218233, not higher --
+honest finding, not hidden: 957817 cycles vs. core.sv's 820861 for the
+identical program means the pipeline is currently taking MORE cycles
+for the same work, not fewer. Between the two gating fixes this
+session (flush/flush_d, then flush_id/flush_id_d), the early-branch-
+resolution logic has grown more conservative exactly where it needed
+to for correctness -- the resulting stalls are the honest cost of
+that, and match the Fmax-is-also-worse-than-single-cycle finding from
+earlier today: this pipeline implementation is not yet a clean win on
+either axis. That's real information, not a setback -- Phase 2's
+critical-path work and this flush_id_d fix both touch the same
+hazard/flush subsystem, so there's a real chance a future redesign of
+that logic improves both cycle count and Fmax together, rather than
+needing two separate efforts.

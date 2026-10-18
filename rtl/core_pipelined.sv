@@ -230,25 +230,35 @@ module core_pipelined #(
   // compare, never an immediate), and the immediately preceding
   // instruction (still in EX) is a load targeting one of them.
   //
-  // Both this and flush_id below are gated by !(flush || flush_d):
-  // found the hard way that a wrong-path branch -- one that's ALREADY
-  // being squashed because an older EX-stage JAL/JALR redirect landed
-  // on it (flush this cycle) or the cycle before (flush_d) -- still
-  // independently evaluates its OWN branch condition using whatever
-  // (irrelevant) operands it happens to have, and without this gate,
-  // its flush_id/pc_redirect_target_id still overrides the REAL,
-  // already-correct JAL/JALR redirect on the very next cycle. The
-  // ID/EX bubble (flush||flush_d||flush_id_d) already correctly
-  // suppresses this instruction's own register-write side effects --
-  // but that bubble has no say over pc_next, which flush_id drives
-  // independently. A plain ADDI two instructions after a loop-counter
-  // increment silently never incremented because of exactly this:
-  // the wrong-path branch sitting in ID when the increment should
-  // have been live kept redirecting PC back to the top of the loop
-  // instead.
+  // Both this and flush_id below are gated by
+  // !(flush || flush_d || flush_id_d): found the hard way (first with
+  // flush/flush_d, 2026-10-18 CoreMark debugging found a second,
+  // parallel gap with flush_id_d) that a wrong-path branch -- one
+  // that's ALREADY being squashed because an older redirect landed on
+  // it, whether that redirect was EX-resolved JAL/JALR (flush this
+  // cycle, flush_d the cycle before) OR itself an ID-resolved branch
+  // (flush_id_d: a flush_id one cycle before) -- still independently
+  // evaluates its OWN branch condition using whatever (irrelevant)
+  // operands it happens to have, and without this gate, its
+  // flush_id/pc_redirect_target_id still overrides the REAL,
+  // already-correct redirect on the very next cycle. The ID/EX bubble
+  // (flush||flush_d||flush_id_d) already correctly suppresses this
+  // instruction's own register-write side effects -- but that bubble
+  // has no say over pc_next, which flush_id drives independently.
+  // The flush_id_d gap specifically: CoreMark's core_list_mergesort
+  // has two branches back-to-back (e.g. `bgtz s0,41c` immediately
+  // followed by `blez s4,48c`) -- when the first one's flush_id fires,
+  // the second one is still sitting in ID one cycle later (the same
+  // one-cycle-in-flight gap flush/flush_d exists to cover for
+  // EX-resolved redirects), independently evaluates true, and hijacks
+  // pc_next to ITS OWN (wrong-path, irrelevant) target instead of
+  // letting the first branch's real redirect land -- silently
+  // skipping a loop iteration mid-merge-sort, corrupting data without
+  // ever crashing or looping forever, the reason this took a full
+  // retirement-sequence trace down to signal level to find.
   assign stall_branch_on_ex_load =
       branch_id && mem_read_ex && reg_we_ex && rd_ex != 5'd0 &&
-      (rd_ex == rs1 || rd_ex == rs2) && !(flush || flush_d);
+      (rd_ex == rs1 || rd_ex == rs2) && !(flush || flush_d || flush_id_d);
 
   // Second ALU instance, reusing decoder.sv's existing branch setup
   // (alu_src_b_o=0, alu_op_o=SUB/SLT/SLTU by funct3) a stage earlier
@@ -268,11 +278,12 @@ module core_pipelined #(
   // Gated by !stall_branch_on_ex_load (while that stall holds, this
   // cycle's comparison may be using a not-yet-valid forwarded operand
   // -- the real resolution happens once the stall clears) and by
-  // !(flush || flush_d) -- see stall_branch_on_ex_load's own comment
-  // above for why a wrong-path branch's conclusion must never be
-  // allowed to redirect pc_next, even though its register-write side
-  // effects are already correctly suppressed by the ID/EX bubble.
-  assign flush_id = branch_taken_id && !stall_branch_on_ex_load && !(flush || flush_d);
+  // !(flush || flush_d || flush_id_d) -- see stall_branch_on_ex_load's
+  // own comment above for why a wrong-path branch's conclusion must
+  // never be allowed to redirect pc_next, even though its
+  // register-write side effects are already correctly suppressed by
+  // the ID/EX bubble.
+  assign flush_id = branch_taken_id && !stall_branch_on_ex_load && !(flush || flush_d || flush_id_d);
   assign pc_redirect_target_id = pc_id + imm_id;
 
   // One wrong-path instruction when a branch resolves in ID (half of
