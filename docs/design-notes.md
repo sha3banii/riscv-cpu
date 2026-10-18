@@ -2332,3 +2332,61 @@ critical-path work and this flush_id_d fix both touch the same
 hazard/flush subsystem, so there's a real chance a future redesign of
 that logic improves both cycle count and Fmax together, rather than
 needing two separate efforts.
+
+## 2026-10-18 (cont'd) — Phase 2: fixing core_pipelined.sv's critical path
+
+Root cause confirmed by reading the actual Vivado critical path report
+(not guessed): a 3-instruction-deep combinational chain within a
+single cycle -- a LOAD's result flows through dmem's sub-word
+extraction, forwards into a SECOND instruction's full EX-stage ALU
+computation (fwd_value_ex, same-cycle-fresh), and THAT result forwards
+again into a THIRD instruction's early-branch comparator (u_alu_id),
+through the flush_id_d-gated redirect logic, into the PC register.
+Three dependent instructions' worth of logic (load, use, branch)
+resolving in one clock cycle -- the actual source of the 27 (then 23)
+logic-level critical path found earlier today, not a coding
+inefficiency.
+
+**The fix**: removed the EX-stage forward (the fwd_value_ex case) from
+rdata1_id_fwd/rdata2_id_fwd entirely -- an early-resolved branch no
+longer ever consumes a same-cycle-fresh EX-stage ALU result, only
+MEM/WB-stage values (at least one cycle old, already proven cheap to
+forward). The load-specific stall that used to catch only the
+EX-stage-load case (stall_branch_on_ex_load) is now
+stall_branch_on_ex_producer -- widened to catch ANY EX-stage producer
+feeding a branch's operand, not just a load one. This reuses the
+identical stall/hold plumbing (pc_next mux, imem_pipelined's hold_i,
+pc_id gating) completely unchanged -- only the trigger condition
+widened and one forwarding path removed, not new mechanism.
+
+**This trades cycles for clock speed, measured both ways rather than
+assumed.** riscv-arch-test: unchanged, 39/44 both before and after,
+identical failure set (the 5 Misalign tests). CoreMark on
+core_pipelined.sv: still fully correct (err=0, all CRCs match) but
+957817 -> 1041587 cycles (+8.8%) -- the wider stall now also catches
+the much more common "ALU result -> immediate branch" pattern (e.g. a
+loop counter increment immediately followed by its own exit check),
+not just the rarer load-then-use-then-branch chain. CoreMark/MHz:
+1.044041 -> 0.960073, a real drop, not hidden.
+
+**Whether that tradeoff is worth it is an Fmax question, not a
+cycle-count question -- checked both, not assumed.** Full place &
+route, same xc7a35tcsg324-1, same 64KB dmem: **WNS improved from
+-9.329ns to -4.400ns at the 100MHz constraint -- Fmax ~51.7MHz ->
+~69.4MHz (+34%)**. Resource cost: negligible (2393 -> 2373 LUT,
+1588 FF unchanged, 16.5 BRAM tiles unchanged) -- this was a timing
+fix, not a resource one. Net real-world throughput (CoreMark/MHz x
+Fmax, the actual wall-clock metric, not either number alone):
+**54.0 -> 66.7 CoreMark/sec, a genuine +23.5% improvement** -- the
+Fmax gain more than offsets the cycle-count cost.
+
+Still behind core.sv's own ~103.3 CoreMark/sec (1.218233 CoreMark/MHz
+x ~84.8MHz) -- this fix is real, measured progress, not a claim that
+the pipeline now beats single-cycle. The new critical path (checked,
+not assumed clean): `u_core/u_imem/instr_o_reg` (imem's own registered
+read) straight into decode/branch-comparison/redirect logic, landing
+on the PC register -- WNS=-4.391ns. This is a more fundamental
+bottleneck than the one just fixed (an instruction has to be decoded
+before its branch can resolve at all) and a reasonable, well-justified
+stopping point for this round -- flagged here as the next open item
+rather than chased further without a fresh scoping conversation.

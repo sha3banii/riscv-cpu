@@ -86,3 +86,15 @@ FF usage:       unchanged from this milestone's earlier entry
 BRAM usage:     unchanged from this milestone's earlier entry
 Power:          not yet measured
 Notes: Both of today's early-branch-resolution bugs (flush/flush_d gating, then flush_id/flush_id_d gating) and the still-open Fmax critical path touch the same hazard/flush subsystem -- real chance a future redesign of that logic improves cycle count and Fmax together rather than needing two separate efforts. That redesign is the next planned item (Phase 2), not yet started as of this entry.
+
+## Milestone: core_pipelined.sv Phase 2 Fmax fix — 2026-10-18 (cont'd)
+Correctness:    unchanged, 39/44 both cores, same 5 Misalign failures. CoreMark err=0 preserved (all 4 CRCs match core.sv's independently-verified values).
+CoreMark/MHz:   **core.sv: 1.218233 (unchanged). core_pipelined.sv: 0.960073 (1041587 cycles, down from 1.044041/957817 cycles)** -- a real cost, not hidden: removing the EX-stage forward for branches (see design-notes.md) now also stalls the common "ALU result -> immediate branch" pattern, not just the rarer load-then-branch chain this fix specifically targeted.
+Fmax (FPGA):    **core_pipelined.sv: ~69.4MHz (WNS=-4.400ns @ 100MHz), up from ~51.7MHz (WNS=-9.329ns) -- a real +34% improvement, measured via full place & route, not estimated.** core.sv unchanged at ~84.8MHz.
+Absolute MIPS:  n/a (neither design is timing-closed yet)
+IPC:            unchanged from prior milestones aside from the Misalign-test cycle counts ticking up slightly (the wider stall)
+LUT usage:      core_pipelined.sv: 2373 LUT (11.41%), down slightly from 2393 -- essentially unchanged, confirms this was a timing fix, not a resource one.
+FF usage:       core_pipelined.sv: 1588 FF (unchanged)
+BRAM usage:     core_pipelined.sv: 16.5 tiles (unchanged)
+Power:          not yet measured
+Notes: **The real metric is CoreMark/MHz x Fmax (actual wall-clock CoreMark/sec), not either number alone -- checked, not assumed: core_pipelined.sv went from 54.0 to 66.7 CoreMark/sec, a genuine +23.5% net improvement, since the 34% Fmax gain more than offsets the 8.8% cycle-count cost.** Still behind core.sv's own ~103.3 CoreMark/sec -- this is real, measured progress, not a claim that the pipeline now wins overall. Root cause was a 3-instruction-deep same-cycle combinational chain (load -> use -> early-resolved branch); fixed by removing the EX-stage forward into branch comparison entirely and widening the existing load-specific stall to cover any EX-stage producer. The new critical path (imem's own registered read straight into decode/branch-comparison/redirect) is a more fundamental bottleneck, flagged as the next open item rather than chased further this round.

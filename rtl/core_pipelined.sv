@@ -23,19 +23,27 @@
 //
 // Early resolution needs its OWN forwarding into ID (EX/MEM/WB
 // producers feeding rdata1_id_fwd/rdata2_id_fwd), reusing the same
-// fwd_value_mem/wdata_wb sources stage 3a already built for EX, plus a
-// new fwd_value_ex for an EX-stage producer (the immediately preceding
-// instruction) -- a producer this close wasn't reachable by stage 3a's
-// EX-stage forwarding at all (EX doesn't forward to itself), so this is
-// new. The one case fwd_value_ex can't cover: if that producer is
-// itself a LOAD, its value plain doesn't exist yet (dmem hasn't even
-// captured its address until the EX->MEM edge) -- stall_branch_on_ex_load
-// catches exactly this, stalling the branch for the one cycle it takes
-// for the load to reach MEM, where fwd_value_mem (already proven
-// sufficient for loads in stage 3a) takes over. This stall reuses the
-// identical hold_i/pc_id-freeze pattern stage 2 needed and got wrong
-// the first time -- applied correctly from the start this round rather
-// than rediscovered.
+// fwd_value_mem/wdata_wb sources stage 3a already built for EX.
+//
+// REVISED 2026-10-18 (Phase 2, Fmax fix): originally this also forwarded
+// from an EX-stage producer (the immediately preceding instruction) via
+// a now-removed fwd_value_ex, with the EX-stage load case alone caught by
+// a stall (stall_branch_on_ex_producer). Real Vivado place & route found the
+// EX-stage forward was the single biggest contributor to a critical path
+// that missed 100MHz by ~9.3ns: a load's value threading through dmem's
+// extraction logic, through ANOTHER instruction's full EX-stage ALU
+// computation (fwd_value_ex, same-cycle-fresh), into THIS branch's own
+// comparator (u_alu_id), into the redirect logic, into the PC register
+// -- three dependent instructions' worth of combinational logic (load,
+// use, branch) resolving in a single cycle. Removing the EX-stage
+// forward for branches entirely (now only MEM/WB producers forward into
+// ID) cuts that chain at its deepest point. The stall that used to be
+// load-specific (stall_branch_on_ex_producer) is now stall_branch_on_ex_producer
+// -- ANY EX-stage producer feeding a branch's operand stalls one cycle,
+// not just a load one, so the branch always resolves against a value at
+// least one cycle old (MEM or WB), never a same-cycle-fresh EX result.
+// This reuses the identical hold_i/pc_id-freeze stall mechanism
+// unchanged -- only the trigger condition widened, not the plumbing.
 //
 // Same core.sv is untouched and still the default everywhere else --
 // this is a new, separate module so nothing already passing is at risk.
@@ -66,14 +74,14 @@ module core_pipelined #(
   // before-use within a module, but a human reader does, hence this
   // note. flush/pc_redirect_target_ex: JAL/JALR, resolved in EX, same
   // as stage 2. flush_id/pc_redirect_target_id: branches, resolved in
-  // ID this stage. stall_branch_on_ex_load: the one residual case
+  // ID this stage. stall_branch_on_ex_producer: the one residual case
   // early resolution can't forward around -- see header.
   logic        flush;
   logic        flush_d;
   logic [31:0] pc_redirect_target_ex;
   logic        flush_id;
   logic [31:0] pc_redirect_target_id;
-  logic        stall_branch_on_ex_load;
+  logic        stall_branch_on_ex_producer;
 
   // ======================== IF stage ========================
   logic [31:0] pc, pc_next;
@@ -91,26 +99,26 @@ module core_pipelined #(
 
   // Priority: flush (JAL/JALR in EX -- older in program order than
   // anything ID currently holds) over flush_id (branch in ID) over
-  // stall_branch_on_ex_load over plain pc+4. If EX ever redirects, ID
+  // stall_branch_on_ex_producer over plain pc+4. If EX ever redirects, ID
   // is holding B's successor already discarded by that redirect, so
   // whatever ID's own branch-resolution logic concluded this cycle is
   // moot regardless -- this priority is what makes that safe to ignore.
   assign pc_next = flush                   ? pc_redirect_target_ex :
                     flush_id                 ? pc_redirect_target_id :
-                    stall_branch_on_ex_load   ? pc                     :
+                    stall_branch_on_ex_producer   ? pc                     :
                     pc + 32'd4;
 
-  // hold_i: only stall_branch_on_ex_load freezes fetch now -- see
+  // hold_i: only stall_branch_on_ex_producer freezes fetch now -- see
   // header for why this specific case can't be forwarded around.
   imem_pipelined #(.INIT_FILE(INIT_FILE), .DEPTH_WORDS(IMEM_DEPTH_WORDS)) u_imem (
       .clk_i  (clk_i),
-      .hold_i (stall_branch_on_ex_load),
+      .hold_i (stall_branch_on_ex_producer),
       .addr_i (pc),
       .instr_o(instr_id)
   );
 
   // IF/ID register: just the PC value paired with instr_id above.
-  // Gated by the same stall_branch_on_ex_load as imem_pipelined's
+  // Gated by the same stall_branch_on_ex_producer as imem_pipelined's
   // hold_i -- stage 2 found the hard way that pc_id races ahead of a
   // frozen instr_id without this, corrupting exactly the kind of
   // pc-based arithmetic (here, the branch target pc_id+imm_id) this
@@ -118,7 +126,7 @@ module core_pipelined #(
   logic [31:0] pc_id;
   always_ff @(posedge clk_i) begin
     if (!rst_ni) pc_id <= 32'b0;
-    else if (!stall_branch_on_ex_load) pc_id <= pc;
+    else if (!stall_branch_on_ex_producer) pc_id <= pc;
   end
 
   // ======================== ID stage ========================
@@ -197,38 +205,37 @@ module core_pipelined #(
   assign pc_plus_4_id = pc_id + 32'd4;
 
   // Early branch resolution's own forwarding, into ID instead of EX --
-  // see this module's header. fwd_value_ex is the one new source (the
-  // immediately preceding instruction, still in EX): final for a plain
-  // ALU op or JAL/JALR/LUI/AUIPC, but genuinely doesn't exist yet for a
-  // load (mem_read_ex) -- that case is caught by
-  // stall_branch_on_ex_load below, not by this mux, so its omission
-  // here is intentional, not a gap. fwd_value_mem/wdata_wb reuse stage
-  // 3a's own EX-stage forwarding sources unchanged. Priority: EX/MEM
-  // (closest producer) over MEM/WB, same reasoning as stage 3a.
-  // rdata1_id_fwd/rdata2_id_fwd feed ONLY the branch comparator below
-  // -- nothing else in ID needs an early-forwarded value.
-  logic [31:0] fwd_value_ex;
-  assign fwd_value_ex = (jal_ex || jalr_ex) ? pc_plus_4_ex   :
-                         lui_ex              ? imm_ex         :
-                         auipc_ex            ? pc_plus_imm_ex :
-                                               alu_result_ex;
-
+  // see this module's header. Only MEM/WB producers forward here
+  // (fwd_value_mem/wdata_wb, reusing stage 3a's own EX-stage forwarding
+  // sources unchanged) -- deliberately NOT an EX-stage producer, removed
+  // 2026-10-18 (Phase 2, Fmax fix) for being the single biggest
+  // contributor to a critical path that missed 100MHz by ~9.3ns (see
+  // this module's header). Any branch whose operand comes from the
+  // immediately preceding (EX-stage) instruction stalls instead --
+  // stall_branch_on_ex_producer below -- rather than using that
+  // producer's same-cycle-fresh result. rdata1_id_fwd/rdata2_id_fwd
+  // feed ONLY the branch comparator below -- nothing else in ID needs
+  // an early-forwarded value.
   logic [31:0] rdata1_id_fwd, rdata2_id_fwd;
   assign rdata1_id_fwd =
-      (reg_we_ex  && rd_ex  != 5'd0 && rd_ex  == rs1 && !mem_read_ex) ? fwd_value_ex  :
-      (reg_we_mem && rd_mem != 5'd0 && rd_mem == rs1)                 ? fwd_value_mem :
-      (reg_we_wb  && rd_wb  != 5'd0 && rd_wb  == rs1)                 ? wdata_wb      :
-                                                                         rdata1_id;
+      (reg_we_mem && rd_mem != 5'd0 && rd_mem == rs1) ? fwd_value_mem :
+      (reg_we_wb  && rd_wb  != 5'd0 && rd_wb  == rs1) ? wdata_wb      :
+                                                          rdata1_id;
   assign rdata2_id_fwd =
-      (reg_we_ex  && rd_ex  != 5'd0 && rd_ex  == rs2 && !mem_read_ex) ? fwd_value_ex  :
-      (reg_we_mem && rd_mem != 5'd0 && rd_mem == rs2)                 ? fwd_value_mem :
-      (reg_we_wb  && rd_wb  != 5'd0 && rd_wb  == rs2)                 ? wdata_wb      :
-                                                                         rdata2_id;
+      (reg_we_mem && rd_mem != 5'd0 && rd_mem == rs2) ? fwd_value_mem :
+      (reg_we_wb  && rd_wb  != 5'd0 && rd_wb  == rs2) ? wdata_wb      :
+                                                          rdata2_id;
 
-  // stall_branch_on_ex_load: branch_id needs rs1 and/or rs2 (decoder.sv
-  // always sets alu_src_b_o=0 for a branch -- register-register
-  // compare, never an immediate), and the immediately preceding
-  // instruction (still in EX) is a load targeting one of them.
+  // stall_branch_on_ex_producer: branch_id needs rs1 and/or rs2
+  // (decoder.sv always sets alu_src_b_o=0 for a branch -- register-
+  // register compare, never an immediate), and the immediately
+  // preceding instruction (still in EX) produces one of them --
+  // ANY EX-stage producer, not just a load (widened 2026-10-18, Phase 2
+  // Fmax fix -- see this module's header for why the EX-stage forward
+  // this used to cover for non-load producers was removed instead of
+  // kept). The branch simply waits one cycle for that producer to reach
+  // MEM, where fwd_value_mem (already proven sufficient in stage 3a)
+  // takes over -- same stall mechanism as before, just a wider trigger.
   //
   // Both this and flush_id below are gated by
   // !(flush || flush_d || flush_id_d): found the hard way (first with
@@ -256,8 +263,8 @@ module core_pipelined #(
   // skipping a loop iteration mid-merge-sort, corrupting data without
   // ever crashing or looping forever, the reason this took a full
   // retirement-sequence trace down to signal level to find.
-  assign stall_branch_on_ex_load =
-      branch_id && mem_read_ex && reg_we_ex && rd_ex != 5'd0 &&
+  assign stall_branch_on_ex_producer =
+      branch_id && reg_we_ex && rd_ex != 5'd0 &&
       (rd_ex == rs1 || rd_ex == rs2) && !(flush || flush_d || flush_id_d);
 
   // Second ALU instance, reusing decoder.sv's existing branch setup
@@ -275,15 +282,15 @@ module core_pipelined #(
   logic branch_taken_id;
   assign branch_taken_id = branch_id && (branch_taken_on_zero_id ? (alu_result_id == 32'b0) : (alu_result_id != 32'b0));
 
-  // Gated by !stall_branch_on_ex_load (while that stall holds, this
+  // Gated by !stall_branch_on_ex_producer (while that stall holds, this
   // cycle's comparison may be using a not-yet-valid forwarded operand
   // -- the real resolution happens once the stall clears) and by
-  // !(flush || flush_d || flush_id_d) -- see stall_branch_on_ex_load's
+  // !(flush || flush_d || flush_id_d) -- see stall_branch_on_ex_producer's
   // own comment above for why a wrong-path branch's conclusion must
   // never be allowed to redirect pc_next, even though its
   // register-write side effects are already correctly suppressed by
   // the ID/EX bubble.
-  assign flush_id = branch_taken_id && !stall_branch_on_ex_load && !(flush || flush_d || flush_id_d);
+  assign flush_id = branch_taken_id && !stall_branch_on_ex_producer && !(flush || flush_d || flush_id_d);
   assign pc_redirect_target_id = pc_id + imm_id;
 
   // One wrong-path instruction when a branch resolves in ID (half of
