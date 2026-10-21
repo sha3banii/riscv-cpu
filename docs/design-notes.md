@@ -2594,3 +2594,44 @@ not synthesis data, and the earlier lesson from this exact investigation
 (2026-10-18) was that guessing at fixes without real timing numbers to
 confirm them is how effort gets wasted. Flagged here as the next thing
 to evaluate once Vivado access is back, not implemented speculatively.
+
+## 2026-10-22 (cont'd) — Round 2 fix measured: real, modest, confirmed gain
+
+License renewed (regenerated via the Xilinx portal using the current
+WSL2 virtual adapter's new MAC -- same process as 2026-10-18, just
+actually needed this time). Re-synthesized fpga_top_pipelined with the
+redundant-WB-check fix in place.
+
+**Real result**: WNS improved -4.400ns -> -3.980ns. Fmax
+~69.44MHz -> ~71.53MHz (+3.0%). CoreMark/sec (CoreMark/MHz x Fmax,
+CoreMark/MHz itself unchanged at 0.960073 since this was a pure
+timing fix): 66.7 -> 68.7 (+3.0%). LUT also dropped slightly,
+2373 -> 2267 (-4.5%) -- a real area win alongside the timing one,
+consistent with removing genuinely redundant logic rather than just
+moving it elsewhere. Smaller than round 1's +34%/+23.5% (expected --
+round 1 removed an entire forwarding path; this removed one
+comparator stage), but real and confirmed, not assumed.
+
+**The new critical path data changes the next-step calculus.** Logic
+levels dropped substantially, 23 -> 13 (LUT3=1 LUT5=3 LUT6=7
+MUXF7=1 MUXF8=1 -- the MUXF7/MUXF8 pair here is u_regfile's own 32:1
+read mux, confirmed by the netlist resource names, exactly the
+structural contributor reasoned about earlier today). But the path's
+own delay breakdown has shifted: **route delay is now 68% of the
+13.814ns total (9.456ns), logic delay only 31.5% (4.358ns)** -- up
+from roughly even before. Route-dominated means the remaining
+bottleneck is increasingly about physical distance between cells
+(Vivado's own placement), not logic depth. The ALU-narrowing idea
+flagged earlier today (u_alu_id reusing the full 10-op ALU instead of
+a dedicated 3-op comparator) would shave MORE logic levels, but with
+route delay already dominant, the real payoff from doing that is
+likely smaller than round 1 or round 2's own gains -- diminishing
+returns on the logic-depth axis specifically. Not pursued further
+this round for that reason, not because it's wrong -- it's an
+honest, data-informed call to stop chasing logic levels and let
+placement/floorplanning be the next thing considered instead, if
+this is revisited.
+
+core_pipelined.sv's real-world throughput is now 68.7 CoreMark/sec --
+still 66.5% of core.sv's own ~103.3, real progress across both
+rounds (54.0 -> 66.7 -> 68.7) but not yet a win over single-cycle.
