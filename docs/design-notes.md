@@ -2523,3 +2523,74 @@ This isn't a door closed forever: if Zicsr/trap support is ever added
 for a real reason (an actual exception handler, a peripheral needing
 interrupts), riscv-tests passing falls out of that work for free. It's
 just not a goal worth pursuing on its own.
+
+## 2026-10-22 — core_pipelined.sv Fmax, round 2: removing a redundant WB-forward check
+
+Continuing the critical-path work from 2026-10-18 (Phase 2): the
+remaining bottleneck identified then was `u_imem/instr_o_reg` (imem's
+registered read) feeding straight into decode/branch-comparison/
+redirect logic, landing on the PC register -- WNS=-4.391ns. Picking
+this back up found a real, verifiable simplification without needing
+new synthesis data first.
+
+**The finding**: `rdata1_id_fwd`/`rdata2_id_fwd` (the branch
+comparator's own forwarding mux) had an explicit WB-stage check
+(`reg_we_wb && rd_wb==rs1/rs2 ? wdata_wb : rdata1_id`) that was fully
+redundant with `u_regfile`'s own `BYPASS_EN=1` -- the regfile already
+makes `rdata1_id`/`rdata2_id` equal `wdata_wb` under the exact same
+condition, one level earlier. The mux was checking the identical
+condition a second time, in series, after the regfile had already
+resolved it -- two comparator+mux stages computing the same thing
+back to back, pure wasted depth for this specific consumer.
+
+**Why this is safe, verified by checking every consumer, not assumed**:
+`rdata1_id`/`rdata2_id` are used in exactly two places -- this
+forwarding mux (where the redundancy lives) and `rdata1_ex/rdata2_ex
+<= rdata1_id/rdata2_id` (the ID/EX capture register feeding the main
+ALU). BYPASS_EN's own header documents a real bug it alone fixes for
+that second path (a producer whose WB-stage value has nothing else
+left to forward from by the time a 3-instructions-apart consumer
+needs it) -- so BYPASS_EN itself stays on, unchanged. The fix here is
+narrower: remove the mux's own duplicate copy of the same check,
+since whatever BYPASS_EN already resolved into rdata1_id/rdata2_id is
+exactly what falling through to them produces anyway. Not the same
+change as disabling BYPASS_EN (which would have been wrong -- it would
+have broken the main ALU's own operand correctness).
+
+**Verified, not assumed**: full hand-written regression (16
+testbenches) passes. riscv-arch-test: 39/44, identical cycle counts to
+before this change on every test (1186/1190/1156/1238/1177 cycles on
+the 5 Misalign tests, unchanged). CoreMark: identical cycle count
+(1041587) and CoreMark/MHz (0.960073), err=0. This is exactly the
+expected signature of a pure combinational simplification -- zero
+behavioral or cycle-count change, confirming it doesn't alter *when*
+anything happens, only how much logic sits in the way of getting
+there in time.
+
+**Real Fmax impact not yet measured -- blocked, not skipped.** The
+Vivado license expired for a concrete, understood reason: it's
+node-locked to the WSL2 virtual network adapter's MAC address, which
+changed after this session's WSL1/WSL2 switching and reboots (flagged
+as a known risk back when the license was first set up on 2026-10-18).
+Confirmed via `lmutil lmhostid` showing none of the current host IDs
+match the license file's `HOSTID=00155dd3ec86`. Needs the user to
+regenerate a new node-locked license through their Xilinx account
+using a current host ID -- same process as before, just a repeat of
+the same MAC-instability caveat actually happening. Not re-synthesizing
+until that's resolved; this entry documents a correctness-verified,
+timing-impact-pending change, not a confirmed Fmax win.
+
+**A further, bigger candidate found but deliberately not pursued yet**:
+`u_alu_id` (the early-branch comparator) reuses the full, general
+`alu.sv` module -- a 10-way case statement (ADD/SUB/AND/OR/XOR/SLL/
+SRL/SRA/SLT/SLTU) -- even though decoder.sv guarantees `alu_op_id` is
+always SUB, SLT, or SLTU whenever `branch_id=1` (the only time this
+particular ALU instance's result is ever consumed). A synthesis tool
+can't prove that cross-signal correlation on its own, so it almost
+certainly builds the full 10-way mux here regardless. A dedicated,
+narrower 3-operation comparator could plausibly shorten this part of
+the chain further -- but this is real evidence from code inspection,
+not synthesis data, and the earlier lesson from this exact investigation
+(2026-10-18) was that guessing at fixes without real timing numbers to
+confirm them is how effort gets wasted. Flagged here as the next thing
+to evaluate once Vivado access is back, not implemented speculatively.

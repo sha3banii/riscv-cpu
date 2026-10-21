@@ -205,25 +205,43 @@ module core_pipelined #(
   assign pc_plus_4_id = pc_id + 32'd4;
 
   // Early branch resolution's own forwarding, into ID instead of EX --
-  // see this module's header. Only MEM/WB producers forward here
-  // (fwd_value_mem/wdata_wb, reusing stage 3a's own EX-stage forwarding
-  // sources unchanged) -- deliberately NOT an EX-stage producer, removed
+  // see this module's header. Only a MEM producer forwards explicitly
+  // here (fwd_value_mem, reusing stage 3a's own EX-stage forwarding
+  // source unchanged) -- deliberately NOT an EX-stage producer, removed
   // 2026-10-18 (Phase 2, Fmax fix) for being the single biggest
   // contributor to a critical path that missed 100MHz by ~9.3ns (see
   // this module's header). Any branch whose operand comes from the
   // immediately preceding (EX-stage) instruction stalls instead --
   // stall_branch_on_ex_producer below -- rather than using that
-  // producer's same-cycle-fresh result. rdata1_id_fwd/rdata2_id_fwd
-  // feed ONLY the branch comparator below -- nothing else in ID needs
-  // an early-forwarded value.
+  // producer's same-cycle-fresh result.
+  //
+  // REVISED 2026-10-22 (Fmax fix, round 2): there is deliberately no
+  // separate WB-stage check here anymore -- it was a real redundancy,
+  // not a second safety net. u_regfile's own BYPASS_EN=1 (see its own
+  // instantiation above) already makes rdata1_id/rdata2_id equal
+  // wdata_wb whenever reg_we_wb && rd_wb==rs1/rs2 && rd_wb!=0 -- the
+  // exact same condition this mux used to check again, serially,
+  // after the regfile's own bypass had already resolved it. Two
+  // comparator+mux stages in series computing the identical condition
+  // was pure wasted critical-path depth for this specific (ID-stage,
+  // branch-only) consumer -- removing the outer, duplicate one is safe
+  // specifically because rdata1_id/rdata2_id are the ONLY thing this
+  // mux falls back to, so whatever BYPASS_EN already resolved is
+  // exactly what falling through here produces too. This is NOT the
+  // same as disabling BYPASS_EN itself, which stays on -- rdata1_id/
+  // rdata2_id are also captured directly into rdata1_ex/rdata2_ex
+  // further below, for the MAIN ALU's own operands, and BYPASS_EN's
+  // own header explains a real bug (a producer whose WB-stage value
+  // has nothing else left to forward from by the time a 3-apart
+  // consumer needs it) that only the regfile's own bypass catches for
+  // THAT path -- this mux's redundant copy of the same check was never
+  // protecting anything the regfile wasn't already protecting first.
   logic [31:0] rdata1_id_fwd, rdata2_id_fwd;
   assign rdata1_id_fwd =
       (reg_we_mem && rd_mem != 5'd0 && rd_mem == rs1) ? fwd_value_mem :
-      (reg_we_wb  && rd_wb  != 5'd0 && rd_wb  == rs1) ? wdata_wb      :
                                                           rdata1_id;
   assign rdata2_id_fwd =
       (reg_we_mem && rd_mem != 5'd0 && rd_mem == rs2) ? fwd_value_mem :
-      (reg_we_wb  && rd_wb  != 5'd0 && rd_wb  == rs2) ? wdata_wb      :
                                                           rdata2_id;
 
   // stall_branch_on_ex_producer: branch_id needs rs1 and/or rs2
