@@ -2505,3 +2505,21 @@ memory, GEMM accelerator, etc.) would fit the same way.
 not a tapeout-ready signoff. Antenna violations and the Magic DRC
 question remain open, same "pipeclean exercise, not a tapeout" framing
 already established for the submodule-level runs.
+
+## 2026-10-22 — Correctness gate: riscv-tests formally retired, riscv-arch-test is the sole standard
+
+Decision point flagged as open since 2026-10-18 (Phase 0 of that
+session's work) is now resolved: **riscv-tests will not be pursued.**
+Implementing Zicsr/privilege/trap support purely to satisfy
+riscv-tests' own test harness, with no other architectural driver for
+that work right now, isn't a good use of scope -- the suite needs CSRs
+this core has no other reason to implement yet. riscv-arch-test (39/44,
+see the 2026-10-18 entry for exactly why those 5 and not more) is the
+sole correctness standard going forward, updated directly in CLAUDE.md's
+own Correctness Gate section rather than left as a stale "still open"
+note.
+
+This isn't a door closed forever: if Zicsr/trap support is ever added
+for a real reason (an actual exception handler, a peripheral needing
+interrupts), riscv-tests passing falls out of that work for free. It's
+just not a goal worth pursuing on its own.

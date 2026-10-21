@@ -48,13 +48,17 @@ Arty A7-35T (Xilinx/AMD, 20,800 LUTs)
 4. GEMM/ML accelerator extension (see below)
 
 ## Correctness Gate (required before any performance work)
-- riscv-tests: NOT YET RUN — blocked on missing Zicsr/privilege/trap
-  support (confirmed by reading riscv-tests' own env/p/riscv_test.h;
-  its shared macros require CSRs this core doesn't implement). Open
-  decision, not yet made: implement Zicsr+traps to unblock it, or
-  formally retire this line of the gate in favor of riscv-arch-test as
-  the de facto standard. Neither choice has been made as of 2026-10-18
-  — flagged here explicitly so it doesn't quietly stall unnoticed.
+- **riscv-tests: formally retired from the gate (decided 2026-10-22,
+  see docs/design-notes.md).** It needs Zicsr/privilege/trap support
+  this core deliberately doesn't implement (confirmed by reading
+  riscv-tests' own env/p/riscv_test.h; its shared macros require CSRs
+  outright) — implementing a privilege/CSR/trap subsystem just to
+  satisfy this suite's own test harness, with no other driver for that
+  work, isn't a good use of scope right now. riscv-arch-test is the
+  sole correctness standard going forward. If Zicsr/trap support is
+  ever added for a real architectural reason (an actual exception
+  handler, a real peripheral needing interrupts), riscv-tests becomes
+  free to pass as a side effect, not a goal pursued for its own sake.
 - riscv-arch-test: 39/44 PASS, not 44/44 — by deliberate design
   decision (2026-10-18, see docs/design-notes.md), not a bug. The 5
   failures (Misalign-{lh,lhu,lw,sh,sw}-00) are exactly the cases where
@@ -64,7 +68,11 @@ Arty A7-35T (Xilinx/AMD, 20,800 LUTs)
   exceptions exist precisely so an implementation can trap instead,
   same choice PicoRV32/SERV make). This core has no trap infrastructure
   yet, so the crossing case is simply not performed rather than
-  trapped. Within-a-word misalignment is still fully supported.
+  trapped. Within-a-word misalignment is still fully supported. **39/44
+  is the actual, current bar for this gate** — not 44/44, and not a
+  number expected to change without a scope decision (e.g. implementing
+  the multi-cycle crossing-case split discussed and deferred on
+  2026-10-18).
 
 ## Benchmark Targets & Reference Ladder
 Primary metric: CoreMark/MHz. Track IPC, Fmax, LUT/FF/BRAM usage, power in
