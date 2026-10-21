@@ -2635,3 +2635,64 @@ this is revisited.
 core_pipelined.sv's real-world throughput is now 68.7 CoreMark/sec --
 still 66.5% of core.sv's own ~103.3, real progress across both
 rounds (54.0 -> 66.7 -> 68.7) but not yet a win over single-cycle.
+
+## 2026-10-22 (cont'd) — Tested, measured, and reverted: moving branches to EX was worse, not better
+
+Prompted by a direct, correct observation: a pipelined design should
+outperform single-cycle, and it wasn't (core_pipelined.sv's Fmax, even
+after two rounds of real fixes, stayed below core.sv's ~84.8MHz --
+backwards from what pipelining is supposed to buy). Root-caused this
+as early branch resolution (deciding branches in ID) concentrating
+nearly as much combinational work into one stage as core.sv's entire
+single-cycle datapath does in one cycle. Hypothesis: move branches to
+resolve in EX instead, exactly like JAL/JALR already do, removing the
+whole early-resolution subsystem (dedicated ID-stage ALU, ID-stage
+forwarding mux, stall_branch_on_ex_producer) rather than continuing to
+trim it piece by piece.
+
+**Implemented, fully correctness-verified** (full regression passes;
+riscv-arch-test holds at 39/44, same 5 expected failures; CoreMark CRCs
+match, err=0) **then measured via real Vivado place & route -- and the
+hypothesis was wrong.** WNS got worse, not better: -3.980ns (round 2)
+-> -4.933ns. Fmax 71.53MHz -> 66.97MHz. Combined with CoreMark/MHz
+also dropping (0.960073 -> 0.932457, the honest cost of the extra
+bubble on every taken branch), real throughput went backwards:
+CoreMark/sec 68.67 -> 62.44. Reverted via `git checkout --
+rtl/core_pipelined.sv` back to round 2's committed state
+(commit b380be0) -- nothing from this experiment is in the history
+beyond this note.
+
+**Why it was wrong, found by reading the actual critical path, not
+guessed**: the new critical path ran a load instruction's value
+through dmem's own BRAM read, through the EX-stage forward mux
+(rdata1_ex_fwd/rdata2_ex_fwd), through u_alu's branch comparison,
+through flush, through a second 32-bit add (pc_redirect_target_ex),
+straight into the PC register -- 26 logic levels, 13 CARRY4 segments,
+two ripple-carry operations serialized with no register boundary
+between them. The real insight: a branch's result drives the PC
+*the same cycle*, with zero slack, unlike any other EX-stage ALU
+consumer (R-type, etc.), which has an entire extra stage (MEM) before
+anything downstream needs its value. stall_branch_on_ex_producer (the
+mechanism built in round 1, carried into round 2) existed precisely to
+prevent a same-cycle-fresh producer from ever reaching that
+uniquely latency-sensitive path -- removing it on the theory that
+stage 3a's ordinary EX-stage forwarding was "already proven sufficient"
+missed that stage 3a's forwarding was proven sufficient for consumers
+with a full stage of slack, not for a consumer wired straight to the
+PC. The bug wasn't which stage branches resolve in; it's that a
+branch needs the stall regardless of stage, and ID's version of it
+already had that covered.
+
+**Where this leaves things**: round 2 (committed, b380be0) is the best
+verified configuration so far -- 68.67 CoreMark/sec, 66.5% of core.sv's
+~103.3. Its own critical path (measured in the round 2 entry above) is
+already 68% route-delay-dominated with only 13 logic levels, suggesting
+it's closer to a structural floor for this architecture than more
+logic-trimming can move. Closing the remaining gap to single-cycle
+would need a different kind of change -- floorplanning/placement
+directives, or a deeper restructure (e.g. splitting ID into two
+pipeline stages to keep the one-bubble branch-resolution benefit
+without cramming fetch+decode+compare+redirect into a single cycle) --
+not more removal of redundant logic, which both this and the prior two
+rounds have likely exhausted. Not pursued further this session without
+real data to guide which of those is worth the added risk.

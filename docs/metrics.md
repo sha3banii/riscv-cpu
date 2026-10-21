@@ -124,3 +124,10 @@ FF usage:       unchanged
 BRAM usage:     unchanged
 Power:          not yet measured
 Notes: Removed a redundant WB-forward comparator stage in the branch comparator's own forwarding mux (rdata1_id_fwd/rdata2_id_fwd) -- u_regfile's own BYPASS_EN already resolved the identical condition one level earlier; the mux was checking it again in series. Critical path's logic levels dropped substantially (23 -> 13), but route delay now dominates the path (68% of 13.814ns total, up from roughly even before) -- the remaining bottleneck is increasingly about physical placement/wire distance, not logic depth. A further candidate (narrowing u_alu_id from the full 10-op ALU to a dedicated 3-op comparator) was identified but not pursued this round given route delay now dominates -- an honest, data-informed call, not a dead end. Cumulative progress across both Fmax rounds: CoreMark/sec 54.0 -> 66.7 -> 68.7, still 66.5% of core.sv's own ~103.3.
+
+## Tested and reverted: branches resolved in EX instead of ID — 2026-10-22
+Hypothesis (early ID branch resolution was concentrating too much work into one pipeline stage, hurting Fmax) was tested by actually moving branches to resolve in EX like JAL/JALR, and measuring real Vivado place & route. Result: worse on both axes, not better.
+CoreMark/MHz:   0.960073 -> 0.932457 (extra bubble cost on every taken branch, as expected).
+Fmax (FPGA):    71.53MHz -> 66.97MHz (WNS -3.980ns -> -4.933ns) -- unexpected; the new critical path ran a load's value through dmem's BRAM read, the EX-stage forward mux, the branch compare, flush, and a second 32-bit add, straight into the PC register with no register boundary -- worse than ID's version of the same hazard, which stall_branch_on_ex_producer already protected against.
+CoreMark/sec:   68.67 -> 62.44 -- a real regression, not assumed.
+Notes: Reverted via `git checkout -- rtl/core_pipelined.sv` back to the round-2 committed state (b380be0). See docs/design-notes.md's 2026-10-22 "tested, measured, and reverted" entry for the full root-cause explanation. Round 2 (68.67 CoreMark/sec, 66.5% of core.sv's ~103.3) remains the best verified configuration.
