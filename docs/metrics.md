@@ -98,3 +98,17 @@ FF usage:       core_pipelined.sv: 1588 FF (unchanged)
 BRAM usage:     core_pipelined.sv: 16.5 tiles (unchanged)
 Power:          not yet measured
 Notes: **The real metric is CoreMark/MHz x Fmax (actual wall-clock CoreMark/sec), not either number alone -- checked, not assumed: core_pipelined.sv went from 54.0 to 66.7 CoreMark/sec, a genuine +23.5% net improvement, since the 34% Fmax gain more than offsets the 8.8% cycle-count cost.** Still behind core.sv's own ~103.3 CoreMark/sec -- this is real, measured progress, not a claim that the pipeline now wins overall. Root cause was a 3-instruction-deep same-cycle combinational chain (load -> use -> early-resolved branch); fixed by removing the EX-stage forward into branch comparison entirely and widening the existing load-specific stall to cover any EX-stage producer. The new critical path (imem's own registered read straight into decode/branch-comparison/redirect) is a more fundamental bottleneck, flagged as the next open item rather than chased further this round.
+
+## Milestone: first full-core ASIC run (RTL to GDSII, core.sv) — 2026-10-21
+Correctness:    riscv-arch-test unchanged (39/44, same 5 Misalign tests, no RTL changes this milestone -- this was a flow/tooling milestone, not an RTL one). LVS: 0 device/net/pin/property differences -- fully clean netlist-to-layout match, a real correctness result in its own right.
+CoreMark/MHz:   unchanged (core.sv: 1.218233)
+Fmax (FPGA):    unchanged (core.sv: ~84.8MHz on Arty A7-35T)
+ASIC timing:    **Setup/Hold WNS/TNS: 0/0 (all four)** -- clean closure at the 25ns (40MHz) clock period used for this first baseline run, sky130, nom_tt_025C_1v80 corner (the only corner with real liberty data for the SRAM macro -- see design-notes.md).
+Absolute MIPS:  n/a
+IPC:            unchanged
+LUT usage:      n/a for ASIC (see ASIC area below instead)
+FF usage:       n/a for ASIC
+BRAM usage:     n/a for ASIC (1 real sky130_sram_1kbyte_1rw1r_32x256_8 macro used directly)
+ASIC area:      **0.81mm² (900x900um die), 245,112 um² instance area (190,713 macro + 54,400 stdcell), 31.5% overall / 9.3% stdcell-only utilization.** Against efabless ChipIgnite's 10mm² project area budget (CLAUDE.md): comfortable headroom for this minimal baseline (core.sv + 1KB dmem_sram only -- not a claim the full eventual design fits the same way).
+Power:          **4.54mW total (3.16mW internal, 1.36mW switching, 0.019mW leakage)** -- first real power number for this project, sky130 nom_tt_025C_1v80 corner.
+Notes: First time the complete core.sv has gone through OpenLane/OpenROAD end to end (previously only submodules: alu, regfile, dmem_sram). Real debugging required: a die-area/density mismatch and two separate OpenLane defaults (PL_TIME_DRIVEN/PL_ROUTABILITY_DRIVEN, then STA_CORNERS scoping + an inherited-but-never-reconsidered MAX_TRANSITION_CONSTRAINT) were each independently causing OpenROAD to consume 14+GB of RAM and destabilize the session -- all three traced to root cause via actual tool defaults and reported metrics, not guessed. Open items, not treated as blockers for this baseline: 13 net + 14 pin antenna violations (same known class as dmem_sram's own 2, just scaled up) and a Magic-vs-KLayout DRC discrepancy (2.8M vs 0 -- investigated, attributed to a systematic Magic/macro layer-mapping artifact given the repeating violation pattern and KLayout's independent clean result, not treated as 2.8M real violations). See design-notes.md's 2026-10-20/21 entry for the full story.

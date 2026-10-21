@@ -2390,3 +2390,118 @@ bottleneck than the one just fixed (an instruction has to be decoded
 before its branch can resolve at all) and a reasonable, well-justified
 stopping point for this round -- flagged here as the next open item
 rather than chased further without a fresh scoping conversation.
+
+## 2026-10-20/21 — Phase 3: first full-core ASIC run, end to end (RTL to GDSII)
+
+First time the complete `core.sv` (single-cycle -- still the performance
+leader over core_pipelined.sv per the 2026-10-18 CoreMark/sec comparison,
+66.7 vs 103.3, so this is the data-driven choice, not an assumption)
+has been run through the full OpenLane/OpenROAD sky130 flow, not just
+individual submodules (alu, regfile, dmem_sram) as before. Took several
+real debugging rounds, each with a genuine root cause, not guesswork.
+
+**Setup**: `asic/core/config.json` + a new, minimal `rtl/asic_core_top.sv`
+wrapper (same role `fpga_top.sv` plays for the FPGA side) fixing
+core.sv's parameters (`USE_SRAM_DMEM=1`, `INIT_FILE` to an absolute
+path) in RTL rather than via OpenLane's `SYNTH_PARAMETERS` -- that
+route hit a real wall: Yosys's `chparam` needs a string-typed
+parameter's value already quoted as a Verilog string literal, and a
+bare path confused it ("ERROR: Can't decode value '...'!"). A wrapper
+sidesteps the whole class of problem, same reasoning fpga_top.sv
+already established.
+
+**Real bugs found and fixed getting from "boots" to "finishes clean"**:
+
+1. **Die area mismatch, found via actual reported utilization, not
+   guessed.** An initial 1200x1200um guess left the design at
+   `design__instance__utilization__stdcell: 0.0512` against a 0.3
+   target -- a huge, badly-conditioned gap for OpenROAD's Nesterov
+   placer to work with, visible as the placer consuming 14.9GB of a
+   16GB-capped WSL2 VM and swapping heavily (this, not WSL2 itself, is
+   what was destabilizing sessions -- confirmed by checking actual
+   memory/swap numbers, not assumed). Recomputed from the real macro +
+   stdcell area (231,400 um² total) against the 0.3 density target ->
+   810,000 um² needed -> resized to 900x900um. Final utilization came in
+   at 0.315 -- on target.
+
+2. **`PL_TIME_DRIVEN`/`PL_ROUTABILITY_DRIVEN` both default to `true`**
+   in OpenLane's `OpenROAD.GlobalPlacement` step -- expensive,
+   STA/resizer-integrated placement modes. Disabled both for this
+   first baseline run (no `PNR_SDC_FILE`/`SIGNOFF_SDC_FILE` configured
+   either, so the generic fallback SDC compounds the cost of leaving
+   these on). This, combined with fix #1, got global placement itself
+   from never finishing to finishing normally.
+
+3. **A second, separate memory blowup, same symptom (RAM climbing
+   toward the system cap, confirmed via `ps`/`free`, not assumed) at a
+   later stage: `OpenROAD.RepairDesignPostGPL`.** Two real, independent
+   causes found by reading the actual tool defaults, not guessing:
+   - `STA_CORNERS` defaults to 9 corners (nom/min/max x tt/ss/ff) for
+     sky130, but only one liberty file was ever provided for the SRAM
+     macro (`..._TT_1p8V_25C.lib`) -- 8 of 9 corners had no real timing
+     data for the macro at all. Scoped to the single real corner
+     (`nom_tt_025C_1v80`).
+   - `MAX_TRANSITION_CONSTRAINT: 0.1` had been copied verbatim from
+     `asic/dmem_sram/config.json` (a far smaller design) without
+     reconsidering it for a much bigger one. OpenLane's own default,
+     if left unset, is 10% of the clock period (2.5ns here) unless the
+     PDK's own cap is lower -- 25x looser than the inherited 0.1ns.
+     Removed the override entirely rather than guessing a better
+     number; a resizer fighting an unrealistic slew constraint across
+     a bigger netlist is the most likely explanation for runaway
+     buffer insertion and the matching runaway memory growth.
+   Both fixes applied together; the flow completed cleanly afterward
+   with memory staying flat and well under the system cap the whole
+   way through synthesis, placement, CTS, routing, and GDS streamout.
+
+**Final result: "Flow complete."** Real numbers, not estimated:
+
+| Metric | Value |
+|---|---|
+| Die area | 900 x 900 um (0.81 mm²) |
+| Core area | 778,377 um² |
+| Instance area (macro + stdcell) | 245,112 um² (macro 190,713 / stdcell 54,400) |
+| Utilization | 31.5% overall, 9.3% stdcell-only |
+| Setup/Hold WNS/TNS | 0 / 0 (all four) -- clean timing closure at 25ns (40MHz) |
+| LVS | 0 device/net/pin/property differences -- fully clean |
+| Routing DRC (router-level) | 0 (converged from 2602 -> 0 over 6 iterations) |
+| Power (total/internal/switching/leakage) | 4.54mW / 3.16mW / 1.36mW / 0.019mW |
+| Antenna | 13 net + 14 pin violations (272 diodes auto-inserted, didn't fully resolve) |
+| Magic DRC | 2,832,096 "errors" -- see below, not treated as real |
+| KLayout DRC | 0 |
+
+**The Magic-vs-KLayout DRC discrepancy was investigated, not waved
+away.** All 2.8M Magic violations are the same rule
+("Local interconnect spacing < 0.17um (li.3)"), and the actual
+coordinates repeat in a tight, periodic pattern (same narrow Y-band,
+evenly-spaced X positions) -- the signature of a systematic rule-file/
+layer-mapping issue, not millions of independent real spacing
+violations. The router's OWN DRC check (a different, more specific
+checker that runs during routing itself) converged cleanly to 0, and
+KLayout -- an entirely independent DRC implementation checking the
+identical GDS -- found none at all. Most likely explanation: Magic's
+tech file doesn't fully agree with how the SRAM macro's `li`
+(local interconnect) layer was generated by whatever flow produced the
+macro's own GDS, a known class of issue when a custom/blackbox macro
+isn't natively understood by every tool in the chain the same way. Not
+resolved, but not treated as 2.8 million real violations either --
+flagged honestly, same discipline as the dmem_sram antenna violations
+entry.
+
+**Antenna violations are expected, not a new surprise**: CLAUDE.md
+already documents 2 antenna violations on dmem_sram alone, "understood
+but not yet resolved." 13 net + 14 pin violations on the full core is a
+reasonable scale-up, not a new class of problem -- same open item, now
+bigger.
+
+**Against the efabless ChipIgnite budget** (10mm² project area, per
+CLAUDE.md's ASIC Exploration section): 0.81mm² used -- comfortable
+headroom, though this is core.sv alone with a 1KB dmem_sram macro, a
+minimal baseline, not a claim the full eventual design (larger
+memory, GEMM accelerator, etc.) would fit the same way.
+
+**Scope note, stated plainly**: this is a first, successful baseline
+-- clean timing and clean LVS are real, meaningful results. It is
+not a tapeout-ready signoff. Antenna violations and the Magic DRC
+question remain open, same "pipeclean exercise, not a tapeout" framing
+already established for the submodule-level runs.
