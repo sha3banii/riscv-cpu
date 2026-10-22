@@ -2781,3 +2781,52 @@ now the clear limiting factor: a better (e.g. dynamic, PC-indexed)
 predictor is the obvious next lever if this is pursued further, now
 that the static baseline and its real cost model are solidly measured
 and verified.
+
+## 2026-10-22 (cont'd) — Tested and reverted: dynamic branch prediction underperformed static
+
+Direct follow-up, continuing the IPC work: with the static predictor's
+75.0% accuracy identified as the limiting factor, tried a dynamic
+256-entry x 2-bit saturating-counter table (the classic Smith
+predictor, indexed by PC[9:2]), replacing the static backward=taken
+heuristic. Correctness was never in question (same flush/flush_d/
+predict_redirect_id_d recovery mechanism, independent of prediction
+quality) -- but real, measured CoreMark cycle counts told a different
+story than "more accurate predictor = fewer cycles."
+
+**First variant (predict taken on counter MSB, the standard >=50%-
+confidence threshold)**: CoreMark/MHz 0.987515 -> 0.981621 -- worse,
+despite mispredict_events actually dropping (51,680 -> 46,856).
+**Second variant (require the counter's single strongest state,
+2'b11, before predicting taken)**: 0.979683 -- worse again,
+mispredict_events rising to 57,405.
+
+**Why, worked out from the pipeline's own cost structure, not
+guessed**: predicting NOT-taken costs 0 bubble cycles when correct
+(fetch was already on the right path); predicting TAKEN costs 1 even
+when correct (the inherent ID-stage speculative-redirect wrong-path
+fetch -- see predict_redirect_id's own declaration); a misprediction
+costs 2 either way. For a branch taken with probability p, expected
+cost is 2p predicting not-taken vs. p+2(1-p) predicting taken --
+breakeven at p=2/3, not the 50% threshold a plain 2-bit counter's MSB
+implicitly uses. The standard predictor is accuracy-optimal, not
+cost-optimal, for this specific asymmetric cost structure -- and
+raising the threshold to try to fix that (second variant) made
+mispredictions worse instead, confirming the problem isn't just
+threshold tuning: CoreMark's branches are dominated by loop back-edges
+the static heuristic already catches almost perfectly (backward ==
+taken, true for every iteration but a loop's last), so a dynamic
+table's own aliasing (256 entries, no tags) and per-branch training
+cost added overhead without a matching accuracy win big enough to
+offset it, for this specific workload's branch mix.
+
+Reverted via `git checkout -- rtl/core_pipelined.sv` back to the
+static predictor (committed 55ceeeb) -- no trace of either dynamic
+variant in the RTL, only this record of what was tried and why it
+didn't work, same discipline as the earlier EX-resolution experiment.
+Static predictor's 0.987515 CoreMark/MHz / 0.755 true IPC remains the
+best verified configuration. A tagged, higher-order (e.g. 2-level
+correlating) predictor, or a hybrid that falls back to the static
+heuristic's own cost-aware bias, might still do better -- but neither
+has real data behind it yet, and this workload's heavy loop-back-edge
+skew may mean there just isn't much headroom left for a smarter
+predictor to capture here.
