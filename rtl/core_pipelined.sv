@@ -71,7 +71,18 @@
 // this is a new, separate module so nothing already passing is at risk.
 module core_pipelined #(
     parameter INIT_FILE = "progs/basic_test.hex",
+    // 0 (default): dmem.sv, the flip-flop array -- simulation and
+    // FPGA. 1: dmem_sram.sv, the real sky130 SRAM macro -- the ASIC
+    // target. Same external timing contract either way (confirmed by
+    // core.sv's own tb_core_loadstore_sram.sv: both settle exactly one
+    // cycle after the address is presented), so this pipeline's MEM
+    // stage -- already built around dmem.sv's one-cycle latency --
+    // needs no changes at all to use dmem_sram.sv instead; this
+    // parameter is purely a choice of which memory to instantiate.
+    parameter USE_SRAM_DMEM = 0,
     parameter int IMEM_DEPTH_WORDS = 256,
+    // Only used with USE_SRAM_DMEM=0 -- dmem_sram.sv has no depth
+    // parameter at all; its capacity is fixed by the real macro.
     parameter int DMEM_DEPTH_BYTES = 1024
 ) (
     input logic clk_i,
@@ -558,14 +569,27 @@ module core_pipelined #(
   // already forwarding-aware since the ALU's own a_i/b_i inputs are.
   logic [31:0] dmem_rdata_mem;
 
-  dmem #(.DEPTH_BYTES(DMEM_DEPTH_BYTES)) u_dmem (
-      .clk_i   (clk_i),
-      .addr_i  (alu_result_ex),
-      .we_i    (mem_write_ex),
-      .wdata_i (rdata2_ex_fwd),
-      .size_i  (mem_size_ex),
-      .rdata_o (dmem_rdata_mem)
-  );
+  generate
+    if (USE_SRAM_DMEM) begin : gen_dmem_sram
+      dmem_sram u_dmem (
+          .clk_i   (clk_i),
+          .addr_i  (alu_result_ex),
+          .we_i    (mem_write_ex),
+          .wdata_i (rdata2_ex_fwd),
+          .size_i  (mem_size_ex),
+          .rdata_o (dmem_rdata_mem)
+      );
+    end else begin : gen_dmem_ff
+      dmem #(.DEPTH_BYTES(DMEM_DEPTH_BYTES)) u_dmem (
+          .clk_i   (clk_i),
+          .addr_i  (alu_result_ex),
+          .we_i    (mem_write_ex),
+          .wdata_i (rdata2_ex_fwd),
+          .size_i  (mem_size_ex),
+          .rdata_o (dmem_rdata_mem)
+      );
+    end
+  endgenerate
 
   logic [31:0] load_data_mem;
   always_comb begin

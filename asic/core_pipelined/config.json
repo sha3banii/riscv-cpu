@@ -1,0 +1,37 @@
+{
+    "DESIGN_NAME": "asic_core_pipelined_top",
+    "VERILOG_FILES": [
+        "dir::../../rtl/d_ff.sv",
+        "dir::../../rtl/alu.sv",
+        "dir::../../rtl/decoder.sv",
+        "dir::../../rtl/regfile.sv",
+        "dir::../../rtl/imem_pipelined.sv",
+        "dir::../../rtl/dmem.sv",
+        "dir::../../rtl/dmem_sram.sv",
+        "dir::../../rtl/core_pipelined.sv",
+        "dir::../../rtl/asic_core_pipelined_top.sv",
+        "dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8_blackbox.v"
+    ],
+    "CLOCK_PORT": "clk_i",
+    "CLOCK_PERIOD": 25,
+    "STA_CORNERS": ["nom_tt_025C_1v80"],
+    "EXTRA_LEFS": ["dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8.lef"],
+    "EXTRA_LIBS": ["dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib"],
+    "EXTRA_GDS_FILES": ["dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8.gds"],
+    "FP_SIZING": "absolute",
+    "DIE_AREA": [0, 0, 900, 900],
+    "PL_TARGET_DENSITY": 0.3,
+    "PL_TIME_DRIVEN": false,
+    "PL_ROUTABILITY_DRIVEN": false,
+    "MACRO_PLACEMENT_CFG": "dir::macro_placement.cfg",
+    "VDD_NETS": ["vccd1"],
+    "GND_NETS": ["vssd1"],
+    "FP_PDN_MACRO_HOOKS": [
+        "u_core.gen_dmem_sram.u_dmem.u_dmem_macro vccd1 vssd1 vccd1 vssd1"
+    ],
+    "GRT_ANTENNA_ITERS": 10,
+    "GRT_ANTENNA_MARGIN": 25,
+    "MAGIC_DRC_USE_GDS": false,
+    "QUIT_ON_MAGIC_DRC": false,
+    "RUN_KLAYOUT_XOR": false
+}

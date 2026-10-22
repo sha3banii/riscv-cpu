@@ -34,10 +34,10 @@ module tb_coremark_pipelined;
   // core_portme.c's own COREMARK_HALT_ADDR/COREMARK_REPORT_BASE, both
   // word-aligned, so /4 gives the word index directly.
   logic [31:0] halt_word;
-  assign halt_word = DUT.u_dmem.mem[HALT_INDEX/4];
+  assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX/4];
 
   function automatic logic [31:0] report_word(int idx);
-    report_word = DUT.u_dmem.mem[REPORT_INDEX/4 + idx];
+    report_word = DUT.gen_dmem_ff.u_dmem.mem[REPORT_INDEX/4 + idx];
   endfunction
 
   int cycles;
@@ -89,7 +89,7 @@ module tb_coremark_pipelined;
   /* verilator lint_on BLKSEQ */
 
   initial begin
-    $readmemh("../sw/coremark/coremark.dmem.hex", DUT.u_dmem.mem);
+    $readmemh("../sw/coremark/coremark.dmem.hex", DUT.gen_dmem_ff.u_dmem.mem);
 
     rst_n = 0;
     @(posedge clk); #1;

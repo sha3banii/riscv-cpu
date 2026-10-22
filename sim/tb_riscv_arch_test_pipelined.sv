@@ -44,7 +44,7 @@ module tb_riscv_arch_test_pipelined;
   // HALT_INDEX is a word-aligned byte address, so /4 gives the word
   // index directly.
   logic [31:0] halt_word;
-  assign halt_word = DUT.u_dmem.mem[HALT_INDEX/4];
+  assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX/4];
 
   int cycles;
   localparam int MAX_CYCLES = 200_000;
@@ -69,7 +69,7 @@ module tb_riscv_arch_test_pipelined;
     // content right after regardless.
     #0;
     $readmemh(imem_hex, DUT.u_imem.mem);
-    $readmemh(dmem_hex, DUT.u_dmem.mem);
+    $readmemh(dmem_hex, DUT.gen_dmem_ff.u_dmem.mem);
 
     rst_n = 0;
     @(posedge clk); #1;
