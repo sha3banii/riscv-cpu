@@ -2696,3 +2696,88 @@ without cramming fetch+decode+compare+redirect into a single cycle) --
 not more removal of redundant logic, which both this and the prior two
 rounds have likely exhausted. Not pursued further this session without
 real data to guide which of those is worth the added risk.
+
+## 2026-10-22 (cont'd) — Static branch prediction: a real IPC fix, with a real bug found and fixed along the way
+
+Direct follow-up to a correct, pointed observation: IPC (instructions
+per real cycle, not CoreMark/MHz's cycle-count-only view) is the
+metric that actually matters here, and it needed to be better before
+anything else was worth spending effort on.
+
+**First, the comparison itself was wrong and got corrected.** core.sv's
+retired_o = !load_stall (true for every completed instruction);
+core_pipelined.sv's = reg_we_wb (excludes branches/stores/fence) --
+apples to oranges. Using the bubble/stall instrumentation added this
+session, the pipeline's real instruction count (cycles - bubble_cycles
+- stall_cycles = 1,041,587 - 179,934 - 97,309 = 764,344) matched
+core.sv's own retired count (764,342) almost exactly, confirming both
+cores execute the identical architectural trace, as they must. True
+IPC: core.sv 0.931, core_pipelined.sv (round 2, before this change)
+0.734 -- a real but smaller gap than the uncorrected numbers showed.
+26.6% of all cycles were pure overhead (17.3% bubble + 9.3% stall),
+81% of it attributable to branches (every taken branch paid a bubble
+unconditionally, and any branch whose operand was still in EX paid a
+stall, regardless of how predictable it actually was).
+
+**Validated the fix cheaply before committing to it**: added read-only
+instrumentation checking "backward branch (negative B-type offset)
+predicts taken" against CoreMark's own real branch outcomes BEFORE
+writing any RTL -- 75.0% accuracy on CoreMark's real (non-wrong-path)
+branches. Confirmed this was worth pursuing (eliminating the stall
+entirely plus a net bubble reduction) before touching the pipeline.
+
+**Implemented**: predict_taken_id (ID stage, branch_id && imm_id[31])
+redirects fetch immediately on decode -- no operand needed, so no
+stall at all (stall_branch_on_ex_producer removed entirely, not
+replaced). The branch flows through to EX like any other instruction
+and is VERIFIED there using the already-proven EX-stage forwarding
+(rdata1_ex_fwd/rdata2_ex_fwd) and the main ALU every other EX-stage
+consumer uses -- mispredict_ex is the only new combinational check,
+feeding the existing flush/flush_d mechanism (same 2-cycle cost
+JAL/JALR already pay, now paid only on an actual misprediction
+instead of unconditionally on every taken branch).
+
+**A real bug found and fixed via riscv-arch-test, not assumed away**:
+first implementation hung (TIMEOUT) on every branch test. Root cause,
+found via cycle-by-cycle tracing against the test's own objdump: even
+a CORRECTLY predicted taken branch has exactly one wrong-path
+instruction already in flight -- whatever pc+4 fetched the same cycle
+the branch was still being decoded, before the speculative redirect
+could take effect the following cycle. Nothing was squashing it.
+Concretely: `failedtest_hex_to_str_loop`'s own backward branch
+(`bne x13,x0,bfd8`) predicted-and-redirected correctly, but the
+instruction at its never-taken fall-through (`addi x13,x0,10`) still
+executed anyway and overwrote the loop's own counter, hanging forever.
+Fixed by adding predict_redirect_id_d (one-cycle-delayed copy of the
+ID-stage speculative-redirect condition, registered the same way
+flush_d already is) to the ID/EX bubble condition -- exactly round 2's
+own one-bubble pattern for ID-resolved redirects, just renamed. Also
+caught and fixed a second, smaller bug in the same sitting: the
+predicted-not-taken case had been special-cased to pc_id+4, which
+equals the CURRENT pc under normal operation (pc_id lags pc by exactly
+one stage) -- silently freezing fetch instead of advancing it. Fixed
+by not special-casing the not-taken case at all; plain pc+4 already
+does the right thing.
+
+**Fully re-verified after both fixes**: full regression passes,
+riscv-arch-test back to 39/44 (same 5 expected Misalign failures, zero
+timeouts), CoreMark CRCs match (err=0).
+
+**Real, measured result**: CoreMark/MHz 0.960073 -> 0.987515 (+2.9%).
+True IPC 0.734 -> 0.755. Smaller than an earlier, pre-bug-fix estimate
+of ~1.09 suggested -- that estimate missed that even a correctly
+predicted taken branch still costs one bubble cycle (93,163 of
+CoreMark's branches are exactly this case), not zero. Breakdown:
+jal_jalr_events=25,888 (2 bubbles each), mispredict_events=51,680 (2
+bubbles each, matching the ~25% misprediction rate the 75% accuracy
+predicted), predict_taken_correct_events=93,163 (1 bubble each) --
+predicted_bubble_cycles from these three counts (248,299) matches the
+directly measured bubble_cycles exactly, confirming the new
+architecture's cost model is fully understood, not just hoped to be.
+
+Still below core.sv's own 1.218233 (81.1% of it, up from round 2's
+78.8%) -- real progress, not yet a win. The 75% predictor accuracy is
+now the clear limiting factor: a better (e.g. dynamic, PC-indexed)
+predictor is the obvious next lever if this is pursued further, now
+that the static baseline and its real cost model are solidly measured
+and verified.

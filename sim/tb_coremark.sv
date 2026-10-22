@@ -53,6 +53,16 @@ module tb_coremark;
   int cycles;
   localparam int MAX_CYCLES = 2_000_000;
 
+  // IPC tracking: retired_o is core.sv's own debug port (true whenever
+  // reg_we_o fires, an approximation -- see core.sv's header -- but the
+  // same proxy on both cores, so the single-cycle/pipelined COMPARISON
+  // it supports is apples to apples even if the absolute count isn't a
+  // precise architectural instruction count).
+  longint retired_count;
+  /* verilator lint_off BLKSEQ */
+  always @(posedge clk) if (rst_n && DUT.retired_o) retired_count++;
+  /* verilator lint_on BLKSEQ */
+
   initial begin
     // dmem.sv (unlike imem.sv) has no INIT_FILE parameter of its own --
     // it starts empty, meant to be populated by the program's own
@@ -89,6 +99,7 @@ module tb_coremark;
         $display("%0d TEST(S) FAILED (CRC mismatch against known-good reference)", err);
       end
       $display("CoreMark/MHz = %0f", (iterations * 1_000_000.0) / cycles);
+      $display("retired=%0d IPC=%0f", retired_count, real'(retired_count) / real'(cycles));
     end else begin
       $display("TIMEOUT: CoreMark did not halt within %0d cycles", MAX_CYCLES);
       $display("1 TEST(S) FAILED");

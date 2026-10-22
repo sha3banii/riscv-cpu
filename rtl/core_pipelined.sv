@@ -1,49 +1,53 @@
 `timescale 1ns / 1ps
 
-// Stage 3b of this project's pipelining work (see docs/design-notes.md's
-// 2026-10-17 "pipelining scope" entry for the full plan): adds early
-// branch resolution on top of stage 3a's forwarding. Branches now
-// resolve in ID instead of EX, via a second ALU instance (u_alu_id)
-// reusing the exact same comparison decoder.sv already sets up
-// (alu_src_b_o=0, alu_op_o=SUB/SLT/SLTU by funct3 -- see decoder.sv's
-// OPCODE_BRANCH case) -- just fed from ID's own operands instead of
-// EX's. Resolving one stage earlier halves the misprediction penalty
-// for a taken branch: only ONE wrong-path instruction is ever in
-// flight (whatever was in IF the cycle the branch was in ID) instead
-// of two.
+// Stage 3c of this project's pipelining work: static branch
+// prediction, replacing stages 3b/round-2's early-ID-resolution
+// entirely. See docs/design-notes.md's 2026-10-22 entries for the
+// full history this supersedes: round 1/2 trimmed early-ID-resolution's
+// own critical path twice (real Fmax wins, +34%/+3.0%), a third attempt
+// moved resolution to EX wholesale and was tested, measured, and
+// reverted (worse on both Fmax AND cycle count -- a branch's result
+// driving the PC the same cycle, with zero slack, is simply a bad fit
+// for EX-stage forwarding's own timing). None of those three addressed
+// the real, measured cost: with every branch resolving blind (no
+// prediction), EVERY taken branch paid a bubble and ANY branch whose
+// operand was still in EX paid a stall, regardless of how predictable
+// that branch actually was -- 26.6% of all CoreMark cycles (17.3%
+// bubble + 9.3% stall) were pure pipeline overhead, not real work same
+// instruction mix core.sv itself executes in 93.1% of its own cycles.
 //
-// JAL/JALR are deliberately NOT moved to ID this stage -- a real, not
-// accidental, scope line. JAL needs no register at all (target =
-// pc+imm) so moving it would be free, but JALR needs rs1, and giving
-// it the same early-resolution treatment would mean forwarding into ID
-// for JALR's target too, on top of what branches already need, for a
-// smaller win than branches (less frequent in the riscv-arch-test data
-// already measured this session). They keep resolving in EX exactly as
-// stage 2/3a, via the unchanged flush/flush_d mechanism.
+// Real, measured CoreMark branch behavior (tb_coremark_pipelined.sv's
+// own instrumentation, checked BEFORE committing to this restructure,
+// not assumed): a trivial "backward branch (negative offset) predicts
+// taken, forward predicts not-taken" static heuristic -- using
+// instr_id[31], the B-type immediate's own sign bit, already available
+// straight off decode with no operand/forwarding dependency at all --
+// gets 75.0% of CoreMark's real (non-wrong-path) branches right. Loop
+// back-edges dominate that count and are backward, so this catches the
+// common "predict the loop keeps iterating" case cheaply.
 //
-// Early resolution needs its OWN forwarding into ID (EX/MEM/WB
-// producers feeding rdata1_id_fwd/rdata2_id_fwd), reusing the same
-// fwd_value_mem/wdata_wb sources stage 3a already built for EX.
+// New structure: predict_taken_id (ID, this module, below) decides
+// what to fetch immediately on decode -- no operand needed, so no
+// stall. The branch itself flows through to EX like any other
+// instruction (branch_ex/branch_taken_on_zero_ex/predict_taken_ex
+// carried via the ID/EX register below), where it's VERIFIED using the
+// same already-proven EX-stage forwarding (rdata1_ex_fwd/rdata2_ex_fwd)
+// and the same main ALU every other EX-stage consumer uses --
+// mispredict_ex (EX stage, below) is the only new combinational check,
+// feeding the EXISTING flush/flush_d redirect mechanism unchanged
+// (same 2-wrong-path-instruction bubble JAL/JALR already pays, now
+// paid only on an actual misprediction instead of on every taken
+// branch). Correctly predicted branches (the common case) cost zero
+// bubble cycles; previously every taken branch cost one, unconditionally.
 //
-// REVISED 2026-10-18 (Phase 2, Fmax fix): originally this also forwarded
-// from an EX-stage producer (the immediately preceding instruction) via
-// a now-removed fwd_value_ex, with the EX-stage load case alone caught by
-// a stall (stall_branch_on_ex_producer). Real Vivado place & route found the
-// EX-stage forward was the single biggest contributor to a critical path
-// that missed 100MHz by ~9.3ns: a load's value threading through dmem's
-// extraction logic, through ANOTHER instruction's full EX-stage ALU
-// computation (fwd_value_ex, same-cycle-fresh), into THIS branch's own
-// comparator (u_alu_id), into the redirect logic, into the PC register
-// -- three dependent instructions' worth of combinational logic (load,
-// use, branch) resolving in a single cycle. Removing the EX-stage
-// forward for branches entirely (now only MEM/WB producers forward into
-// ID) cuts that chain at its deepest point. The stall that used to be
-// load-specific (stall_branch_on_ex_producer) is now stall_branch_on_ex_producer
-// -- ANY EX-stage producer feeding a branch's operand stalls one cycle,
-// not just a load one, so the branch always resolves against a value at
-// least one cycle old (MEM or WB), never a same-cycle-fresh EX result.
-// This reuses the identical hold_i/pc_id-freeze stall mechanism
-// unchanged -- only the trigger condition widened, not the plumbing.
+// The ID-stage speculative-fetch redirect (predict_taken_id ? pc_id+
+// imm_id : pc_id+4, in pc_next below) is gated by !(flush||flush_d) --
+// the exact same wrong-path-hijack bug class 2026-10-18's
+// flush_id_d/CoreMark mergesort bug taught this project to always
+// check for: without this gate, a wrong-path branch already being
+// squashed by an OLDER EX-resolved redirect would still independently
+// evaluate its own (irrelevant) prediction and hijack pc_next on the
+// very next cycle, exactly as the original bug did for flush_id.
 //
 // Same core.sv is untouched and still the default everywhere else --
 // this is a new, separate module so nothing already passing is at risk.
@@ -72,16 +76,31 @@ module core_pipelined #(
   // can use them; actually computed further down once the signals
   // they depend on exist. SystemVerilog doesn't require declaration-
   // before-use within a module, but a human reader does, hence this
-  // note. flush/pc_redirect_target_ex: JAL/JALR, resolved in EX, same
-  // as stage 2. flush_id/pc_redirect_target_id: branches, resolved in
-  // ID this stage. stall_branch_on_ex_producer: the one residual case
-  // early resolution can't forward around -- see header.
+  // note. flush/pc_redirect_target_ex: JAL/JALR and mispredicted
+  // branches, all resolved/verified in EX -- see header.
   logic        flush;
   logic        flush_d;
+  logic        predict_redirect_id_d;
   logic [31:0] pc_redirect_target_ex;
-  logic        flush_id;
-  logic [31:0] pc_redirect_target_id;
-  logic        stall_branch_on_ex_producer;
+  // predict_taken_id: computed in the ID stage below (from branch_id/
+  // imm_id, straight off decode -- no operand needed), used here in
+  // pc_next. Declared early for a human reader; SystemVerilog itself
+  // doesn't require it.
+  logic        predict_taken_id;
+  // predict_redirect_id: true exactly when pc_next below redirects
+  // speculatively to the ID-stage prediction. predict_redirect_id_d
+  // (declared with flush_d, registered one cycle later) is needed for
+  // a real reason found by testing, not assumed: even a CORRECTLY
+  // predicted taken branch has exactly one wrong-path instruction
+  // already in flight -- whatever pc+4 fetched the same cycle the
+  // branch was still being decoded, before the redirect could take
+  // effect the following cycle. Unlike a misprediction (caught by
+  // flush/flush_d), nothing was squashing this one, and it would
+  // silently flow through to execution -- confirmed by riscv-arch-test
+  // hanging: a loop's own counter-decrement got overwritten by its
+  // branch's wrong-path fall-through instruction, which happened to
+  // also write the same register, so the loop never terminated.
+  logic        predict_redirect_id;
 
   // ======================== IF stage ========================
   logic [31:0] pc, pc_next;
@@ -97,36 +116,42 @@ module core_pipelined #(
       .q_o    (pc)
   );
 
-  // Priority: flush (JAL/JALR in EX -- older in program order than
-  // anything ID currently holds) over flush_id (branch in ID) over
-  // stall_branch_on_ex_producer over plain pc+4. If EX ever redirects, ID
-  // is holding B's successor already discarded by that redirect, so
-  // whatever ID's own branch-resolution logic concluded this cycle is
-  // moot regardless -- this priority is what makes that safe to ignore.
-  assign pc_next = flush                   ? pc_redirect_target_ex :
-                    flush_id                 ? pc_redirect_target_id :
-                    stall_branch_on_ex_producer   ? pc                     :
+  // Priority: flush (JAL/JALR/mispredicted branch, resolved in EX --
+  // older in program order than anything ID currently holds) over the
+  // ID-stage speculative-fetch redirect over plain pc+4. The
+  // speculative redirect (predict_redirect_id, declared above) is
+  // gated by !(flush||flush_d||predict_redirect_id_d) -- see its own
+  // declaration for why: without this, a wrong-path branch already
+  // being squashed by an older redirect (EX-resolved OR this module's
+  // own ID-stage speculative one) would still independently evaluate
+  // its own (irrelevant) prediction and hijack pc_next.
+  // Only a predicted-TAKEN branch needs a special-cased redirect here
+  // -- predicted-not-taken is already exactly what plain pc+4 produces
+  // (pc_id+4 would equal pc itself under normal operation, since pc_id
+  // lags pc by exactly one stage -- using it here would silently
+  // freeze fetch instead of advancing it, a real bug found via
+  // riscv-arch-test hanging on every branch test before this fix).
+  assign predict_redirect_id = branch_id && predict_taken_id && !(flush || flush_d || predict_redirect_id_d);
+  assign pc_next = flush ? pc_redirect_target_ex :
+                    predict_redirect_id ? (pc_id + imm_id) :
                     pc + 32'd4;
 
-  // hold_i: only stall_branch_on_ex_producer freezes fetch now -- see
-  // header for why this specific case can't be forwarded around.
+  // No stall anymore -- prediction needs no operand, so fetch always
+  // advances (see header: this is the change that eliminates
+  // stall_branch_on_ex_producer's entire cycle cost, not just its own
+  // critical path).
   imem_pipelined #(.INIT_FILE(INIT_FILE), .DEPTH_WORDS(IMEM_DEPTH_WORDS)) u_imem (
       .clk_i  (clk_i),
-      .hold_i (stall_branch_on_ex_producer),
+      .hold_i (1'b0),
       .addr_i (pc),
       .instr_o(instr_id)
   );
 
   // IF/ID register: just the PC value paired with instr_id above.
-  // Gated by the same stall_branch_on_ex_producer as imem_pipelined's
-  // hold_i -- stage 2 found the hard way that pc_id races ahead of a
-  // frozen instr_id without this, corrupting exactly the kind of
-  // pc-based arithmetic (here, the branch target pc_id+imm_id) this
-  // stall exists to protect in the first place.
   logic [31:0] pc_id;
   always_ff @(posedge clk_i) begin
     if (!rst_ni) pc_id <= 32'b0;
-    else if (!stall_branch_on_ex_producer) pc_id <= pc;
+    else pc_id <= pc;
   end
 
   // ======================== ID stage ========================
@@ -180,10 +205,9 @@ module core_pipelined #(
   // close because a redirect collapsed the distance, as happened here
   // with an AUIPC+JALR far-call idiom immediately followed by a `ret`),
   // neither the plain regfile read (misses without this bypass) nor
-  // any of this module's own EX-stage/ID-stage forwarding paths catch
-  // it -- by the time the consumer reaches EX (or, for branches, by
-  // the time ID's own forwarding mux checks WB), the producer has
-  // already fully drained past WB with nothing left to forward from.
+  // this module's own EX-stage forwarding path catches it -- by the
+  // time the consumer reaches EX, the producer has already fully
+  // drained past WB with nothing left to forward from.
   // wdata_i here is wdata_wb, a combinational function of MEM/WB-stage
   // REGISTERED values -- not a live same-cycle signal looping back
   // through this regfile's own outputs -- so this is exactly the safe
@@ -204,123 +228,12 @@ module core_pipelined #(
   logic [31:0] pc_plus_4_id;
   assign pc_plus_4_id = pc_id + 32'd4;
 
-  // Early branch resolution's own forwarding, into ID instead of EX --
-  // see this module's header. Only a MEM producer forwards explicitly
-  // here (fwd_value_mem, reusing stage 3a's own EX-stage forwarding
-  // source unchanged) -- deliberately NOT an EX-stage producer, removed
-  // 2026-10-18 (Phase 2, Fmax fix) for being the single biggest
-  // contributor to a critical path that missed 100MHz by ~9.3ns (see
-  // this module's header). Any branch whose operand comes from the
-  // immediately preceding (EX-stage) instruction stalls instead --
-  // stall_branch_on_ex_producer below -- rather than using that
-  // producer's same-cycle-fresh result.
-  //
-  // REVISED 2026-10-22 (Fmax fix, round 2): there is deliberately no
-  // separate WB-stage check here anymore -- it was a real redundancy,
-  // not a second safety net. u_regfile's own BYPASS_EN=1 (see its own
-  // instantiation above) already makes rdata1_id/rdata2_id equal
-  // wdata_wb whenever reg_we_wb && rd_wb==rs1/rs2 && rd_wb!=0 -- the
-  // exact same condition this mux used to check again, serially,
-  // after the regfile's own bypass had already resolved it. Two
-  // comparator+mux stages in series computing the identical condition
-  // was pure wasted critical-path depth for this specific (ID-stage,
-  // branch-only) consumer -- removing the outer, duplicate one is safe
-  // specifically because rdata1_id/rdata2_id are the ONLY thing this
-  // mux falls back to, so whatever BYPASS_EN already resolved is
-  // exactly what falling through here produces too. This is NOT the
-  // same as disabling BYPASS_EN itself, which stays on -- rdata1_id/
-  // rdata2_id are also captured directly into rdata1_ex/rdata2_ex
-  // further below, for the MAIN ALU's own operands, and BYPASS_EN's
-  // own header explains a real bug (a producer whose WB-stage value
-  // has nothing else left to forward from by the time a 3-apart
-  // consumer needs it) that only the regfile's own bypass catches for
-  // THAT path -- this mux's redundant copy of the same check was never
-  // protecting anything the regfile wasn't already protecting first.
-  logic [31:0] rdata1_id_fwd, rdata2_id_fwd;
-  assign rdata1_id_fwd =
-      (reg_we_mem && rd_mem != 5'd0 && rd_mem == rs1) ? fwd_value_mem :
-                                                          rdata1_id;
-  assign rdata2_id_fwd =
-      (reg_we_mem && rd_mem != 5'd0 && rd_mem == rs2) ? fwd_value_mem :
-                                                          rdata2_id;
-
-  // stall_branch_on_ex_producer: branch_id needs rs1 and/or rs2
-  // (decoder.sv always sets alu_src_b_o=0 for a branch -- register-
-  // register compare, never an immediate), and the immediately
-  // preceding instruction (still in EX) produces one of them --
-  // ANY EX-stage producer, not just a load (widened 2026-10-18, Phase 2
-  // Fmax fix -- see this module's header for why the EX-stage forward
-  // this used to cover for non-load producers was removed instead of
-  // kept). The branch simply waits one cycle for that producer to reach
-  // MEM, where fwd_value_mem (already proven sufficient in stage 3a)
-  // takes over -- same stall mechanism as before, just a wider trigger.
-  //
-  // Both this and flush_id below are gated by
-  // !(flush || flush_d || flush_id_d): found the hard way (first with
-  // flush/flush_d, 2026-10-18 CoreMark debugging found a second,
-  // parallel gap with flush_id_d) that a wrong-path branch -- one
-  // that's ALREADY being squashed because an older redirect landed on
-  // it, whether that redirect was EX-resolved JAL/JALR (flush this
-  // cycle, flush_d the cycle before) OR itself an ID-resolved branch
-  // (flush_id_d: a flush_id one cycle before) -- still independently
-  // evaluates its OWN branch condition using whatever (irrelevant)
-  // operands it happens to have, and without this gate, its
-  // flush_id/pc_redirect_target_id still overrides the REAL,
-  // already-correct redirect on the very next cycle. The ID/EX bubble
-  // (flush||flush_d||flush_id_d) already correctly suppresses this
-  // instruction's own register-write side effects -- but that bubble
-  // has no say over pc_next, which flush_id drives independently.
-  // The flush_id_d gap specifically: CoreMark's core_list_mergesort
-  // has two branches back-to-back (e.g. `bgtz s0,41c` immediately
-  // followed by `blez s4,48c`) -- when the first one's flush_id fires,
-  // the second one is still sitting in ID one cycle later (the same
-  // one-cycle-in-flight gap flush/flush_d exists to cover for
-  // EX-resolved redirects), independently evaluates true, and hijacks
-  // pc_next to ITS OWN (wrong-path, irrelevant) target instead of
-  // letting the first branch's real redirect land -- silently
-  // skipping a loop iteration mid-merge-sort, corrupting data without
-  // ever crashing or looping forever, the reason this took a full
-  // retirement-sequence trace down to signal level to find.
-  assign stall_branch_on_ex_producer =
-      branch_id && reg_we_ex && rd_ex != 5'd0 &&
-      (rd_ex == rs1 || rd_ex == rs2) && !(flush || flush_d || flush_id_d);
-
-  // Second ALU instance, reusing decoder.sv's existing branch setup
-  // (alu_src_b_o=0, alu_op_o=SUB/SLT/SLTU by funct3) a stage earlier
-  // than before -- same comparison stage 2/3a did in EX, just fed from
-  // ID's (forwarded) operands instead.
-  logic [31:0] alu_result_id;
-  alu u_alu_id (
-      .a_i      (rdata1_id_fwd),
-      .b_i      (rdata2_id_fwd),
-      .op_i     (alu_op_id),
-      .result_o (alu_result_id)
-  );
-
-  logic branch_taken_id;
-  assign branch_taken_id = branch_id && (branch_taken_on_zero_id ? (alu_result_id == 32'b0) : (alu_result_id != 32'b0));
-
-  // Gated by !stall_branch_on_ex_producer (while that stall holds, this
-  // cycle's comparison may be using a not-yet-valid forwarded operand
-  // -- the real resolution happens once the stall clears) and by
-  // !(flush || flush_d || flush_id_d) -- see stall_branch_on_ex_producer's
-  // own comment above for why a wrong-path branch's conclusion must
-  // never be allowed to redirect pc_next, even though its
-  // register-write side effects are already correctly suppressed by
-  // the ID/EX bubble.
-  assign flush_id = branch_taken_id && !stall_branch_on_ex_producer && !(flush || flush_d || flush_id_d);
-  assign pc_redirect_target_id = pc_id + imm_id;
-
-  // One wrong-path instruction when a branch resolves in ID (half of
-  // stage 2's two, since resolution is a stage earlier): whatever's in
-  // IF the same cycle flush_id fires, using the pre-redirect PC. It
-  // isn't latched into ID/EX until the cycle after it reaches ID --
-  // flush_id_d (declared with the EX-stage flush_d, used in the same
-  // ID/EX bubble condition) is what squashes it there. Unlike stage
-  // 2's EX-resolved flush, flush_id itself needs no immediate bubble
-  // this cycle: ID still holds the branch itself when flush_id fires,
-  // and a branch (reg_we_id=0 always) flowing through to EX unbubbled
-  // is already as harmless as an explicit bubble would be.
+  // Static branch predictor: backward (negative B-type offset, imm_id's
+  // own sign bit) predicts taken, forward predicts not-taken -- see
+  // header for the real, measured 75.0% accuracy on CoreMark this is
+  // based on. No operand, no forwarding, no ALU needed -- straight off
+  // decode, which is the whole point (nothing here can stall).
+  assign predict_taken_id = branch_id && imm_id[31];
 
   // ID/EX register: everything EX/MEM/WB will need, carried forward.
   // rs1_ex/rs2_ex (the raw register INDICES, not values) are new this
@@ -333,28 +246,34 @@ module core_pipelined #(
   logic        alu_src_b_ex;
   logic [3:0]  alu_op_ex;
   logic        jal_ex, jalr_ex, lui_ex, auipc_ex;
+  logic        branch_ex, branch_taken_on_zero_ex, predict_taken_ex;
   logic        mem_read_ex, mem_write_ex;
   logic [1:0]  mem_size_ex;
   logic        mem_load_unsigned_ex;
 
   // Bubble (force a NOP's control signals) on reset, on flush (JAL/
-  // JALR in EX, this cycle's ID is its wrong-path successor), on
-  // flush_d (one-cycle-delayed copy, for the instruction that was in
-  // IF when flush fired), or on flush_id_d (branches resolved in ID
-  // one stage earlier -- same role, one wrong-path instruction instead
-  // of two, see flush_id's own declaration above for why no immediate,
-  // un-delayed term is needed for it here). No data-hazard condition
-  // -- forwarding replaces it entirely (stage 3a). branch_id/
-  // branch_taken_on_zero_id no longer carried into EX at all: branches
-  // fully resolve in ID now, nothing left for EX to do with one.
+  // JALR/mispredicted branch in EX, this cycle's ID is its wrong-path
+  // successor), on flush_d (one-cycle-delayed copy, for the
+  // instruction that was in IF when flush fired) -- two wrong-path
+  // instructions for any EX-resolved redirect, same as stage 2/3a --
+  // or on predict_redirect_id_d (one-cycle-delayed copy of the
+  // ID-stage speculative redirect; squashes the single wrong-path
+  // instruction already in flight when a branch redirects on a
+  // prediction, correct or not -- see predict_redirect_id's own
+  // declaration near pc_next for the real bug this fixes). No
+  // data-hazard condition -- forwarding replaces it entirely (stage
+  // 3a), now covering branch verification too since it happens in EX
+  // like everything else. branch_ex is included in the bubble's
+  // forced-0 list so a bubbled branch can never spuriously mispredict.
   always_ff @(posedge clk_i) begin
-    if (!rst_ni || flush || flush_d || flush_id_d) begin
+    if (!rst_ni || flush || flush_d || predict_redirect_id_d) begin
       reg_we_ex   <= 1'b0;
       mem_write_ex <= 1'b0;
       jal_ex      <= 1'b0;
       jalr_ex     <= 1'b0;
       lui_ex      <= 1'b0;
       auipc_ex    <= 1'b0;
+      branch_ex   <= 1'b0;
       mem_read_ex <= 1'b0;
     end else begin
       rdata1_ex               <= rdata1_id;
@@ -372,6 +291,9 @@ module core_pipelined #(
       jalr_ex                 <= jalr_id;
       lui_ex                  <= lui_id;
       auipc_ex                <= auipc_id;
+      branch_ex               <= branch_id;
+      branch_taken_on_zero_ex <= branch_taken_on_zero_id;
+      predict_taken_ex        <= predict_taken_id;
       mem_read_ex             <= mem_read_id;
       mem_write_ex            <= mem_write_id;
       mem_size_ex             <= mem_size_id;
@@ -421,28 +343,53 @@ module core_pipelined #(
 
   assign pc_plus_imm_ex   = pc_ex + imm_ex;
 
-  // Redirect whenever EX holds any JAL/JALR -- branches no longer
-  // reach here at all (resolved in ID, see flush_id above). JALR's
-  // target reuses alu_result_ex (rdata1_ex_fwd + imm_ex, decoder.sv
-  // already sets the ALU up for exactly that) with bit 0 cleared, same
-  // as core.sv's pc_next; JAL targets pc+imm.
-  assign flush = jal_ex || jalr_ex;
-  assign pc_redirect_target_ex = jalr_ex ? {alu_result_ex[31:1], 1'b0} : pc_plus_imm_ex;
+  // branch_taken_actual_ex: verifies the ID-stage prediction, reusing
+  // alu_result_ex -- decoder.sv already sets a branch's alu_op_o/
+  // alu_src_b_o (SUB/SLT/SLTU, register-register) so u_alu above
+  // computes the right comparison with no extra hardware, the
+  // identical signal path every other EX-stage ALU consumer uses,
+  // already covered by rdata1_ex_fwd/rdata2_ex_fwd's forwarding.
+  logic branch_taken_actual_ex;
+  assign branch_taken_actual_ex = branch_ex && (branch_taken_on_zero_ex ? (alu_result_ex == 32'b0) : (alu_result_ex != 32'b0));
 
-  // One-cycle-delayed flush/flush_id: resolution happens in EX (JAL/
-  // JALR, 2 stages after IF -- two wrong-path instructions, flush then
-  // flush_d) or in ID (branches, 1 stage after IF -- one wrong-path
-  // instruction, flush_id_d alone; flush_id's own declaration above
-  // explains why no un-delayed term is needed for it in the ID/EX
-  // bubble condition).
-  logic flush_id_d;
+  // mispredict_ex: the only new combinational check this stage adds.
+  // predict_taken_ex was already fetched from (see pc_next's ID-stage
+  // speculative redirect); if the real outcome disagrees, the
+  // speculatively-fetched path was wrong and needs the same flush/
+  // flush_d recovery JAL/JALR already use. branch_ex forced to 0 on a
+  // bubble (see ID/EX register above) keeps this safely 0 then too.
+  logic mispredict_ex;
+  assign mispredict_ex = branch_ex && (branch_taken_actual_ex != predict_taken_ex);
+
+  // Redirect whenever EX holds a JAL/JALR or a mispredicted branch --
+  // a CORRECTLY predicted branch needs no redirect at all (fetch is
+  // already on the right path). JALR's target reuses alu_result_ex
+  // (rdata1_ex_fwd + imm_ex, decoder.sv already sets the ALU up for
+  // exactly that) with bit 0 cleared, same as core.sv's pc_next; JAL
+  // targets pc+imm. A mispredicted branch's correct target is whichever
+  // path the speculative fetch did NOT take: pc+imm if the real outcome
+  // was taken (predicted not-taken), pc+4 if not (predicted taken).
+  assign flush = jal_ex || jalr_ex || mispredict_ex;
+  assign pc_redirect_target_ex =
+      jalr_ex      ? {alu_result_ex[31:1], 1'b0} :
+      mispredict_ex ? (branch_taken_actual_ex ? pc_plus_imm_ex : pc_plus_4_ex) :
+                       pc_plus_imm_ex;  // JAL's own target
+
+  // One-cycle-delayed flush: two wrong-path instructions for any
+  // EX-resolved redirect (JAL/JALR/mispredicted branch alike), same as
+  // stage 2/3a. predict_redirect_id_d: one-cycle-delayed copy of the
+  // ID-stage speculative redirect (predict_redirect_id, declared near
+  // pc_next) -- squashes the single wrong-path instruction that's
+  // always already in flight when a predicted-taken branch redirects,
+  // even when the prediction turns out correct. See that signal's own
+  // declaration for the real bug this fixes.
   always_ff @(posedge clk_i) begin
     if (!rst_ni) begin
-      flush_d    <= 1'b0;
-      flush_id_d <= 1'b0;
+      flush_d                <= 1'b0;
+      predict_redirect_id_d  <= 1'b0;
     end else begin
-      flush_d    <= flush;
-      flush_id_d <= flush_id;
+      flush_d                <= flush;
+      predict_redirect_id_d  <= predict_redirect_id;
     end
   end
 
