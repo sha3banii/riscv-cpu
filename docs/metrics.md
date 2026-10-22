@@ -151,3 +151,11 @@ CoreMark/MHz:   core_pipelined.sv: 0.987515 -> 1.001362 (+1.4%; first time over 
 True IPC:       core_pipelined.sv: 0.755 -> 0.765 (real instruction count / cycles). Now 82.2% of core.sv's own throughput (up from 81.1%).
 Fmax (FPGA):    not re-measured this round (per explicit priority on IPC over Fmax this session).
 Notes: JAL's target (pc+imm) needs no operand and is unconditionally taken, so it now gets the same free early-ID speculative redirect a correctly-predicted branch does (1 bubble cycle instead of 2), at zero misprediction risk. JALR (still 2 cycles, needs rs1) is the next-largest unaddressed source -- a return-address-stack predictor for the common `ret` idiom is the standard next lever, not yet implemented. Cumulative bubble-cycle cost model (1*jal + 2*jalr + 2*mispredict + 1*predict_taken_correct) confirmed to exactly match measured bubble cycles.
+
+## Milestone: return-address stack (RAS) for `ret` prediction — 2026-10-22
+Correctness:    riscv-arch-test 39/44 (same 5 expected Misalign failures, zero timeouts). CoreMark CRCs match, err=0.
+CoreMark/MHz:   core_pipelined.sv: 1.001362 -> 1.012981 (+1.2%). core.sv unchanged at 1.218233.
+True IPC:       core_pipelined.sv: 0.765 -> 0.774 (real instruction count / cycles). Now 83.2% of core.sv's own throughput (up from 82.2%).
+RAS accuracy:   11,455/11,456 CoreMark `ret` events correctly predicted (99.99%, essentially perfect for this workload's well-nested call/return pattern).
+Fmax (FPGA):    not re-measured this round (per explicit priority on IPC over Fmax this session).
+Notes: 8-entry x 32-bit stack, ID-stage speculative redirect (same mechanism as JAL/branch prediction), EX-stage verification against the real ALU-computed target, push/pop gated by already-bubble-safe EX-stage signals so wrong-path instructions can never corrupt the stack. 96.4% of CoreMark's real JALR events are the standard `ret` idiom (measured before implementing). Cumulative session progress: CoreMark/MHz 0.960073 -> 0.987515 (static predictor) -> 1.001362 (JAL redirect) -> 1.012981 (RAS), with two reverted dead ends (EX-stage branch resolution, dynamic 2-bit predictor) documented separately. Remaining overhead (mispredicted branches, correctly-predicted-taken branches' inherent 1-cycle cost, non-ret JALR) has no validated low-risk next step identified yet.

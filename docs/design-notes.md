@@ -2877,3 +2877,66 @@ common `jalr x0,0(x1)` / `ret` idiom, which is highly predictable in
 practice) is the standard technique for this case, but is real new
 scope, not a trivial extension of what JAL just got -- not pursued
 this round.
+
+## 2026-10-22 (cont'd) — Return-address stack: a real win on the `ret` idiom
+
+Direct follow-up, continuing the IPC work after JAL's early redirect:
+broke down JAL/JALR's remaining combined 51,776 bubble cycles by exact
+source (jal=14,003 events x 1 cycle = 14,003; jalr=11,885 events x 2
+cycles = 23,770 -- unchanged since JALR still resolved fully in EX,
+unlike JAL) and measured (read-only instrumentation, before writing
+any RTL) how much of JALR was the standard `ret` idiom specifically:
+96.4% (11,456/11,885), with call counts (jal rd=x1: 11,034; jalr
+rd=x1: 424; total 11,458) nearly balancing return counts -- strong
+evidence of well-nested, non-runaway-recursive call/return behavior, a
+good sign for a small hardware stack.
+
+**Implemented**: an 8-entry x 32-bit return-address stack (ID stage).
+A call (JAL or JALR with rd=x1) pushes its own return address; a real
+return (JALR rd=x0 rs1=x1) pops, both gated by EX-stage signals
+(already proven bubble-safe, same as branch_ex/jal_ex/jalr_ex) so the
+stack's own contents can never be corrupted by a wrong-path
+instruction. A JALR decoded as the `ret` pattern (ras_predict_id) gets
+the identical early-ID speculative redirect JAL and a predicted-taken
+branch already use, targeting the stack's own peeked value instead of
+pc_id+imm_id (JALR's target isn't pc-relative). Verified in EX the
+same way a branch is: ras_mispredict_ex compares the real target
+(alu_result_ex, already computed for every JALR regardless of
+prediction) against the carried ras_target_ex, feeding the existing
+flush/flush_d mechanism only on an actual misprediction. A JALR that
+isn't the `ret` pattern (a computed jump, e.g. a switch table) is
+completely unaffected -- still resolves fully in EX, same 2-cycle cost
+as always.
+
+Fully re-verified: full regression passes, riscv-arch-test 39/44 (same
+5 expected failures, zero timeouts -- confirming the RAS doesn't break
+riscv-arch-test's own, much simpler, non-nested call patterns either),
+CoreMark CRCs match (err=0).
+
+**Real, measured result**: cycles 998,640 -> 987,185 (bubble_cycles
+234,296 -> 222,841, exactly matching the updated cost model: 1*jal +
+1*ras_correct + 2*(jalr-ras_correct) + 2*mispredict +
+1*predict_taken_correct). RAS accuracy on CoreMark: 11,455/11,456
+correctly predicted (99.99%, essentially perfect -- the single miss is
+almost certainly the very first call/return pair, before the stack has
+anything meaningful in it). CoreMark/MHz 1.001362 -> 1.012981 (+1.2%).
+True IPC 0.765 -> 0.774, now 83.2% of core.sv's own throughput (up
+from 82.2%).
+
+Cumulative picture across this session's IPC work: 0.960073 (round 2
+baseline) -> 0.987515 (static branch predictor) -> 1.001362 (+ JAL
+early redirect) -> 1.012981 (+ RAS) -- real, each-step-measured
+progress, with two honestly-reverted dead ends (EX-stage branch
+resolution, dynamic 2-bit predictor) documented alongside the wins.
+
+Remaining overhead, in order of size: mispredicted branches (103,360
+cycles -- already shown not to improve with a dynamic predictor for
+this workload's branch mix); correctly-predicted-taken branches
+(93,163 cycles -- structural, the inherent one-cycle cost of any
+early redirect in this pipeline shape, not fixable without a deeper
+restructure like a fetch-stage BTB); the remaining non-ret JALR/RAS-
+miss cost (~24,700 cycles). None of these have a validated, low-risk
+next step the way JAL and the RAS did -- further gains here would need
+either a fetch-time target cache (a bigger, riskier structural change)
+or accepting this as close to a practical ceiling for prediction alone
+on this specific workload.

@@ -1,53 +1,71 @@
 `timescale 1ns / 1ps
 
-// Stage 3c of this project's pipelining work: static branch
-// prediction, replacing stages 3b/round-2's early-ID-resolution
-// entirely. See docs/design-notes.md's 2026-10-22 entries for the
-// full history this supersedes: round 1/2 trimmed early-ID-resolution's
-// own critical path twice (real Fmax wins, +34%/+3.0%), a third attempt
-// moved resolution to EX wholesale and was tested, measured, and
-// reverted (worse on both Fmax AND cycle count -- a branch's result
-// driving the PC the same cycle, with zero slack, is simply a bad fit
-// for EX-stage forwarding's own timing). None of those three addressed
-// the real, measured cost: with every branch resolving blind (no
-// prediction), EVERY taken branch paid a bubble and ANY branch whose
-// operand was still in EX paid a stall, regardless of how predictable
-// that branch actually was -- 26.6% of all CoreMark cycles (17.3%
-// bubble + 9.3% stall) were pure pipeline overhead, not real work same
-// instruction mix core.sv itself executes in 93.1% of its own cycles.
+// Stage 3c of this project's pipelining work: branch/call/return
+// prediction, replacing stage 3b/round-2's early-ID-resolution
+// entirely. Full history in docs/design-notes.md's 2026-10-22
+// entries, condensed here: round 1/2 trimmed early-ID-resolution's own
+// critical path twice (real Fmax wins, +34%/+3.0%); a third attempt
+// moved branch resolution to EX wholesale and was tested, measured,
+// and reverted (worse on both Fmax AND cycle count); a dynamic 2-bit
+// branch predictor was tested in two variants and also reverted
+// (worse than static, for a real, cost-structure reason -- see
+// design-notes). None of those addressed the actual measured cost:
+// with every branch resolving blind, every taken branch paid a bubble
+// and any branch whose operand was still in EX paid a stall,
+// regardless of how predictable it actually was -- 26.6% of CoreMark's
+// cycles were pure pipeline overhead, for the same instruction mix
+// core.sv itself executes in 93.1% of its own cycles.
 //
-// Real, measured CoreMark branch behavior (tb_coremark_pipelined.sv's
-// own instrumentation, checked BEFORE committing to this restructure,
-// not assumed): a trivial "backward branch (negative offset) predicts
-// taken, forward predicts not-taken" static heuristic -- using
-// instr_id[31], the B-type immediate's own sign bit, already available
-// straight off decode with no operand/forwarding dependency at all --
-// gets 75.0% of CoreMark's real (non-wrong-path) branches right. Loop
-// back-edges dominate that count and are backward, so this catches the
-// common "predict the loop keeps iterating" case cheaply.
+// Three independent prediction mechanisms, each validated by real
+// measurement BEFORE being built, not assumed correct in advance:
 //
-// New structure: predict_taken_id (ID, this module, below) decides
-// what to fetch immediately on decode -- no operand needed, so no
-// stall. The branch itself flows through to EX like any other
-// instruction (branch_ex/branch_taken_on_zero_ex/predict_taken_ex
-// carried via the ID/EX register below), where it's VERIFIED using the
-// same already-proven EX-stage forwarding (rdata1_ex_fwd/rdata2_ex_fwd)
-// and the same main ALU every other EX-stage consumer uses --
-// mispredict_ex (EX stage, below) is the only new combinational check,
-// feeding the EXISTING flush/flush_d redirect mechanism unchanged
-// (same 2-wrong-path-instruction bubble JAL/JALR already pays, now
-// paid only on an actual misprediction instead of on every taken
-// branch). Correctly predicted branches (the common case) cost zero
-// bubble cycles; previously every taken branch cost one, unconditionally.
+// 1. Branches: a static "backward (negative offset) predicts taken,
+//    forward predicts not-taken" heuristic, using instr_id[31] (the
+//    B-type immediate's own sign bit) straight off decode -- no
+//    operand, no forwarding, no ALU. Measured 75.0% accuracy on real
+//    CoreMark branches (loop back-edges dominate and are backward).
 //
-// The ID-stage speculative-fetch redirect (predict_taken_id ? pc_id+
-// imm_id : pc_id+4, in pc_next below) is gated by !(flush||flush_d) --
-// the exact same wrong-path-hijack bug class 2026-10-18's
-// flush_id_d/CoreMark mergesort bug taught this project to always
-// check for: without this gate, a wrong-path branch already being
-// squashed by an OLDER EX-resolved redirect would still independently
-// evaluate its own (irrelevant) prediction and hijack pc_next on the
-// very next cycle, exactly as the original bug did for flush_id.
+// 2. JAL: unconditionally taken with a target (pc+imm) that needs no
+//    operand at all, so it gets the identical early-ID redirect at
+//    zero misprediction risk -- there's nothing to get wrong.
+//
+// 3. JALR: a return-address stack (RAS, ID stage below) predicts the
+//    standard `ret` idiom (jalr x0,0(x1)) specifically. Measured
+//    96.4% of CoreMark's real JALR events are exactly this pattern,
+//    with call/return counts nearly balanced (no runaway recursion);
+//    the RAS itself got 11,455/11,456 (near 100%) of those right in
+//    practice. Any other JALR (a computed jump, e.g. a switch table)
+//    still resolves fully in EX, same 2-cycle cost as before.
+//
+// Common structure: a prediction decides what to fetch immediately on
+// decode (predict_redirect_id, ID stage below) -- no operand needed
+// for any of the three, so no stall anywhere. The redirecting
+// instruction still flows through to EX like any other (branch_ex/
+// predict_taken_ex or ras_predict_ex/ras_target_ex carried via the
+// ID/EX register), where branches and RAS-predicted JALRs are VERIFIED
+// using the already-proven EX-stage forwarding and the same main ALU
+// every other EX-stage consumer uses (mispredict_ex / ras_mispredict_ex)
+// -- feeding the existing flush/flush_d redirect mechanism, paid only
+// on an actual misprediction instead of unconditionally. JAL alone
+// needs no verification at all, since there's nothing to verify.
+// Correctly predicted/JAL/RAS-correct redirects cost exactly one
+// bubble cycle (the inherent wrong-path fetch already in flight when
+// any early redirect fires -- see predict_redirect_id's own
+// declaration); a genuine misprediction costs two, same as JALR's
+// unconditional-resolution case always did.
+//
+// The ID-stage speculative-fetch redirect is gated by
+// !(flush||flush_d||predict_redirect_id_d) -- the exact same
+// wrong-path-hijack bug class 2026-10-18's flush_id_d/CoreMark
+// mergesort bug taught this project to always check for: without this
+// gate, a wrong-path instruction already being squashed by an older
+// redirect would still independently evaluate its own (irrelevant)
+// prediction and hijack pc_next on the very next cycle. A second real
+// bug, also found via riscv-arch-test hanging (not assumed away): the
+// predicted-not-taken case was once wrongly special-cased to pc_id+4,
+// which equals the CURRENT pc under normal operation (pc_id lags pc by
+// exactly one stage) -- silently freezing fetch. Fixed by not
+// special-casing it at all; plain pc+4 already does the right thing.
 //
 // Same core.sv is untouched and still the default everywhere else --
 // this is a new, separate module so nothing already passing is at risk.
@@ -88,25 +106,33 @@ module core_pipelined #(
   // doesn't require it.
   logic        predict_taken_id;
   // predict_redirect_id: true exactly when pc_next below redirects
-  // early, in ID, to pc_id+imm_id -- either a predicted-taken branch
-  // (may be wrong; verified in EX, see mispredict_ex) or a JAL (always
-  // taken, target needs no operand, so always right -- added once the
-  // branch predictor's own bubble mechanism was already proven safe
-  // for this exact "early redirect, one cycle before verification"
-  // shape; JAL just never needs the verification step a branch does).
-  // predict_redirect_id_d (declared with flush_d, registered one cycle
-  // later) is needed for a real reason found by testing, not assumed:
-  // even a CORRECTLY predicted taken branch (and, by the same logic,
-  // JAL) has exactly one wrong-path instruction already in flight --
-  // whatever pc+4 fetched the same cycle the redirecting instruction
-  // was still being decoded, before the redirect could take effect the
-  // following cycle. Unlike a misprediction (caught by flush/flush_d),
-  // nothing was squashing this one, and it would silently flow through
-  // to execution -- confirmed by riscv-arch-test hanging: a loop's own
-  // counter-decrement got overwritten by its branch's wrong-path
-  // fall-through instruction, which happened to also write the same
-  // register, so the loop never terminated.
+  // early, in ID, to a predicted target -- a predicted-taken branch or
+  // a RAS-predicted `ret` (both may be wrong; verified in EX, see
+  // mispredict_ex/ras_mispredict_ex) or a JAL (always taken, target
+  // needs no operand, so always right -- added once the branch
+  // predictor's own bubble mechanism was already proven safe for this
+  // exact "early redirect, one cycle before verification" shape; JAL
+  // just never needs the verification step a branch or RAS prediction
+  // does). predict_redirect_id_d (declared with flush_d, registered
+  // one cycle later) is needed for a real reason found by testing, not
+  // assumed: even a CORRECTLY predicted taken branch (and, by the same
+  // logic, JAL) has exactly one wrong-path instruction already in
+  // flight -- whatever pc+4 fetched the same cycle the redirecting
+  // instruction was still being decoded, before the redirect could
+  // take effect the following cycle. Unlike a misprediction (caught by
+  // flush/flush_d), nothing was squashing this one, and it would
+  // silently flow through to execution -- confirmed by riscv-arch-test
+  // hanging: a loop's own counter-decrement got overwritten by its
+  // branch's wrong-path fall-through instruction, which happened to
+  // also write the same register, so the loop never terminated.
   logic        predict_redirect_id;
+  // ras_predict_id/ras_target_id: declared here, computed in the ID
+  // stage below (need jalr_id/rd_id/rs1 from the decoder, and the RAS
+  // array itself) -- see the RAS's own declaration there for the
+  // real, measured opportunity this is based on (96.4% of CoreMark's
+  // real JALR events are the standard `ret` idiom).
+  logic        ras_predict_id;
+  logic [31:0] ras_target_id;
 
   // ======================== IF stage ========================
   logic [31:0] pc, pc_next;
@@ -137,10 +163,13 @@ module core_pipelined #(
   // lags pc by exactly one stage -- using it here would silently
   // freeze fetch instead of advancing it, a real bug found via
   // riscv-arch-test hanging on every branch test before this fix). JAL
-  // is unconditional -- jal_id alone, no prediction to check.
-  assign predict_redirect_id = (jal_id || (branch_id && predict_taken_id)) && !(flush || flush_d || predict_redirect_id_d);
+  // is unconditional -- jal_id alone, no prediction to check. A
+  // RAS-predicted `ret` (ras_predict_id) targets ras_target_id (the
+  // stack's own peeked value) instead of pc_id+imm_id -- a JALR's
+  // target isn't pc-relative, so it can't reuse that formula.
+  assign predict_redirect_id = (jal_id || (branch_id && predict_taken_id) || ras_predict_id) && !(flush || flush_d || predict_redirect_id_d);
   assign pc_next = flush ? pc_redirect_target_ex :
-                    predict_redirect_id ? (pc_id + imm_id) :
+                    predict_redirect_id ? (ras_predict_id ? ras_target_id : pc_id + imm_id) :
                     pc + 32'd4;
 
   // No stall anymore -- prediction needs no operand, so fetch always
@@ -199,6 +228,46 @@ module core_pipelined #(
       .mem_load_unsigned_o    (mem_load_unsigned_id)
   );
 
+  // Return-address stack (RAS): an 8-entry x 32-bit array, predicting
+  // JALR's target for the standard `ret` idiom (jalr x0,0(x1), i.e.
+  // rd=x0 rs1=x1 per the RISC-V spec's own link-register convention).
+  // Measured BEFORE committing to this (tb_coremark_pipelined.sv's own
+  // instrumentation, same discipline as the branch predictor): 96.4%
+  // of CoreMark's real JALR events are exactly this pattern, and
+  // call/return counts nearly balance (11,458 calls vs 11,456
+  // returns), meaning no runaway recursion that would overflow 8
+  // entries in practice. JALR otherwise still resolves fully in EX
+  // (unconditional flush, 2-cycle cost) -- only the `ret` pattern gets
+  // speculative, verified prediction, the same structure as a branch's
+  // own predict/verify split.
+  //
+  // Push (a call: JAL or JALR with rd=x1) and pop (the real pop,
+  // confirming a predicted return actually happened) both gated by
+  // EX-stage signals (jal_ex/jalr_ex/rd_ex/rs1_ex, declared below --
+  // forward reference, see this module's own established convention)
+  // rather than ID-stage ones: those are already proven bubble-safe
+  // (forced to 0 on a wrong-path squash, same as branch_ex), so the
+  // stack's own contents can never be corrupted by a wrong-path call
+  // or return -- see the EX-stage always_ff (below) for the actual
+  // push/pop logic. The ID-stage peek (ras_target_id) below is read
+  // well after the matching call's own push has long since landed (an
+  // entire function body separates them in practice), so there's no
+  // real read-after-write hazard to handle, and no reset is needed --
+  // like the earlier branch predictor, this is purely a performance
+  // hint (misprediction recovery via flush/flush_d/predict_redirect_id_d
+  // handles correctness regardless of prediction quality, including a
+  // cold-start or underflowed peek).
+  localparam int RAS_DEPTH = 8;
+  localparam int RAS_IDX_BITS = $clog2(RAS_DEPTH);
+  logic [31:0] ras [0:RAS_DEPTH-1];
+  logic [RAS_IDX_BITS-1:0] ras_sp;
+  initial begin
+    ras_sp = '0;
+    for (int i = 0; i < RAS_DEPTH; i++) ras[i] = 32'b0;
+  end
+  assign ras_predict_id = jalr_id && rd_id == 5'd0 && rs1 == 5'd1;
+  assign ras_target_id = ras[ras_sp - 1'b1];
+
   logic [31:0] rdata1_id, rdata2_id;
   logic [31:0] wdata_wb;     // from WB stage, defined far below
   logic        reg_we_wb;
@@ -254,6 +323,8 @@ module core_pipelined #(
   logic [3:0]  alu_op_ex;
   logic        jal_ex, jalr_ex, lui_ex, auipc_ex;
   logic        branch_ex, branch_taken_on_zero_ex, predict_taken_ex;
+  logic        ras_predict_ex;
+  logic [31:0] ras_target_ex;
   logic        mem_read_ex, mem_write_ex;
   logic [1:0]  mem_size_ex;
   logic        mem_load_unsigned_ex;
@@ -270,8 +341,9 @@ module core_pipelined #(
   // declaration near pc_next for the real bug this fixes). No
   // data-hazard condition -- forwarding replaces it entirely (stage
   // 3a), now covering branch verification too since it happens in EX
-  // like everything else. branch_ex is included in the bubble's
-  // forced-0 list so a bubbled branch can never spuriously mispredict.
+  // like everything else. branch_ex/ras_predict_ex are included in the
+  // bubble's forced-0 list so a bubbled branch or RAS-predicted JALR
+  // can never spuriously mis-verify.
   always_ff @(posedge clk_i) begin
     if (!rst_ni || flush || flush_d || predict_redirect_id_d) begin
       reg_we_ex   <= 1'b0;
@@ -281,6 +353,7 @@ module core_pipelined #(
       lui_ex      <= 1'b0;
       auipc_ex    <= 1'b0;
       branch_ex   <= 1'b0;
+      ras_predict_ex <= 1'b0;
       mem_read_ex <= 1'b0;
     end else begin
       rdata1_ex               <= rdata1_id;
@@ -301,6 +374,8 @@ module core_pipelined #(
       branch_ex               <= branch_id;
       branch_taken_on_zero_ex <= branch_taken_on_zero_id;
       predict_taken_ex        <= predict_taken_id;
+      ras_predict_ex           <= ras_predict_id;
+      ras_target_ex            <= ras_target_id;
       mem_read_ex             <= mem_read_id;
       mem_write_ex            <= mem_write_id;
       mem_size_ex             <= mem_size_id;
@@ -368,25 +443,53 @@ module core_pipelined #(
   logic mispredict_ex;
   assign mispredict_ex = branch_ex && (branch_taken_actual_ex != predict_taken_ex);
 
-  // Redirect whenever EX holds a JAL/JALR or a mispredicted branch --
-  // a CORRECTLY predicted branch needs no redirect at all (fetch is
-  // already on the right path). JALR's target reuses alu_result_ex
-  // (rdata1_ex_fwd + imm_ex, decoder.sv already sets the ALU up for
-  // exactly that) with bit 0 cleared, same as core.sv's pc_next. JAL
-  // no longer reaches here at all -- see predict_redirect_id's own
-  // declaration (ID stage, above) for why: JAL's target (pc+imm) needs
-  // no operand and is unconditionally taken, so it gets the exact same
-  // free early-ID redirect a correctly-predicted branch does, at zero
-  // misprediction risk (unlike a branch, there's nothing to get wrong).
-  // A mispredicted branch's correct target is whichever path the
+  // ras_mispredict_ex: verifies a RAS-predicted `ret` the same way
+  // mispredict_ex verifies a branch -- alu_result_ex is JALR's real
+  // target regardless of whether it was predicted (decoder.sv already
+  // sets the ALU up for rs1+imm for any JALR), so comparing it against
+  // the carried ras_target_ex tells us if the stack's guess was right.
+  // Gated by jalr_ex && ras_predict_ex, both already forced to 0 on a
+  // bubble, so this is safely 0 for any wrong-path instruction.
+  logic [31:0] jalr_target_ex;
+  logic        ras_mispredict_ex;
+  assign jalr_target_ex = {alu_result_ex[31:1], 1'b0};
+  assign ras_mispredict_ex = jalr_ex && ras_predict_ex && (jalr_target_ex != ras_target_ex);
+
+  // Redirect whenever EX holds a mispredicted branch, OR a JALR that
+  // either wasn't predicted at all (ordinary case: always resolves
+  // here, same 2-cycle cost as before) or WAS RAS-predicted but got it
+  // wrong (ras_mispredict_ex) -- a JALR that was correctly
+  // RAS-predicted needs no redirect at all, same as a correctly
+  // predicted branch. JAL no longer reaches here at all -- see
+  // predict_redirect_id's own declaration (ID stage, above) for why:
+  // JAL's target (pc+imm) needs no operand and is unconditionally
+  // taken, so it gets the exact same free early-ID redirect a
+  // correctly-predicted branch does, at zero misprediction risk. A
+  // mispredicted branch's correct target is whichever path the
   // speculative fetch did NOT take: pc+imm if the real outcome was
-  // taken (predicted not-taken), pc+4 if not (predicted taken) -- the
-  // only remaining non-JALR case once JAL moved to ID, so no separate
-  // JAL fallback term is needed here any more.
-  assign flush = jalr_ex || mispredict_ex;
+  // taken (predicted not-taken), pc+4 if not (predicted taken).
+  assign flush = (jalr_ex && (!ras_predict_ex || ras_mispredict_ex)) || mispredict_ex;
   assign pc_redirect_target_ex =
-      jalr_ex ? {alu_result_ex[31:1], 1'b0} :
+      jalr_ex ? jalr_target_ex :
                 (branch_taken_actual_ex ? pc_plus_imm_ex : pc_plus_4_ex);
+
+  // RAS push/pop: a call (JAL or JALR writing the link register, x1)
+  // pushes its own return address (pc_plus_4_ex); a real return (JALR
+  // rd=x0 rs1=x1) pops. Both gated by EX-stage signals, already
+  // bubble-safe (forced to 0 on a wrong-path squash) -- see the RAS's
+  // own declaration (ID stage, above) for why no read-after-write
+  // hazard exists between this and the ID-stage peek, and why no reset
+  // or overflow/underflow handling is needed (pure performance hint,
+  // wraparound on either is just a rarer misprediction, not a
+  // correctness issue).
+  always_ff @(posedge clk_i) begin
+    if ((jal_ex || jalr_ex) && rd_ex == 5'd1) begin
+      ras[ras_sp] <= pc_plus_4_ex;
+      ras_sp      <= ras_sp + 1'b1;
+    end else if (jalr_ex && rd_ex == 5'd0 && rs1_ex == 5'd1) begin
+      ras_sp <= ras_sp - 1'b1;
+    end
+  end
 
   // One-cycle-delayed flush: two wrong-path instructions for any
   // EX-resolved redirect (JAL/JALR/mispredicted branch alike), same as

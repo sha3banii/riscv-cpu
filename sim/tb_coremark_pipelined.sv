@@ -66,9 +66,15 @@ module tb_coremark_pipelined;
   // already in flight when a taken prediction redirects, even when
   // it's right -- see predict_redirect_id's own declaration in
   // core_pipelined.sv). predicted_bubble_cycles below is a sanity
-  // check against these four counts, not a derivation.
+  // check against these counts, not a derivation.
   longint bubble_cycles, mispredict_events, predict_taken_correct_events;
   longint jal_events, jalr_events;
+  // ras_predict_correct_events: a RAS-predicted `ret` that verified
+  // correct in EX (1 bubble cycle, same as predict_taken_correct_events
+  // for a branch) -- jalr_events minus this count is what still costs
+  // 2 (unpredicted JALR, or a RAS misprediction).
+  longint ras_predict_correct_events;
+  longint jalr_ret_events, jal_call_events, jalr_call_events;
   /* verilator lint_off BLKSEQ */
   always @(posedge clk) if (rst_n && DUT.retired_o) retired_count++;
   always @(posedge clk) if (rst_n && (DUT.flush || DUT.flush_d || DUT.predict_redirect_id_d)) bubble_cycles++;
@@ -76,6 +82,10 @@ module tb_coremark_pipelined;
   always @(posedge clk) if (rst_n && DUT.jalr_ex) jalr_events++;
   always @(posedge clk) if (rst_n && DUT.mispredict_ex) mispredict_events++;
   always @(posedge clk) if (rst_n && DUT.branch_ex && DUT.predict_taken_ex && !DUT.mispredict_ex) predict_taken_correct_events++;
+  always @(posedge clk) if (rst_n && DUT.jalr_ex && DUT.ras_predict_ex && !DUT.ras_mispredict_ex) ras_predict_correct_events++;
+  always @(posedge clk) if (rst_n && DUT.jalr_ex && DUT.rd_ex == 5'd0 && DUT.rs1_ex == 5'd1) jalr_ret_events++;
+  always @(posedge clk) if (rst_n && DUT.jal_ex && DUT.rd_ex == 5'd1) jal_call_events++;
+  always @(posedge clk) if (rst_n && DUT.jalr_ex && DUT.rd_ex == 5'd1) jalr_call_events++;
   /* verilator lint_on BLKSEQ */
 
   initial begin
@@ -107,10 +117,15 @@ module tb_coremark_pipelined;
       $display("retired=%0d IPC=%0f", retired_count, real'(retired_count) / real'(cycles));
       $display("bubble_cycles=%0d (%0.1f%%)",
                 bubble_cycles, 100.0*real'(bubble_cycles)/real'(cycles));
-      $display("jal_events=%0d jalr_events=%0d mispredict_events=%0d predict_taken_correct_events=%0d",
-                jal_events, jalr_events, mispredict_events, predict_taken_correct_events);
-      $display("predicted_bubble_cycles=%0d (1*jal + 2*jalr + 2*mispredict + 1*predict_taken_correct)",
-                jal_events + 2*jalr_events + 2*mispredict_events + predict_taken_correct_events);
+      $display("jal_events=%0d jalr_events=%0d (ras_correct=%0d) mispredict_events=%0d predict_taken_correct_events=%0d",
+                jal_events, jalr_events, ras_predict_correct_events, mispredict_events, predict_taken_correct_events);
+      $display("predicted_bubble_cycles=%0d (1*jal + 1*ras_correct + 2*(jalr-ras_correct) + 2*mispredict + 1*predict_taken_correct)",
+                jal_events + ras_predict_correct_events + 2*(jalr_events - ras_predict_correct_events)
+                + 2*mispredict_events + predict_taken_correct_events);
+      $display("RAS: jalr_ret_events=%0d/%0d (%0.1f%%) correctly predicted=%0d/%0d (%0.1f%%) jal_call_events=%0d jalr_call_events=%0d",
+                jalr_ret_events, jalr_events, 100.0*real'(jalr_ret_events)/real'(jalr_events),
+                ras_predict_correct_events, jalr_ret_events, 100.0*real'(ras_predict_correct_events)/real'(jalr_ret_events),
+                jal_call_events, jalr_call_events);
     end else begin
       $display("TIMEOUT: CoreMark did not halt within %0d cycles", MAX_CYCLES);
       $display("1 TEST(S) FAILED");
