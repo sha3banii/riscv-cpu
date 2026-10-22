@@ -51,24 +51,29 @@ module tb_coremark_pipelined;
   // precise.
   longint retired_count;
   // Hazard-source breakdown: counting the RTL's own existing bubble
-  // conditions directly (hierarchical refs, no RTL change), updated
-  // for the static-branch-predictor architecture (no more stall --
-  // prediction needs no operand, see core_pipelined.sv's header).
-  // bubble_cycles: the ID/EX register's own bubble condition
-  // (flush||flush_d||predict_redirect_id_d). jal_jalr_events: always 2
-  // bubble cycles each. mispredict_events: always 2 bubble cycles each
-  // (same flush/flush_d cost as JAL/JALR, regardless of which
-  // direction was predicted). predict_taken_correct_events: 1 bubble
-  // cycle each (the single wrong-path fetch already in flight when a
-  // taken prediction redirects, even when it's right -- see
-  // predict_redirect_id's own declaration in core_pipelined.sv).
-  // predicted_bubble_cycles below is a sanity check against these
-  // three counts, not a derivation.
-  longint bubble_cycles, jal_jalr_events, mispredict_events, predict_taken_correct_events;
+  // conditions directly (hierarchical refs, no RTL change), updated for
+  // the branch-predictor + JAL-early-redirect architecture (no stall --
+  // prediction and JAL's target both need no operand, see
+  // core_pipelined.sv's header). bubble_cycles: the ID/EX register's
+  // own bubble condition (flush||flush_d||predict_redirect_id_d).
+  // jal_events: 1 bubble cycle each (JAL's target needs no operand and
+  // is unconditionally taken, so it gets the same free early-ID
+  // redirect a correctly-predicted branch does, at zero misprediction
+  // risk). jalr_events: still 2 each (resolved in EX, same as a
+  // mispredict). mispredict_events: 2 each (same flush/flush_d cost as
+  // JALR, regardless of which direction was predicted).
+  // predict_taken_correct_events: 1 each (the single wrong-path fetch
+  // already in flight when a taken prediction redirects, even when
+  // it's right -- see predict_redirect_id's own declaration in
+  // core_pipelined.sv). predicted_bubble_cycles below is a sanity
+  // check against these four counts, not a derivation.
+  longint bubble_cycles, mispredict_events, predict_taken_correct_events;
+  longint jal_events, jalr_events;
   /* verilator lint_off BLKSEQ */
   always @(posedge clk) if (rst_n && DUT.retired_o) retired_count++;
   always @(posedge clk) if (rst_n && (DUT.flush || DUT.flush_d || DUT.predict_redirect_id_d)) bubble_cycles++;
-  always @(posedge clk) if (rst_n && (DUT.jal_ex || DUT.jalr_ex)) jal_jalr_events++;
+  always @(posedge clk) if (rst_n && DUT.jal_ex) jal_events++;
+  always @(posedge clk) if (rst_n && DUT.jalr_ex) jalr_events++;
   always @(posedge clk) if (rst_n && DUT.mispredict_ex) mispredict_events++;
   always @(posedge clk) if (rst_n && DUT.branch_ex && DUT.predict_taken_ex && !DUT.mispredict_ex) predict_taken_correct_events++;
   /* verilator lint_on BLKSEQ */
@@ -102,10 +107,10 @@ module tb_coremark_pipelined;
       $display("retired=%0d IPC=%0f", retired_count, real'(retired_count) / real'(cycles));
       $display("bubble_cycles=%0d (%0.1f%%)",
                 bubble_cycles, 100.0*real'(bubble_cycles)/real'(cycles));
-      $display("jal_jalr_events=%0d mispredict_events=%0d predict_taken_correct_events=%0d",
-                jal_jalr_events, mispredict_events, predict_taken_correct_events);
-      $display("predicted_bubble_cycles=%0d (2*jal_jalr + 2*mispredict + 1*predict_taken_correct)",
-                2*jal_jalr_events + 2*mispredict_events + predict_taken_correct_events);
+      $display("jal_events=%0d jalr_events=%0d mispredict_events=%0d predict_taken_correct_events=%0d",
+                jal_events, jalr_events, mispredict_events, predict_taken_correct_events);
+      $display("predicted_bubble_cycles=%0d (1*jal + 2*jalr + 2*mispredict + 1*predict_taken_correct)",
+                jal_events + 2*jalr_events + 2*mispredict_events + predict_taken_correct_events);
     end else begin
       $display("TIMEOUT: CoreMark did not halt within %0d cycles", MAX_CYCLES);
       $display("1 TEST(S) FAILED");

@@ -2830,3 +2830,50 @@ heuristic's own cost-aware bias, might still do better -- but neither
 has real data behind it yet, and this workload's heavy loop-back-edge
 skew may mean there just isn't much headroom left for a smarter
 predictor to capture here.
+
+## 2026-10-22 (cont'd) — JAL early redirect: CoreMark/MHz crosses 1.0 for the first time
+
+Direct follow-up, continuing the IPC work after the dynamic-predictor
+experiment was reverted: broke down the static predictor's own
+248,299 bubble cycles by source (jal_jalr_events=25,888 x 2=51,776;
+mispredict_events=51,680 x 2=103,360; predict_taken_correct_events=
+93,163 x 1=93,163) to find the next real lever instead of guessing.
+JAL/JALR's combined 51,776 cycles split almost evenly (jal=14,003,
+jalr=11,885) -- and unlike a branch or JALR, JAL's target (pc+imm)
+needs no operand at all and is unconditionally taken, so it can get
+the exact same free early-ID redirect a correctly-predicted branch
+does, at zero misprediction risk (there's nothing to get wrong).
+
+Implemented: predict_redirect_id (ID stage) now fires on jal_id alone
+(unconditional, no prediction needed) as well as a predicted-taken
+branch, reusing the identical mechanism -- same target formula
+(pc_id+imm_id, already proven correct for branches), same
+predict_redirect_id_d one-bubble-cycle protection. flush (EX stage)
+no longer includes jal_ex -- JAL never reaches EX-stage resolution at
+all any more, only JALR and a genuine branch misprediction do.
+pc_redirect_target_ex's own JAL fallback case became dead code once
+jal_ex left flush's condition and was removed (the only remaining
+flush source besides JALR is mispredict_ex). jal_ex/jal_mem/jal_wb
+still flow through unchanged for JAL's own register write (pc+4 to
+rd) -- only the control-flow redirect path changed, not the
+data/writeback path.
+
+Fully re-verified: full regression passes, riscv-arch-test 39/44 (same
+5 expected failures, zero timeouts -- including the JAL-specific
+tests), CoreMark CRCs match (err=0).
+
+**Real, measured result**: cycles 1,012,643 -> 998,640 (bubble_cycles
+248,299 -> 234,296, exactly matching jal(1x)+jalr(2x)+mispredict(2x)+
+predict_taken_correct(1x)'s predicted total, confirming the cost model
+is fully understood). CoreMark/MHz 0.987515 -> 1.001362 -- **crosses
+1.0 for the first time**. True IPC (real instruction count / cycles)
+0.755 -> 0.765, now 82.2% of core.sv's own throughput (up from 81.1%).
+
+JALR (11,885 events, still 2 cycles each = 23,770 cycles) remains the
+next-largest single-source-not-yet-addressed item, but can't get the
+same free treatment -- its target genuinely depends on rs1, which
+JAL's doesn't. A return-address-stack predictor (specifically for the
+common `jalr x0,0(x1)` / `ret` idiom, which is highly predictable in
+practice) is the standard technique for this case, but is real new
+scope, not a trivial extension of what JAL just got -- not pursued
+this round.

@@ -88,18 +88,24 @@ module core_pipelined #(
   // doesn't require it.
   logic        predict_taken_id;
   // predict_redirect_id: true exactly when pc_next below redirects
-  // speculatively to the ID-stage prediction. predict_redirect_id_d
-  // (declared with flush_d, registered one cycle later) is needed for
-  // a real reason found by testing, not assumed: even a CORRECTLY
-  // predicted taken branch has exactly one wrong-path instruction
-  // already in flight -- whatever pc+4 fetched the same cycle the
-  // branch was still being decoded, before the redirect could take
-  // effect the following cycle. Unlike a misprediction (caught by
-  // flush/flush_d), nothing was squashing this one, and it would
-  // silently flow through to execution -- confirmed by riscv-arch-test
-  // hanging: a loop's own counter-decrement got overwritten by its
-  // branch's wrong-path fall-through instruction, which happened to
-  // also write the same register, so the loop never terminated.
+  // early, in ID, to pc_id+imm_id -- either a predicted-taken branch
+  // (may be wrong; verified in EX, see mispredict_ex) or a JAL (always
+  // taken, target needs no operand, so always right -- added once the
+  // branch predictor's own bubble mechanism was already proven safe
+  // for this exact "early redirect, one cycle before verification"
+  // shape; JAL just never needs the verification step a branch does).
+  // predict_redirect_id_d (declared with flush_d, registered one cycle
+  // later) is needed for a real reason found by testing, not assumed:
+  // even a CORRECTLY predicted taken branch (and, by the same logic,
+  // JAL) has exactly one wrong-path instruction already in flight --
+  // whatever pc+4 fetched the same cycle the redirecting instruction
+  // was still being decoded, before the redirect could take effect the
+  // following cycle. Unlike a misprediction (caught by flush/flush_d),
+  // nothing was squashing this one, and it would silently flow through
+  // to execution -- confirmed by riscv-arch-test hanging: a loop's own
+  // counter-decrement got overwritten by its branch's wrong-path
+  // fall-through instruction, which happened to also write the same
+  // register, so the loop never terminated.
   logic        predict_redirect_id;
 
   // ======================== IF stage ========================
@@ -116,22 +122,23 @@ module core_pipelined #(
       .q_o    (pc)
   );
 
-  // Priority: flush (JAL/JALR/mispredicted branch, resolved in EX --
-  // older in program order than anything ID currently holds) over the
+  // Priority: flush (JALR/mispredicted branch, resolved in EX -- older
+  // in program order than anything ID currently holds) over the
   // ID-stage speculative-fetch redirect over plain pc+4. The
   // speculative redirect (predict_redirect_id, declared above) is
   // gated by !(flush||flush_d||predict_redirect_id_d) -- see its own
-  // declaration for why: without this, a wrong-path branch already
-  // being squashed by an older redirect (EX-resolved OR this module's
-  // own ID-stage speculative one) would still independently evaluate
-  // its own (irrelevant) prediction and hijack pc_next.
+  // declaration for why: without this, a wrong-path branch or JAL
+  // already being squashed by an older redirect (EX-resolved OR this
+  // module's own ID-stage speculative one) would still independently
+  // evaluate its own (irrelevant) prediction and hijack pc_next.
   // Only a predicted-TAKEN branch needs a special-cased redirect here
   // -- predicted-not-taken is already exactly what plain pc+4 produces
   // (pc_id+4 would equal pc itself under normal operation, since pc_id
   // lags pc by exactly one stage -- using it here would silently
   // freeze fetch instead of advancing it, a real bug found via
-  // riscv-arch-test hanging on every branch test before this fix).
-  assign predict_redirect_id = branch_id && predict_taken_id && !(flush || flush_d || predict_redirect_id_d);
+  // riscv-arch-test hanging on every branch test before this fix). JAL
+  // is unconditional -- jal_id alone, no prediction to check.
+  assign predict_redirect_id = (jal_id || (branch_id && predict_taken_id)) && !(flush || flush_d || predict_redirect_id_d);
   assign pc_next = flush ? pc_redirect_target_ex :
                     predict_redirect_id ? (pc_id + imm_id) :
                     pc + 32'd4;
@@ -365,15 +372,21 @@ module core_pipelined #(
   // a CORRECTLY predicted branch needs no redirect at all (fetch is
   // already on the right path). JALR's target reuses alu_result_ex
   // (rdata1_ex_fwd + imm_ex, decoder.sv already sets the ALU up for
-  // exactly that) with bit 0 cleared, same as core.sv's pc_next; JAL
-  // targets pc+imm. A mispredicted branch's correct target is whichever
-  // path the speculative fetch did NOT take: pc+imm if the real outcome
-  // was taken (predicted not-taken), pc+4 if not (predicted taken).
-  assign flush = jal_ex || jalr_ex || mispredict_ex;
+  // exactly that) with bit 0 cleared, same as core.sv's pc_next. JAL
+  // no longer reaches here at all -- see predict_redirect_id's own
+  // declaration (ID stage, above) for why: JAL's target (pc+imm) needs
+  // no operand and is unconditionally taken, so it gets the exact same
+  // free early-ID redirect a correctly-predicted branch does, at zero
+  // misprediction risk (unlike a branch, there's nothing to get wrong).
+  // A mispredicted branch's correct target is whichever path the
+  // speculative fetch did NOT take: pc+imm if the real outcome was
+  // taken (predicted not-taken), pc+4 if not (predicted taken) -- the
+  // only remaining non-JALR case once JAL moved to ID, so no separate
+  // JAL fallback term is needed here any more.
+  assign flush = jalr_ex || mispredict_ex;
   assign pc_redirect_target_ex =
-      jalr_ex      ? {alu_result_ex[31:1], 1'b0} :
-      mispredict_ex ? (branch_taken_actual_ex ? pc_plus_imm_ex : pc_plus_4_ex) :
-                       pc_plus_imm_ex;  // JAL's own target
+      jalr_ex ? {alu_result_ex[31:1], 1'b0} :
+                (branch_taken_actual_ex ? pc_plus_imm_ex : pc_plus_4_ex);
 
   // One-cycle-delayed flush: two wrong-path instructions for any
   // EX-resolved redirect (JAL/JALR/mispredicted branch alike), same as
