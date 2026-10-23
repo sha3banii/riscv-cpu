@@ -44,7 +44,7 @@
 // predict_taken_ex or ras_predict_ex/ras_target_ex carried via the
 // ID/EX register), where branches and RAS-predicted JALRs are VERIFIED
 // using the already-proven EX-stage forwarding and the same main ALU
-// every other EX-stage consumer uses (mispredict_ex / ras_mispredict_ex)
+// every other EX-stage consumer uses (mispredict_ex / ras_target_mismatch_ex)
 // -- feeding the existing flush/flush_d redirect mechanism, paid only
 // on an actual misprediction instead of unconditionally. JAL alone
 // needs no verification at all, since there's nothing to verify.
@@ -119,7 +119,7 @@ module core_pipelined #(
   // predict_redirect_id: true exactly when pc_next below redirects
   // early, in ID, to a predicted target -- a predicted-taken branch or
   // a RAS-predicted `ret` (both may be wrong; verified in EX, see
-  // mispredict_ex/ras_mispredict_ex) or a JAL (always taken, target
+  // mispredict_ex/ras_target_mismatch_ex) or a JAL (always taken, target
   // needs no operand, so always right -- added once the branch
   // predictor's own bubble mechanism was already proven safe for this
   // exact "early redirect, one cycle before verification" shape; JAL
@@ -454,22 +454,29 @@ module core_pipelined #(
   logic mispredict_ex;
   assign mispredict_ex = branch_ex && (branch_taken_actual_ex != predict_taken_ex);
 
-  // ras_mispredict_ex: verifies a RAS-predicted `ret` the same way
-  // mispredict_ex verifies a branch -- alu_result_ex is JALR's real
-  // target regardless of whether it was predicted (decoder.sv already
-  // sets the ALU up for rs1+imm for any JALR), so comparing it against
-  // the carried ras_target_ex tells us if the stack's guess was right.
-  // Gated by jalr_ex && ras_predict_ex, both already forced to 0 on a
-  // bubble, so this is safely 0 for any wrong-path instruction.
+  // ras_target_mismatch_ex: the raw comparison only -- whether JALR's
+  // real target (alu_result_ex, already computed for any JALR
+  // regardless of prediction) differs from what the RAS predicted.
+  // Deliberately NOT gated by jalr_ex/ras_predict_ex here (unlike an
+  // earlier version, named ras_mispredict_ex, that re-checked both
+  // inside this signal AND again in flush's own expression below --
+  // a provably redundant double-gate: jalr_ex && (!ras_predict_ex ||
+  // (jalr_ex && ras_predict_ex && M)) == jalr_ex && (!ras_predict_ex
+  // || M) for every combination of inputs, a standard boolean
+  // absorption identity. Found real via the FPGA Fmax regression this
+  // change recovers: alu_result_ex now had to clear TWO AND-gates
+  // (jalr_ex, ras_predict_ex) on top of the comparison itself before
+  // reaching flush, where only flush's own outer jalr_ex term was
+  // ever structurally necessary.
   logic [31:0] jalr_target_ex;
-  logic        ras_mispredict_ex;
+  logic        ras_target_mismatch_ex;
   assign jalr_target_ex = {alu_result_ex[31:1], 1'b0};
-  assign ras_mispredict_ex = jalr_ex && ras_predict_ex && (jalr_target_ex != ras_target_ex);
+  assign ras_target_mismatch_ex = jalr_target_ex != ras_target_ex;
 
   // Redirect whenever EX holds a mispredicted branch, OR a JALR that
   // either wasn't predicted at all (ordinary case: always resolves
   // here, same 2-cycle cost as before) or WAS RAS-predicted but got it
-  // wrong (ras_mispredict_ex) -- a JALR that was correctly
+  // wrong (ras_target_mismatch_ex) -- a JALR that was correctly
   // RAS-predicted needs no redirect at all, same as a correctly
   // predicted branch. JAL no longer reaches here at all -- see
   // predict_redirect_id's own declaration (ID stage, above) for why:
@@ -479,7 +486,7 @@ module core_pipelined #(
   // mispredicted branch's correct target is whichever path the
   // speculative fetch did NOT take: pc+imm if the real outcome was
   // taken (predicted not-taken), pc+4 if not (predicted taken).
-  assign flush = (jalr_ex && (!ras_predict_ex || ras_mispredict_ex)) || mispredict_ex;
+  assign flush = (jalr_ex && (!ras_predict_ex || ras_target_mismatch_ex)) || mispredict_ex;
   assign pc_redirect_target_ex =
       jalr_ex ? jalr_target_ex :
                 (branch_taken_actual_ex ? pc_plus_imm_ex : pc_plus_4_ex);

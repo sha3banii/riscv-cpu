@@ -82,7 +82,7 @@ module tb_coremark_pipelined;
   always @(posedge clk) if (rst_n && DUT.jalr_ex) jalr_events++;
   always @(posedge clk) if (rst_n && DUT.mispredict_ex) mispredict_events++;
   always @(posedge clk) if (rst_n && DUT.branch_ex && DUT.predict_taken_ex && !DUT.mispredict_ex) predict_taken_correct_events++;
-  always @(posedge clk) if (rst_n && DUT.jalr_ex && DUT.ras_predict_ex && !DUT.ras_mispredict_ex) ras_predict_correct_events++;
+  always @(posedge clk) if (rst_n && DUT.jalr_ex && DUT.ras_predict_ex && !DUT.ras_target_mismatch_ex) ras_predict_correct_events++;
   always @(posedge clk) if (rst_n && DUT.jalr_ex && DUT.rd_ex == 5'd0 && DUT.rs1_ex == 5'd1) jalr_ret_events++;
   always @(posedge clk) if (rst_n && DUT.jal_ex && DUT.rd_ex == 5'd1) jal_call_events++;
   always @(posedge clk) if (rst_n && DUT.jalr_ex && DUT.rd_ex == 5'd1) jalr_call_events++;
