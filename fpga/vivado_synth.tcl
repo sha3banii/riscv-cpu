@@ -46,14 +46,39 @@ file mkdir $outdir
 read_verilog -sv $srcs
 read_xdc $xdc
 
-synth_design -top $top -part $part
+# fpga_top_pipelined specifically: PerformanceOptimized synthesis +
+# retiming + a higher-effort place/route strategy, confirmed this
+# session (docs/design-notes.md's 2026-10-23 entry) to recover most of
+# a real Fmax regression (branch prediction/JAL-redirect/RAS added
+# real IPC but widened the flush logic's own critical path) --
+# WNS -5.284ns -> -4.838ns, Fmax ~65.4MHz -> ~67.4MHz, bringing
+# CoreMark/sec back to within 0.6% of the pre-regression baseline.
+# Zero RTL risk: retiming/placement are tool-verified functionally
+# equivalent optimizations, not RTL changes, so no re-verification
+# beyond the usual post-route timing report is needed. fpga_top
+# (core.sv) keeps the plain default strategy -- this hasn't been
+# measured there and core.sv's own reference numbers predate it.
+if {$top eq "fpga_top_pipelined"} {
+    synth_design -top $top -part $part -directive PerformanceOptimized
 
-write_checkpoint -force "$outdir/post_synth.dcp"
-report_utilization -file "$outdir/post_synth_utilization.rpt"
+    write_checkpoint -force "$outdir/post_synth.dcp"
+    report_utilization -file "$outdir/post_synth_utilization.rpt"
 
-opt_design
-place_design
-route_design
+    opt_design
+    place_design -directive Explore
+    phys_opt_design -directive AddRetime
+    phys_opt_design -directive ExploreWithAggressiveHoldFix
+    route_design -directive HigherDelayCost
+} else {
+    synth_design -top $top -part $part
+
+    write_checkpoint -force "$outdir/post_synth.dcp"
+    report_utilization -file "$outdir/post_synth_utilization.rpt"
+
+    opt_design
+    place_design
+    route_design
+}
 
 write_checkpoint -force "$outdir/post_route.dcp"
 report_utilization -file "$outdir/post_route_utilization.rpt"

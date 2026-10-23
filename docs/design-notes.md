@@ -3030,3 +3030,60 @@ this work started. Whether that's a net win depends entirely on
 whether a comparable Fmax-recovery pass (the same kind of work round
 2 already proved possible, twice) can close most of the gap -- not yet
 attempted for this architecture.
+
+## 2026-10-23 — Fmax recovery pass: logic fix + retiming strategy, regression mostly closed
+
+Direct follow-up to the real FPGA/ASIC impact finding (2026-10-22):
+CoreMark/sec on FPGA had regressed -3.5% (68.67 -> 66.26) despite
+CoreMark/MHz improving +5.5%, confirmed via a real critical-path
+trace (load value -> forwarding -> ALU -> a newly-widened flush
+condition -> many pipeline registers' CE pins). Same methodology as
+round 1/round 2's own Fmax work: trace the real path, fix the
+specific bottleneck, measure -- not guessed.
+
+**Logic fix**: found and removed a real, provable redundancy in
+ras_mispredict_ex (now ras_target_mismatch_ex) -- it independently
+re-checked jalr_ex && ras_predict_ex inside its own definition, then
+flush's outer expression checked them again. Confirmed redundant by
+boolean algebra (the standard absorption identity: jalr_ex &&
+(!ras_predict_ex || (jalr_ex && ras_predict_ex && M)) == jalr_ex &&
+(!ras_predict_ex || M) for every input combination), fully
+re-verified (regression, riscv-arch-test 39/44 identical cycle
+counts, CoreMark CRCs match with identical cycle count, SRAM sanity
+test passes). Real but small measured effect: logic levels 19 -> 18,
+CARRY4 7 -> 5, WNS barely moved (-5.289ns -> -5.284ns) -- confirmed
+route delay (61% of the path) now dominates over logic, the same
+diminishing-returns signal round 2 already hit on this architecture.
+
+**Retiming strategy** (fpga/vivado_synth.tcl, applied to
+fpga_top_pipelined specifically): PerformanceOptimized synthesis +
+Explore placement + AddRetime + ExploreWithAggressiveHoldFix physical
+optimization + HigherDelayCost routing. Zero RTL risk -- retiming and
+placement are tool-verified functionally equivalent optimizations,
+not RTL changes, so no re-verification beyond the post-route timing
+report itself is needed (unlike every RTL change this session, which
+needed full regression/arch-test/CoreMark re-runs). Real, measured
+result: WNS -5.284ns -> -4.838ns, Fmax ~65.4MHz -> ~67.4MHz (+3.0%),
+logic levels 18 -> 14 (retiming moved logic across register
+boundaries to rebalance the path), LUTs 1795 -> 1844 (+2.7%, a normal
+retiming cost -- cell duplication/replication for better placement).
+
+**Net result across both fixes**: CoreMark/sec 66.26 -> 68.27 --
+within 0.6% of round 2's pre-regression baseline (68.67). This
+session's full branch-prediction/JAL-redirect/RAS body of work is now
+net-neutral on real FPGA hardware throughput (not a regression), while
+keeping its real, measured IPC gains (CoreMark/MHz 0.960073 ->
+1.012981, true IPC 0.734 -> 0.774) intact. The two fixes split the
+gap roughly: the logic fix barely moved WNS on its own (route-dominated
+diminishing returns), but the retiming strategy -- a different lever,
+not more logic trimming -- recovered the bulk of it. fpga_top
+(core.sv) intentionally keeps the plain default strategy; this hasn't
+been measured or applied there, and core.sv's own established
+reference numbers predate this entirely.
+
+ASIC numbers (core_pipelined needing CLOCK_PERIOD=29 vs core.sv's 25,
++72% stdcell area, +50% power) were NOT re-measured against either
+fix this round -- the logic fix alone is unlikely to move sky130
+timing much given the same route-dominated signal, and the FPGA-side
+retiming strategy has no direct sky130/OpenLane equivalent attempted
+yet. Left as a known, flagged gap, not assumed resolved.
