@@ -2940,3 +2940,93 @@ next step the way JAL and the RAS did -- further gains here would need
 either a fetch-time target cache (a bigger, riskier structural change)
 or accepting this as close to a practical ceiling for prediction alone
 on this specific workload.
+
+## 2026-10-22 (cont'd) — Real FPGA + ASIC impact of this session's IPC work
+
+Direct follow-up to "are all these changes on the pipelined design? If
+so, we need to do a run on fpga and asic and understand impact." All
+of this session's branch-prediction/JAL/RAS work is in
+core_pipelined.sv only; core.sv is untouched throughout (explicit
+design principle). Re-ran both flows to find the real hardware cost
+of the cycle-count wins, not just trust simulation.
+
+**FPGA (Vivado, fresh synthesis+PnR on the current RTL)**: a genuine
+area win and a real Fmax cost.
+- LUTs: 2267 (round 2 baseline) -> 1790 (-21%) -- removing the old
+  early-ID-resolution machinery (second ALU, dedicated forwarding mux,
+  stall logic) outweighed everything the predictor/JAL redirect/RAS
+  added.
+- WNS: -3.980ns -> -5.289ns. Fmax ~71.53MHz -> ~65.41MHz (-8.6%). New
+  critical path: a load's value through forwarding into the main ALU,
+  into the now-wider flush condition (checking JALR/RAS-mispredict/
+  branch-mispredict together) -- more logic now feeds the bubble/flush
+  mechanism gating many pipeline registers' CE pins.
+- Net, real-world metric (CoreMark/sec = CoreMark/MHz x Fmax): 68.67
+  (round 2) -> 66.26 (now), a **-3.5% regression** despite CoreMark/MHz
+  itself improving +5.5% (0.960073 -> 1.012981). This is the honest
+  answer to "does the IPC work actually help on real hardware": not
+  yet, on FPGA, without a dedicated Fmax pass -- round 2 itself only
+  reached 71.5MHz after two rounds of targeted critical-path fixes,
+  and this new logic hasn't had that treatment at all yet.
+
+**ASIC (OpenLane/sky130, core_pipelined's first-ever run)**: needed
+USE_SRAM_DMEM support added to core_pipelined.sv first (it only ever
+instantiated dmem.sv's flip-flop array before) -- without it, dmem
+would explode into standard cells instead of mapping to the same
+dense SRAM macro core.sv's own run uses, dominating any area
+comparison with noise instead of signal. Added mirroring core.sv's
+exact generate-if structure; verified safe before trusting any
+numbers built on it: confirmed dmem_sram.sv's external timing contract
+is identical to dmem.sv's (both settle exactly one cycle after the
+address is presented -- core.sv's own tb_core_loadstore_sram.sv proves
+this), so the pipeline's MEM stage needed zero timing changes. A new
+tb_core_pipelined_loadstore_sram.sv confirms the SRAM path itself
+works correctly end to end for the pipeline too, not just that the
+unaffected default path still passes.
+
+core.sv's own ASIC run closed cleanly at CLOCK_PERIOD=25 (40MHz).
+core_pipelined did NOT close at that same target (WNS=-1.664ns) --
+same Fmax-regression story as FPGA, now confirmed on sky130 too, not
+just the Xilinx toolchain. Found the real margin needed by measurement
+rather than guessing: 25ns (WNS=-1.664ns) -> 28ns (WNS=-0.164ns, very
+close) -> 29ns (WNS=0, TNS=0, clean). core_pipelined's real ASIC
+baseline is CLOCK_PERIOD=29 (~34.5MHz), not 25 -- a real, measured 29%
+slower clock than core.sv needs for the same clean-closure bar.
+
+Real comparison (same die area, same SRAM macro, both clean closure):
+
+| Metric                  | core.sv (25ns/40MHz) | core_pipelined (29ns/34.5MHz) |
+|--------------------------|----------------------|-------------------------------|
+| Stdcell area             | 54,399.7 um^2        | 93,586 um^2 (+72%)            |
+| Macro area               | 190,713 um^2         | 190,713 um^2 (identical)      |
+| Utilization              | 31.5%                | 36.5%                         |
+| Power (total)            | 4.54mW               | 6.80mW (+50%)                 |
+| Setup WNS/TNS            | 0 / 0                | 0 / 0 (both clean)            |
+| LVS errors               | 0                    | 0                             |
+| Antenna violations       | 13 nets / 14 pins    | 27 nets / 33 pins             |
+| Antenna diodes inserted  | 272                  | 311                           |
+| Magic DRC (known artifact) | 2,832,096          | 2,832,096 (identical)         |
+| KLayout/route DRC        | 0 / 0                | 0 / 0                         |
+
+The stdcell area and power increases are genuinely structural (a
+5-stage pipeline has real extra pipeline registers and control logic
+a single-cycle core doesn't) -- interesting that this doesn't track
+the FPGA LUT comparison (where the pipelined core is now SMALLER):
+FPGA flip-flops come "free" within a slice's own LUT/FF fabric, while
+ASIC synthesizes every one as its own standard cell, so the two
+metrics diverge for a design with more pipeline registers even when
+its combinational logic shrank. Antenna violations roughly doubled
+but are the same documented tool/macro-layer-mapping class of issue
+this project already flagged for core.sv's own run, not a new,
+qualitatively different problem. LVS and route/KLayout DRC are clean
+on both, and the macro area is byte-for-byte identical, confirming
+the comparison methodology itself is apples-to-apples.
+
+**Honest bottom line**: this session's IPC work (static branch
+predictor, JAL early redirect, RAS) is a real, verified win on cycle
+count and a real, now-measured cost on both Fmax and ASIC area/power
+-- CoreMark/sec on FPGA is currently worse, not better, than before
+this work started. Whether that's a net win depends entirely on
+whether a comparable Fmax-recovery pass (the same kind of work round
+2 already proved possible, twice) can close most of the gap -- not yet
+attempted for this architecture.
