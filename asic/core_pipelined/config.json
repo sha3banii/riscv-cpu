@@ -13,7 +13,7 @@
         "dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8_blackbox.v"
     ],
     "CLOCK_PORT": "clk_i",
-    "CLOCK_PERIOD": 25,
+    "CLOCK_PERIOD": 29,
     "STA_CORNERS": ["nom_tt_025C_1v80"],
     "EXTRA_LEFS": ["dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8.lef"],
     "EXTRA_LIBS": ["dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib"],
