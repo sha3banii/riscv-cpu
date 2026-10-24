@@ -3314,3 +3314,39 @@ branch-prediction work was built to eliminate (26.6% of CoreMark's
 cycles were pure overhead before prediction existed). Not pursued:
 the IPC cost would likely exceed the Fmax gain, and this needs a
 properly-designed alternative (not a quick fix) if revisited.
+
+## 2026-10-24 (cont'd) — synth_design -retiming: third free win; ASIC re-measured, timing still clean
+
+**synth_design -retiming** (its own flag, separate from phys_opt_design's
+post-placement retiming): Vivado's own help text documents it as
+"maintains the original behavior and latency of the circuit and does
+not require changes to the RTL sources" -- same zero-RTL-risk category
+as the other two retiming wins this round. WNS -1.613ns -> -1.504ns,
+Fmax ~86.1MHz -> ~86.9MHz. Confirmed reproducible via the real
+fpga/vivado_synth.tcl script, not just the one-off experiment.
+Combined effect of all three free synthesis-strategy wins plus the
+load-use stall this session: Fmax 71.53MHz -> 86.93MHz, +21.5% over
+round 2's original baseline.
+
+**ASIC re-measurement** (closing a gap explicitly flagged open since
+2026-10-23: "ASIC numbers were NOT re-measured against either fix this
+round"): re-ran the OpenLane/sky130 flow for core_pipelined against the
+load-use-stall RTL at the same CLOCK_PERIOD=29 (~34.5MHz) that closed
+cleanly before. Result: timing still closes cleanly (Checker.SetupViolations
+and Checker.HoldViolations both report none found; post-PNR STA shows
+positive slack on every reported path; LVS passes) -- confirming the
+load-use stall doesn't regress ASIC timing closure at this target.
+
+One real, unexplained anomaly found, flagged honestly rather than
+silently accepted: this run reported 53 antenna violations (27 pin +
+26 net) versus the previously-documented "2 antenna violations,"
+and 2,832,096 Magic DRC errors versus KLayout DRC's 0 errors on the
+exact same GDS -- a stark disagreement between two independent DRC
+checkers on identical geometry strongly suggests a Magic rule-deck or
+tool-configuration issue in this specific run, not 2.8 million genuine
+new design violations appearing from an RTL change that only touched
+timing/control logic, not geometry-relevant structure. Not
+investigated further this round (lower priority than the user's
+stated FPGA Fmax target) -- flagged as a real, open discrepancy to
+resolve before trusting this run's DRC/antenna numbers for any
+ASIC-track decision.

@@ -64,8 +64,14 @@ read_xdc $xdc
 # risk win found the same way: trying additional iterations of the
 # same confirmed-valid directives on the load-use-stall netlist
 # recovered WNS -1.909ns -> -1.613ns (~84.0MHz -> ~85.2MHz) for free.
+#
+# synth_design's own -retiming flag (2026-10-24, same session) is a
+# third: synthesis-time register balancing, separate from
+# phys_opt_design's post-placement retiming, explicitly documented by
+# Vivado's own help text as behavior/latency-preserving (no RTL
+# change implied). WNS -1.613ns -> -1.504ns (~86.1MHz -> ~86.9MHz).
 if {$top eq "fpga_top_pipelined"} {
-    synth_design -top $top -part $part -directive PerformanceOptimized
+    synth_design -top $top -part $part -directive PerformanceOptimized -retiming
 
     write_checkpoint -force "$outdir/post_synth.dcp"
     report_utilization -file "$outdir/post_synth_utilization.rpt"
