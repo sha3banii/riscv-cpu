@@ -227,36 +227,25 @@ module core_pipelined #(
   // for why -- but still older in program order than anything ID
   // currently holds) over the ID-stage speculative-fetch redirect over
   // plain pc+4. The speculative redirect (predict_redirect_id,
-  // declared above) is gated by !(flush_d||flush_d2||
-  // predict_redirect_id_d) -- deliberately NOT the raw, combinational
-  // flush (unlike an earlier version of this gate): flush_d already
-  // has top priority in this very ternary, so gating against the
-  // immediate flush here would only matter for the one cycle where
-  // flush=1 but flush_d=0 (before the real redirect has registered) --
-  // and that cycle is provably safe to leave ungated, because the
-  // ID/EX bubble below squashes whatever ends up in ID purely by
-  // TIMING (flush||flush_d||flush_d2, computed straight from the
-  // ORIGINAL flush, never from what pc_next did in response), not by
-  // checking where it was fetched from. If a wrong-path instruction's
-  // own prediction hijacks pc_next during that one ungated cycle, the
-  // instruction it fetches is still provably wrong-path (fetched while
-  // an older redirect is still pending) and still gets squashed on
-  // schedule -- removing this gate from the raw flush was the last
-  // piece of the same Fmax fix flush_d's own declaration describes:
-  // without it, predict_redirect_id (feeding pc_next directly) still
-  // combinationally depended on alu_result_ex via flush, undoing the
-  // whole point of registering the redirect in the first place. Only a
-  // predicted-TAKEN branch needs a special-cased redirect here --
-  // predicted-not-taken is already exactly what plain pc+4 produces
-  // (pc_id+4 would equal pc itself under normal operation, since pc_id
-  // lags pc by exactly one stage -- using it here would silently
-  // freeze fetch instead of advancing it, a real bug found via
-  // riscv-arch-test hanging on every branch test before this fix). JAL
-  // is unconditional -- jal_id alone, no prediction to check. A
-  // RAS-predicted `ret` (ras_predict_id) targets ras_target_id (the
-  // stack's own peeked value) instead of pc_id+imm_id -- a JALR's
-  // target isn't pc-relative, so it can't reuse that formula.
-  assign predict_redirect_id = (jal_id || (branch_id && predict_taken_id) || ras_predict_id) && !(flush_d || flush_d2 || predict_redirect_id_d);
+  // declared above) is gated by !(flush||flush_d||flush_d2||
+  // predict_redirect_id_d) -- all three EX-resolved-redirect terms,
+  // matching the ID/EX bubble's own window exactly (see flush_d's
+  // declaration for why it's three, not two) -- without this, a
+  // wrong-path branch or JAL already being squashed by an older
+  // redirect (EX-resolved OR this module's own ID-stage speculative
+  // one) would still independently evaluate its own (irrelevant)
+  // prediction and hijack pc_next. Only a predicted-TAKEN branch needs
+  // a special-cased redirect here -- predicted-not-taken is already
+  // exactly what plain pc+4 produces (pc_id+4 would equal pc itself
+  // under normal operation, since pc_id lags pc by exactly one stage
+  // -- using it here would silently freeze fetch instead of advancing
+  // it, a real bug found via riscv-arch-test hanging on every branch
+  // test before this fix). JAL is unconditional -- jal_id alone, no
+  // prediction to check. A RAS-predicted `ret` (ras_predict_id) targets
+  // ras_target_id (the stack's own peeked value) instead of
+  // pc_id+imm_id -- a JALR's target isn't pc-relative, so it can't
+  // reuse that formula.
+  assign predict_redirect_id = (jal_id || (branch_id && predict_taken_id) || ras_predict_id) && !(flush || flush_d || flush_d2 || predict_redirect_id_d);
   assign pc_next = flush_d ? pc_redirect_target_d :
                     predict_redirect_id ? (ras_predict_id ? ras_target_id : pc_id + imm_id) :
                     pc + 32'd4;
