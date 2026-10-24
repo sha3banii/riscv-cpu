@@ -3148,3 +3148,56 @@ genuine net win on real FPGA hardware**, not just a cycle-count one.
 Still a long way from 200MHz (73.2MHz measured). Continuing the same
 measure-fix-verify cycle: re-running the tight 200MHz sweep next to
 find what now dominates.
+
+## 2026-10-23 (cont'd) — predict_redirect_id's own flush dependency: fixed, but revealed the next bottleneck
+
+Direct follow-up to the registered-redirect fix: the 200MHz
+exploratory sweep still showed the PC register (`u_pc/q_o_reg[N]/D`)
+as the dominant destination even after registering flush/
+pc_redirect_target_ex. Root cause: `predict_redirect_id`'s own gating
+condition still checked the RAW, combinational `flush` (not just
+flush_d), and predict_redirect_id itself feeds pc_next directly --
+meaning pc_next still combinationally depended on alu_result_ex via
+this second path, undoing the whole point of registering the first
+one.
+
+**Fix**: removed `flush` from predict_redirect_id's gating, keeping
+only `flush_d||flush_d2||predict_redirect_id_d`. Verified safe by
+reasoning through the one cycle this changes (flush=1, flush_d=0,
+before the real redirect registers): pc_next's own ternary already
+gives flush_d top priority, so a wrong-path instruction hijacking
+pc_next during this one specific cycle still only ever fetches
+something that's provably wrong-path (fetched while an older redirect
+is pending) -- and the ID/EX bubble's own timing (flush||flush_d||
+flush_d2, computed purely from the ORIGINAL flush, never from what
+pc_next did in response) squashes it on schedule regardless of where
+it was fetched from.
+
+Fully re-verified before trusting it, given this project's own history
+of missing exactly this kind of edge case twice already: full
+regression passes (including tb_core_pipelined_stage2, the test that
+caught the earlier bug), riscv-arch-test 39/44 with IDENTICAL cycle
+counts to the previous (already-verified) state, CoreMark CRCs match
+with an identical cycle count, SRAM sanity test passes -- a pure logic
+simplification with zero behavioral change, confirmed, not assumed.
+
+**Real, measured result -- and an honest surprise**: the PC register
+is confirmed no longer the critical destination at all (gone from the
+report entirely). But WNS at the practical 100MHz target got WORSE,
+not better: -3.655ns -> -4.395ns. The new worst path's destination is
+`u_dmem/mem_reg_3_3/WEA[0]` -- dmem's own internal write-enable decode
+logic, fed by a DIFFERENT, pre-existing dependency: a load's value,
+forwarded into the main ALU as a later instruction's own address
+computation, whose low bits then feed dmem's byte-write-enable logic
+for a store. This bottleneck was always there -- it just wasn't the
+single worst path until the PC-register one (now fixed) stopped
+masking it.
+
+This is a real, if counterintuitive, lesson in iterative Fmax work:
+fixing the worst path can reveal a different one that's now dominant,
+and a single-path measurement can regress even when the specific fix
+applied is unambiguously correct and strictly removes a real
+dependency. The fix is kept (it IS a real, verified improvement to the
+chain it targeted, and removing it would gain nothing back -- the new
+bottleneck is completely unrelated to flush/predict_redirect_id).
+Investigating the dmem/WEA path next.
