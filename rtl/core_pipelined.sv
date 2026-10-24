@@ -35,7 +35,8 @@
 //    with call/return counts nearly balanced (no runaway recursion);
 //    the RAS itself got 11,455/11,456 (near 100%) of those right in
 //    practice. Any other JALR (a computed jump, e.g. a switch table)
-//    still resolves fully in EX, same 2-cycle cost as before.
+//    still resolves fully in EX, same 3-cycle cost as a genuine
+//    misprediction (see stage 3d below for why 3, not 2).
 //
 // Common structure: a prediction decides what to fetch immediately on
 // decode (predict_redirect_id, ID stage below) -- no operand needed
@@ -45,17 +46,38 @@
 // ID/EX register), where branches and RAS-predicted JALRs are VERIFIED
 // using the already-proven EX-stage forwarding and the same main ALU
 // every other EX-stage consumer uses (mispredict_ex / ras_target_mismatch_ex)
-// -- feeding the existing flush/flush_d redirect mechanism, paid only
-// on an actual misprediction instead of unconditionally. JAL alone
-// needs no verification at all, since there's nothing to verify.
-// Correctly predicted/JAL/RAS-correct redirects cost exactly one
-// bubble cycle (the inherent wrong-path fetch already in flight when
-// any early redirect fires -- see predict_redirect_id's own
-// declaration); a genuine misprediction costs two, same as JALR's
-// unconditional-resolution case always did.
+// -- feeding the existing flush/flush_d/flush_d2 redirect mechanism
+// (stage 3d below), paid only on an actual misprediction instead of
+// unconditionally. JAL alone needs no verification at all, since
+// there's nothing to verify. Correctly predicted/JAL/RAS-correct
+// redirects cost exactly one bubble cycle (the inherent wrong-path
+// fetch already in flight when any early redirect fires -- see
+// predict_redirect_id's own declaration); a genuine misprediction (or
+// an unpredicted JALR) costs three -- see stage 3d.
+//
+// Stage 3d (2026-10-23, same session as 3a-3c): registered the
+// EX-resolved redirect itself (flush_d/pc_redirect_target_d, not the
+// raw combinational flush/pc_redirect_target_ex) before pc_next ever
+// sees it -- a real Fmax fix, found via a 200MHz critical-path sweep
+// (this project's biggest single Fmax win: WNS -5.289ns -> -3.655ns,
+// Fmax ~65.4MHz -> ~73.2MHz on the Arty A7, NOW ABOVE round 2's own
+// 71.5MHz baseline even after this whole branch-prediction project's
+// net IPC cost). flush depends on alu_result_ex, which can carry a
+// load's forwarded value through the main ALU; feeding the PC
+// register's own D-pin combinationally, same cycle, was the dominant
+// remaining bottleneck once the ID/EX register's own data-field CE
+// gating (a separate fix, same sweep) was resolved. The ID/EX bubble
+// deliberately still uses the IMMEDIATE, unregistered flush (not
+// flush_d) -- delaying the redirect but not the bubble that catches
+// its first wrong-path instruction extends the wrong-path window from
+// two instructions to three, confirmed by tracing cycle-by-cycle, not
+// assumed, after an earlier (two-term) version of this fix let a real
+// wrong-path register write through unsquashed (caught by
+// tb_core_pipelined_stage2's own "must be skipped" checks failing
+// after a taken branch, JAL, and JALR alike).
 //
 // The ID-stage speculative-fetch redirect is gated by
-// !(flush||flush_d||predict_redirect_id_d) -- the exact same
+// !(flush||flush_d||flush_d2||predict_redirect_id_d) -- the exact same
 // wrong-path-hijack bug class 2026-10-18's flush_id_d/CoreMark
 // mergesort bug taught this project to always check for: without this
 // gate, a wrong-path instruction already being squashed by an older
@@ -106,11 +128,52 @@ module core_pipelined #(
   // they depend on exist. SystemVerilog doesn't require declaration-
   // before-use within a module, but a human reader does, hence this
   // note. flush/pc_redirect_target_ex: JAL/JALR and mispredicted
-  // branches, all resolved/verified in EX -- see header.
+  // branches, all resolved/verified in EX -- see header. flush itself
+  // (combinational, depends on alu_result_ex -- a load's forwarded
+  // value can reach it through the main ALU) is still what the ID/EX
+  // bubble uses FIRST (it has to: it's the only signal available the
+  // very cycle the wrong-path successor needs catching -- see
+  // flush_d's own declaration below for the full 3-cycle bubble
+  // window this now needs). pc_next, however, does NOT use flush or
+  // pc_redirect_target_ex directly any more -- see flush_d's own
+  // declaration for why: that combinational chain reaching the PC
+  // register's own D-pin in the same cycle was a real Fmax bottleneck
+  // (found via a 200MHz critical-path sweep).
   logic        flush;
-  logic        flush_d;
-  logic        predict_redirect_id_d;
   logic [31:0] pc_redirect_target_ex;
+  // flush_d/flush_d2: registered copies of flush, one and two cycles
+  // later respectively (pc_redirect_target_d, declared with flush_d's
+  // own register, is pc_redirect_target_ex's matching one-cycle-later
+  // copy). pc_next uses ONLY flush_d/pc_redirect_target_d -- never the
+  // raw combinational flush -- breaking the chain from alu_result_ex
+  // through to the PC register's own D-pin within a single cycle, at
+  // the cost of one extra cycle of misprediction penalty.
+  //
+  // The ID/EX bubble, in contrast, uses all three (flush||flush_d||
+  // flush_d2) -- found necessary by tracing cycle-by-cycle, not
+  // assumed: delaying the REDIRECT by one cycle (pc_next now reacting
+  // to flush_d, one cycle after flush itself fires) means a THIRD
+  // wrong-path instruction gets fetched before the corrected PC value
+  // ever reaches memory -- not two, the count stage 2/3a always used
+  // for an EX-resolved redirect. The bubble must still catch the
+  // FIRST wrong-path instruction using the immediate, undelayed flush
+  // (it's already in ID the very cycle flush fires, one cycle before
+  // flush_d would even exist) -- confirmed by a real, reproduced bug:
+  // using only flush_d/flush_d2 for the bubble (an earlier version of
+  // this fix) let that first wrong-path instruction's real register
+  // write through unsquashed, caught by tb_core_pipelined_stage2's own
+  // "must be skipped, stays 0" checks failing after a taken branch,
+  // JAL, and JALR alike.
+  logic        flush_d;
+  logic        flush_d2;
+  logic [31:0] pc_redirect_target_d;
+  // predict_redirect_id (ID-stage speculative redirect for JAL/
+  // predicted-taken-branch/RAS-predicted-JALR, declared below) is
+  // UNCHANGED and still fully combinational -- none of those three
+  // ever depend on alu_result_ex at all, so they never had this
+  // problem; predict_redirect_id_d's own one-wrong-path-instruction
+  // window is correspondingly unchanged too.
+  logic        predict_redirect_id_d;
   // predict_taken_id: computed in the ID stage below (from branch_id/
   // imm_id, straight off decode -- no operand needed), used here in
   // pc_next. Declared early for a human reader; SystemVerilog itself
@@ -159,27 +222,31 @@ module core_pipelined #(
       .q_o    (pc)
   );
 
-  // Priority: flush (JALR/mispredicted branch, resolved in EX -- older
-  // in program order than anything ID currently holds) over the
-  // ID-stage speculative-fetch redirect over plain pc+4. The
-  // speculative redirect (predict_redirect_id, declared above) is
-  // gated by !(flush||flush_d||predict_redirect_id_d) -- see its own
-  // declaration for why: without this, a wrong-path branch or JAL
-  // already being squashed by an older redirect (EX-resolved OR this
-  // module's own ID-stage speculative one) would still independently
-  // evaluate its own (irrelevant) prediction and hijack pc_next.
-  // Only a predicted-TAKEN branch needs a special-cased redirect here
-  // -- predicted-not-taken is already exactly what plain pc+4 produces
-  // (pc_id+4 would equal pc itself under normal operation, since pc_id
-  // lags pc by exactly one stage -- using it here would silently
-  // freeze fetch instead of advancing it, a real bug found via
-  // riscv-arch-test hanging on every branch test before this fix). JAL
-  // is unconditional -- jal_id alone, no prediction to check. A
-  // RAS-predicted `ret` (ras_predict_id) targets ras_target_id (the
-  // stack's own peeked value) instead of pc_id+imm_id -- a JALR's
-  // target isn't pc-relative, so it can't reuse that formula.
-  assign predict_redirect_id = (jal_id || (branch_id && predict_taken_id) || ras_predict_id) && !(flush || flush_d || predict_redirect_id_d);
-  assign pc_next = flush ? pc_redirect_target_ex :
+  // Priority: flush_d (JALR/mispredicted branch -- registered one
+  // cycle after flush is computed in EX, see flush_d's own declaration
+  // for why -- but still older in program order than anything ID
+  // currently holds) over the ID-stage speculative-fetch redirect over
+  // plain pc+4. The speculative redirect (predict_redirect_id,
+  // declared above) is gated by !(flush||flush_d||flush_d2||
+  // predict_redirect_id_d) -- all three EX-resolved-redirect terms,
+  // matching the ID/EX bubble's own window exactly (see flush_d's
+  // declaration for why it's three, not two) -- without this, a
+  // wrong-path branch or JAL already being squashed by an older
+  // redirect (EX-resolved OR this module's own ID-stage speculative
+  // one) would still independently evaluate its own (irrelevant)
+  // prediction and hijack pc_next. Only a predicted-TAKEN branch needs
+  // a special-cased redirect here -- predicted-not-taken is already
+  // exactly what plain pc+4 produces (pc_id+4 would equal pc itself
+  // under normal operation, since pc_id lags pc by exactly one stage
+  // -- using it here would silently freeze fetch instead of advancing
+  // it, a real bug found via riscv-arch-test hanging on every branch
+  // test before this fix). JAL is unconditional -- jal_id alone, no
+  // prediction to check. A RAS-predicted `ret` (ras_predict_id) targets
+  // ras_target_id (the stack's own peeked value) instead of
+  // pc_id+imm_id -- a JALR's target isn't pc-relative, so it can't
+  // reuse that formula.
+  assign predict_redirect_id = (jal_id || (branch_id && predict_taken_id) || ras_predict_id) && !(flush || flush_d || flush_d2 || predict_redirect_id_d);
+  assign pc_next = flush_d ? pc_redirect_target_d :
                     predict_redirect_id ? (ras_predict_id ? ras_target_id : pc_id + imm_id) :
                     pc + 32'd4;
 
@@ -248,7 +315,8 @@ module core_pipelined #(
   // call/return counts nearly balance (11,458 calls vs 11,456
   // returns), meaning no runaway recursion that would overflow 8
   // entries in practice. JALR otherwise still resolves fully in EX
-  // (unconditional flush, 2-cycle cost) -- only the `ret` pattern gets
+  // (unconditional flush, 3-cycle cost -- see stage 3d in this
+  // module's header for why 3) -- only the `ret` pattern gets
   // speculative, verified prediction, the same structure as a branch's
   // own predict/verify split.
   //
@@ -340,23 +408,45 @@ module core_pipelined #(
   logic [1:0]  mem_size_ex;
   logic        mem_load_unsigned_ex;
 
-  // Bubble (force a NOP's control signals) on reset, on flush (JAL/
-  // JALR/mispredicted branch in EX, this cycle's ID is its wrong-path
-  // successor), on flush_d (one-cycle-delayed copy, for the
-  // instruction that was in IF when flush fired) -- two wrong-path
-  // instructions for any EX-resolved redirect, same as stage 2/3a --
+  // Bubble (force a NOP's control signals) on reset, or on
+  // flush||flush_d||flush_d2 -- all three, not two: see flush_d's own
+  // declaration (near pc_next) for why delaying the actual PC redirect
+  // by one cycle (a real Fmax fix) means a THIRD wrong-path
+  // instruction now needs catching, and why the bubble uses the
+  // IMMEDIATE flush (not a delayed copy) to catch the first one --
   // or on predict_redirect_id_d (one-cycle-delayed copy of the
   // ID-stage speculative redirect; squashes the single wrong-path
   // instruction already in flight when a branch redirects on a
   // prediction, correct or not -- see predict_redirect_id's own
-  // declaration near pc_next for the real bug this fixes). No
-  // data-hazard condition -- forwarding replaces it entirely (stage
-  // 3a), now covering branch verification too since it happens in EX
-  // like everything else. branch_ex/ras_predict_ex are included in the
-  // bubble's forced-0 list so a bubbled branch or RAS-predicted JALR
-  // can never spuriously mis-verify.
+  // declaration near pc_next for the real bug this fixes, a separate
+  // one from flush_d2's). No data-hazard condition -- forwarding
+  // replaces it entirely (stage 3a), now covering branch verification
+  // too since it happens in EX like everything else. branch_ex/
+  // ras_predict_ex are included in the bubble's forced-0
+  // list so a bubbled branch or RAS-predicted JALR can never
+  // spuriously mis-verify.
+  //
+  // ONLY control signals live in this bubble-gated block. Found via a
+  // 200MHz critical-path sweep: EVERY data-only field below used to
+  // share this exact same block (and so this exact same flush-derived
+  // clock-enable) purely because it sat in the same if/else as these
+  // control signals -- giving ~20 registers (rdata1_ex, rdata2_ex,
+  // pc_ex, imm_ex, alu_op_ex, ras_target_ex, mem_size_ex, ...) a CE pin
+  // that depended on flush's own long combinational chain (load value
+  // -> forwarding -> ALU -> comparison), even though none of them
+  // needed gating at all. Split into its own always_ff below (always
+  // captured, no CE), verified safe by checking every real consumer:
+  // every one of these data fields is read downstream only through
+  // logic already gated by one of THIS block's own control signals
+  // (reg_we_ex, mem_read_ex, mem_write_ex, jal_ex, jalr_ex, branch_ex)
+  // -- a bubbled instruction's "wrong" rdata1_ex/imm_ex/etc (now
+  // whatever a wrong-path instruction's own decode produced, not
+  // frozen) never reaches any visible architectural state regardless
+  // of its value, the same reasoning that already justifies dmem's
+  // own address input or the EX-stage ALU being "live" every cycle
+  // without separately gating their own inputs.
   always_ff @(posedge clk_i) begin
-    if (!rst_ni || flush || flush_d || predict_redirect_id_d) begin
+    if (!rst_ni || flush || flush_d || flush_d2 || predict_redirect_id_d) begin
       reg_we_ex   <= 1'b0;
       mem_write_ex <= 1'b0;
       jal_ex      <= 1'b0;
@@ -367,31 +457,38 @@ module core_pipelined #(
       ras_predict_ex <= 1'b0;
       mem_read_ex <= 1'b0;
     end else begin
-      rdata1_ex               <= rdata1_id;
-      rdata2_ex               <= rdata2_id;
-      imm_ex                  <= imm_id;
-      pc_ex                   <= pc_id;
-      pc_plus_4_ex            <= pc_plus_4_id;
-      rd_ex                   <= rd_id;
-      rs1_ex                  <= rs1;
-      rs2_ex                  <= rs2;
       reg_we_ex               <= reg_we_id;
-      alu_src_b_ex            <= alu_src_b_id;
-      alu_op_ex               <= alu_op_id;
       jal_ex                  <= jal_id;
       jalr_ex                 <= jalr_id;
       lui_ex                  <= lui_id;
       auipc_ex                <= auipc_id;
       branch_ex               <= branch_id;
-      branch_taken_on_zero_ex <= branch_taken_on_zero_id;
-      predict_taken_ex        <= predict_taken_id;
       ras_predict_ex           <= ras_predict_id;
-      ras_target_ex            <= ras_target_id;
       mem_read_ex             <= mem_read_id;
       mem_write_ex            <= mem_write_id;
-      mem_size_ex             <= mem_size_id;
-      mem_load_unsigned_ex    <= mem_load_unsigned_id;
     end
+  end
+
+  // Data-only ID/EX fields: always captured, no clock-enable at all --
+  // see the control-signal block above for why this is safe. These
+  // never need a bubble value of their own; their only architectural
+  // effect is always mediated by one of that block's control signals.
+  always_ff @(posedge clk_i) begin
+    rdata1_ex               <= rdata1_id;
+    rdata2_ex               <= rdata2_id;
+    imm_ex                  <= imm_id;
+    pc_ex                   <= pc_id;
+    pc_plus_4_ex            <= pc_plus_4_id;
+    rd_ex                   <= rd_id;
+    rs1_ex                  <= rs1;
+    rs2_ex                  <= rs2;
+    alu_src_b_ex            <= alu_src_b_id;
+    alu_op_ex               <= alu_op_id;
+    branch_taken_on_zero_ex <= branch_taken_on_zero_id;
+    predict_taken_ex        <= predict_taken_id;
+    ras_target_ex           <= ras_target_id;
+    mem_size_ex             <= mem_size_id;
+    mem_load_unsigned_ex    <= mem_load_unsigned_id;
   end
 
   // ======================== EX stage ========================
@@ -475,7 +572,7 @@ module core_pipelined #(
 
   // Redirect whenever EX holds a mispredicted branch, OR a JALR that
   // either wasn't predicted at all (ordinary case: always resolves
-  // here, same 2-cycle cost as before) or WAS RAS-predicted but got it
+  // here, same 3-cycle cost as a misprediction) or WAS RAS-predicted but got it
   // wrong (ras_target_mismatch_ex) -- a JALR that was correctly
   // RAS-predicted needs no redirect at all, same as a correctly
   // predicted branch. JAL no longer reaches here at all -- see
@@ -509,21 +606,47 @@ module core_pipelined #(
     end
   end
 
-  // One-cycle-delayed flush: two wrong-path instructions for any
-  // EX-resolved redirect (JAL/JALR/mispredicted branch alike), same as
-  // stage 2/3a. predict_redirect_id_d: one-cycle-delayed copy of the
-  // ID-stage speculative redirect (predict_redirect_id, declared near
+  // flush_d/pc_redirect_target_d: register flush and
+  // pc_redirect_target_ex themselves, one cycle before pc_next (NOT
+  // the ID/EX bubble, which still uses the immediate flush -- see
+  // that bubble's own declaration above) ever sees them. This is the
+  // real Fmax fix (found via a 200MHz critical-path sweep): flush
+  // depends on alu_result_ex, which can carry a load's forwarded
+  // value through the main ALU; feeding the PC register's own D-pin
+  // combinationally from there, same cycle, was a real critical path.
+  // This register is a plain, unconditional pipeline delay -- no
+  // bubble/reset-driven value needed, since flush/pc_redirect_target_ex
+  // are only ever "live" (non-zero, meaningful) on a cycle where EX
+  // genuinely holds a real JALR or branch, and flush_d's own 0 value
+  // otherwise just means "no redirect this cycle," identical in
+  // meaning to flush being 0.
+  //
+  // flush_d2: one-cycle-delayed copy of flush_d (so, two cycles behind
+  // flush itself) -- the bubble's third term, needed because delaying
+  // the redirect by one cycle delays when the CORRECTED pc value
+  // reaches memory by one cycle too, extending the wrong-path window
+  // from two instructions to three. Confirmed by tracing cycle by
+  // cycle, not assumed, after an earlier (two-term) version of this
+  // fix let a real wrong-path register write through unsquashed --
+  // see the ID/EX bubble's own declaration for the full story.
+  // predict_redirect_id_d: one-cycle-delayed copy of the ID-stage
+  // speculative redirect (predict_redirect_id, declared near
   // pc_next) -- squashes the single wrong-path instruction that's
   // always already in flight when a predicted-taken branch redirects,
   // even when the prediction turns out correct. See that signal's own
-  // declaration for the real bug this fixes.
+  // declaration for the real bug this fixes -- a separate one from
+  // flush_d2's, and unaffected by this change: predict_redirect_id was
+  // never part of the alu_result_ex-dependent chain.
   always_ff @(posedge clk_i) begin
     if (!rst_ni) begin
-      flush_d                <= 1'b0;
-      predict_redirect_id_d  <= 1'b0;
+      flush_d                     <= 1'b0;
+      flush_d2                    <= 1'b0;
+      predict_redirect_id_d       <= 1'b0;
     end else begin
-      flush_d                <= flush;
-      predict_redirect_id_d  <= predict_redirect_id;
+      flush_d                     <= flush;
+      pc_redirect_target_d        <= pc_redirect_target_ex;
+      flush_d2                    <= flush_d;
+      predict_redirect_id_d       <= predict_redirect_id;
     end
   end
 

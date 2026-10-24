@@ -3087,3 +3087,64 @@ fix this round -- the logic fix alone is unlikely to move sky130
 timing much given the same route-dominated signal, and the FPGA-side
 retiming strategy has no direct sky130/OpenLane equivalent attempted
 yet. Left as a known, flagged gap, not assumed resolved.
+
+## 2026-10-23 (cont'd) — Registered redirect: biggest single Fmax win yet, now ahead of round 2's baseline
+
+Direct follow-up to "don't stop till 200MHz" and the tight-constraint
+sweep's #1 remaining finding: a load's value, forwarded through the
+main ALU, fed `flush` -> `pc_next` -> the PC register's own D-pin
+combinationally, all in the same cycle. 804 endpoints still failed at
+a 200MHz constraint after the ID/EX register's data-field CE fix
+(down from 1312), and the overwhelming majority of the worst ones
+shared this exact source/destination pair.
+
+**Fix**: register the EX-resolved redirect itself (flush_d/
+pc_redirect_target_d, not the raw combinational flush/
+pc_redirect_target_ex) before pc_next ever sees it. This breaks the
+chain from alu_result_ex to the PC register within a single cycle --
+the combinational chain only has to meet a register's own setup time
+now, same as any other EX/MEM-register transit, not also reach the
+PC register the same cycle.
+
+**A real bug found and fixed before trusting this, not assumed away**:
+the first version of this fix (flush_pending/flush_pending_d, both
+registered) broke riscv-arch-test's own hand-written hazard tests --
+"dead_a/dead_b/dead_c must be skipped" checks failed, showing the
+wrong-path instruction's real value instead of 0. Root cause, found by
+tracing cycle-by-cycle with concrete addresses, not guessed: delaying
+the ACTUAL REDIRECT by one cycle (so pc_next reacts to flush_d, not
+flush) delays when the corrected PC value reaches memory by one cycle
+too -- extending the wrong-path window from the usual two instructions
+to THREE. The first wrong-path instruction is already in ID the very
+cycle flush itself fires, one cycle before flush_d even exists, so the
+ID/EX bubble has to keep using the IMMEDIATE, undelayed flush (not a
+delayed copy) to catch it -- only pc_next's own redirect needed
+delaying, not the bubble. Fixed by adding flush_d2 (a third,
+two-cycles-delayed term) to the bubble condition, keeping flush itself
+(not flush_d) as the bubble's first term.
+
+Fully re-verified after the fix: full regression passes (including
+tb_core_pipelined_stage2, which had caught the bug), riscv-arch-test
+39/44 (same 5 expected failures, cycle counts correctly UP slightly --
+the honest cost of the extra misprediction cycle), CoreMark CRCs
+match, SRAM sanity test passes. The bubble-cost model (3 cycles for a
+genuine misprediction or unpredicted JALR, 1 for everything resolved
+via the ID-stage speculative path) was confirmed to exactly match
+measured bubble cycles (274,951 predicted vs 274,951 measured) once
+the testbench's own instrumentation was updated to count flush_d2 too
+-- it initially missed this and silently undercounted, a reminder that
+instrumentation needs updating in lockstep with the RTL it measures.
+
+**Real, measured result**: WNS -4.557ns -> -3.655ns. Fmax
+~68.7MHz -> ~73.2MHz (FPGA, Arty A7, Vivado post-route) -- the single
+biggest Fmax win this project has measured in one step. CoreMark/MHz
+dropped to 0.962191 (from 1.012981, the honest IPC cost of 3-cycle
+mispredicts). Net result against round 2's own pre-branch-prediction
+baseline (71.53MHz / 0.960073 CoreMark/MHz / 68.67 CoreMark/sec):
+Fmax +2.4%, CoreMark/sec +2.6% (70.46) -- **this entire branch-
+prediction/JAL-redirect/RAS/Fmax-recovery body of work is now a
+genuine net win on real FPGA hardware**, not just a cycle-count one.
+
+Still a long way from 200MHz (73.2MHz measured). Continuing the same
+measure-fix-verify cycle: re-running the tight 200MHz sweep next to
+find what now dominates.

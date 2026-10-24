@@ -77,7 +77,7 @@ module tb_coremark_pipelined;
   longint jalr_ret_events, jal_call_events, jalr_call_events;
   /* verilator lint_off BLKSEQ */
   always @(posedge clk) if (rst_n && DUT.retired_o) retired_count++;
-  always @(posedge clk) if (rst_n && (DUT.flush || DUT.flush_d || DUT.predict_redirect_id_d)) bubble_cycles++;
+  always @(posedge clk) if (rst_n && (DUT.flush || DUT.flush_d || DUT.flush_d2 || DUT.predict_redirect_id_d)) bubble_cycles++;
   always @(posedge clk) if (rst_n && DUT.jal_ex) jal_events++;
   always @(posedge clk) if (rst_n && DUT.jalr_ex) jalr_events++;
   always @(posedge clk) if (rst_n && DUT.mispredict_ex) mispredict_events++;
@@ -119,9 +119,16 @@ module tb_coremark_pipelined;
                 bubble_cycles, 100.0*real'(bubble_cycles)/real'(cycles));
       $display("jal_events=%0d jalr_events=%0d (ras_correct=%0d) mispredict_events=%0d predict_taken_correct_events=%0d",
                 jal_events, jalr_events, ras_predict_correct_events, mispredict_events, predict_taken_correct_events);
-      $display("predicted_bubble_cycles=%0d (1*jal + 1*ras_correct + 2*(jalr-ras_correct) + 2*mispredict + 1*predict_taken_correct)",
-                jal_events + ras_predict_correct_events + 2*(jalr_events - ras_predict_correct_events)
-                + 2*mispredict_events + predict_taken_correct_events);
+      // 3, not 2, for jalr-ras_correct/mispredict: these alone resolve
+      // via the registered flush_d (not the ID-stage speculative
+      // predict_redirect_id), which now costs 3 wrong-path
+      // instructions instead of 2 -- see core_pipelined.sv's flush_d
+      // declaration for why. jal/ras_correct/predict_taken_correct
+      // all still cost 1: they resolve via predict_redirect_id, fully
+      // unaffected by this change.
+      $display("predicted_bubble_cycles=%0d (1*jal + 1*ras_correct + 3*(jalr-ras_correct) + 3*mispredict + 1*predict_taken_correct)",
+                jal_events + ras_predict_correct_events + 3*(jalr_events - ras_predict_correct_events)
+                + 3*mispredict_events + predict_taken_correct_events);
       $display("RAS: jalr_ret_events=%0d/%0d (%0.1f%%) correctly predicted=%0d/%0d (%0.1f%%) jal_call_events=%0d jalr_call_events=%0d",
                 jalr_ret_events, jalr_events, 100.0*real'(jalr_ret_events)/real'(jalr_events),
                 ras_predict_correct_events, jalr_ret_events, 100.0*real'(ras_predict_correct_events)/real'(jalr_ret_events),
