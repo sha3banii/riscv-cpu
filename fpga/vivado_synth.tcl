@@ -70,6 +70,15 @@ read_xdc $xdc
 # phys_opt_design's post-placement retiming, explicitly documented by
 # Vivado's own help text as behavior/latency-preserving (no RTL
 # change implied). WNS -1.613ns -> -1.504ns (~86.1MHz -> ~86.9MHz).
+#
+# route_design's own -directive AggressiveExplore (2026-10-24, same
+# session) is a fourth, small win: WNS -1.504ns -> -1.446ns (~86.9MHz
+# -> ~87.4MHz). Confirmed this is a genuinely different directive
+# namespace from place_design's -- place_design rejects
+# AggressiveExplore at runtime despite listing it in its own help text
+# (a real Vivado inconsistency found earlier this session, still true
+# on this netlist), but route_design accepts it. Guarded with a
+# catch/fallback to HigherDelayCost in case that ever changes.
 if {$top eq "fpga_top_pipelined"} {
     synth_design -top $top -part $part -directive PerformanceOptimized -retiming
 
@@ -82,7 +91,9 @@ if {$top eq "fpga_top_pipelined"} {
     phys_opt_design -directive ExploreWithAggressiveHoldFix
     phys_opt_design -directive AddRetime
     phys_opt_design -directive Explore
-    route_design -directive HigherDelayCost
+    if {[catch {route_design -directive AggressiveExplore}]} {
+        route_design -directive HigherDelayCost
+    }
     phys_opt_design -directive Explore
 } else {
     synth_design -top $top -part $part

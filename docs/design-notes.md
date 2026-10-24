@@ -3431,3 +3431,70 @@ committed this round, documenting the complete plan here -- including
 the one bug already found and fixed on paper -- so it's a concrete,
 de-risked starting point for whoever picks this up next, rather than
 something attempted under time pressure.
+
+## 2026-10-24 (cont'd) — route_design's own AggressiveExplore; critical path is now route-dominated, not logic-dominated
+
+**A key diagnostic finding before any more RTL work was considered**:
+checked the current critical path's own delay breakdown (WNS -1.504ns,
+u_core/rd_wb_reg -> u_core/ras_predict_ex_reg's reset pin) and found
+it's 83.4% route delay, only 16.6% logic (11 logic levels, no carry
+chain at all -- the ALU/comparison-depth problem that dominated every
+earlier sweep is genuinely gone). This matters because it directly
+invalidated a much bigger change that was being seriously considered
+(see below) before any code was written for it.
+
+**A substantial architectural change analyzed and correctly abandoned
+without implementation**: moving branch/JALR misprediction detection
+from EX to MEM (reusing the already-stable alu_result_mem instead of
+racing the ALU same-cycle), to address the "ALU depth + wide fanout"
+problem the way the load-use stall addressed the load-specific case.
+Worked through this in real depth: a naive version needs an
+unconditional bubble on every branch/JALR (correctly rejected without
+writing code -- would reintroduce the exact cost this session's
+branch-prediction work eliminated). A revised version (bubble the
+EX/MEM register itself, timed to catch the earliest wrong-path
+instruction) was found viable on a second pass, including finding and
+fixing a real, subtle gap in that second pass itself (one wrong-path
+instruction falls through both bubbles unless the EX/MEM bubble uses
+two terms, flush||flush_d, not one) -- cross-checked via two
+independent methods (direct cycle-by-cycle trace and instruction-count
+accounting) until they agreed: 4 wrong-path instructions, not 3,
+costing roughly +4.9% cycles, a real but bounded cost, confirmed NOT
+the unconditional-stall problem initially feared.
+
+Despite all that work checking out, it was abandoned once the delay
+breakdown above showed the CURRENT bottleneck is no longer an ALU-
+depth problem at all -- it's routing. This change targets logic
+depth; it would do little to nothing for a path that's 83% route
+delay already. Correctly not implemented, given it would have been
+this session's biggest, riskiest RTL change for a bottleneck it
+doesn't actually address. Kept as a fully-documented, de-risked plan
+(including the bug found and fixed on paper) for whenever the
+critical path becomes logic-dominated again.
+
+**What was tried instead, given the route-dominated finding**:
+place_design's own -directive AggressiveExplore, confirmed STILL
+rejected at runtime on this netlist (same inconsistency found earlier
+this session: listed in place_design's own help text, rejected by the
+tool itself -- "not a recognized directive"). But route_design has its
+OWN, separate AggressiveExplore directive, in a different namespace,
+which DOES work: WNS -1.504ns -> -1.446ns (~86.9MHz -> ~87.4MHz).
+Folded into fpga/vivado_synth.tcl with a catch/fallback to
+HigherDelayCost, confirmed reproducible via the real build script.
+
+**Running total of this round's synthesis-strategy wins** (all zero
+RTL risk, all confirmed via the real build script, not just one-off
+experiments): extra phys_opt_design iterations, synth_design
+-retiming, route_design AggressiveExplore. Combined with the load-use
+stall: Fmax 71.53MHz -> 87.37MHz, **+22.1%** over round 2's original
+baseline. Diminishing returns are now clearly visible in the
+synthesis-strategy wins themselves (+14.7%, then +2.5%, then +0.95%,
+then +0.5%) -- this lever is close to exhausted at this density.
+
+Given the critical path is now routing-dominated with only moderate
+(11-level) logic depth and low utilization (9% LUT, 4% FF -- not
+congestion-limited), the remaining lever to meaningfully move Fmax
+further would be manual floorplanning (pblocks, physical placement
+constraints) -- a genuinely different discipline from the RTL/
+synthesis-strategy work this session has been doing, not attempted
+this round.
