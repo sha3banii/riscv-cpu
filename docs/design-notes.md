@@ -3254,3 +3254,63 @@ Still well short of the user's 200MHz floor; continuing to iterate on
 the next bottleneck (the LUI/JAL/JALR/AUIPC MEM-stage bypass cases
 now dominating, a logic-depth problem rather than a memory-latency
 one, so a stall won't help here -- needs a different approach).
+
+## 2026-10-24 (cont'd) — Extra retiming passes: a second free win; fast-equality comparator tried and reverted
+
+Two more experiments after the load-use stall, continuing toward the
+user's 200MHz floor ("you are the expert... explore all possibilities,
+do not give up").
+
+**Tried and reverted**: a dedicated BEQ/BNE equality comparator
+(rdata1_ex_fwd == rdata2_ex_fwd via a plain XOR+OR-reduce, bypassing
+the shared ALU's own SUB result, which has a carry-chain delay a pure
+equality check doesn't need). Logically sound and fully verified
+(identical cycle counts on every test, identical CoreMark CRCs -- a
+pure equivalence rewiring, zero behavioral change). Real, measured
+FPGA result: WNS -1.909ns -> -2.153ns, a real regression, same
+placement-sensitivity pattern as 2026-10-23's predict_redirect_id
+experiment -- adding hardware on a path that's logically shorter can
+still shift Vivado's placement decisions in ways that worsen a
+different, unrelated path. Reverted (git checkout, never committed)
+rather than kept on the strength of the reasoning alone, per this
+session's own established rule: trust the real measurement over "this
+should be faster."
+
+**Kept**: trying additional iterations of the same already-confirmed-
+valid directives (AddRetime/Explore, both before AND after
+route_design, not just once before it) on the load-use-stall netlith
+recovered WNS -1.909ns -> -1.613ns for free -- zero RTL risk, same
+reasoning as 2026-10-23's original retiming-strategy adoption (tool-
+verified functionally equivalent optimizations only). Folded into
+fpga/vivado_synth.tcl's fpga_top_pipelined strategy permanently,
+confirmed reproducible via the real synthesis script (not just the
+one-off experiment), not just the exploratory copy.
+
+**Real, measured result**: Fmax ~84.0MHz -> ~86.1MHz (+2.5%), now
++20.4% over round 2's original 71.53MHz baseline. Current critical
+path: u_core/rd_wb_reg -> u_core/mem_read_ex_reg's own reset pin --
+still the same general family (a WB-stage-registered value, forwarded
+through fwd_value_mem's non-load branches into the ALU, into flush,
+into the ID/EX bubble's wide reset-pin fanout) that's dominated every
+sweep since the load-use stall closed the load-specific case.
+
+**A real dead end found and documented, not implemented**: considered
+moving branch/JALR misprediction detection from EX to MEM (reusing the
+existing EX/MEM register, so alu_result_mem -- already stable for a
+full cycle -- replaces alu_result_ex as mispredict_ex's input,
+instead of racing the ALU same-cycle). Traced cycle-by-cycle BEFORE
+writing any code (this project's own established discipline after two
+real timing bugs already found this way) and found a genuine,
+fundamental flaw: the earliest wrong-path instruction (already in ID
+the cycle a branch/JALR enters EX) can currently be bubbled correctly
+because flush is known, conditionally, that same cycle. Delaying
+flush's own computation to MEM means that earliest slot can NO LONGER
+be conditionally bubbled -- by the time EX knows "is this actually a
+misprediction," the instruction behind it has already moved on. The
+only fix would be an UNCONDITIONAL bubble on every branch/JALR
+regardless of prediction correctness -- reintroducing the exact
+"every branch pays a stall" cost structure this whole session's
+branch-prediction work was built to eliminate (26.6% of CoreMark's
+cycles were pure overhead before prediction existed). Not pursued:
+the IPC cost would likely exceed the Fmax gain, and this needs a
+properly-designed alternative (not a quick fix) if revisited.

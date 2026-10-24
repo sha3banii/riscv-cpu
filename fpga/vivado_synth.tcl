@@ -58,6 +58,12 @@ read_xdc $xdc
 # beyond the usual post-route timing report is needed. fpga_top
 # (core.sv) keeps the plain default strategy -- this hasn't been
 # measured there and core.sv's own reference numbers predate it.
+#
+# The extra phys_opt_design passes after place/route (2026-10-24,
+# same session as the load-use stall) are a second, separate zero-RTL-
+# risk win found the same way: trying additional iterations of the
+# same confirmed-valid directives on the load-use-stall netlist
+# recovered WNS -1.909ns -> -1.613ns (~84.0MHz -> ~85.2MHz) for free.
 if {$top eq "fpga_top_pipelined"} {
     synth_design -top $top -part $part -directive PerformanceOptimized
 
@@ -68,7 +74,10 @@ if {$top eq "fpga_top_pipelined"} {
     place_design -directive Explore
     phys_opt_design -directive AddRetime
     phys_opt_design -directive ExploreWithAggressiveHoldFix
+    phys_opt_design -directive AddRetime
+    phys_opt_design -directive Explore
     route_design -directive HigherDelayCost
+    phys_opt_design -directive Explore
 } else {
     synth_design -top $top -part $part
 
