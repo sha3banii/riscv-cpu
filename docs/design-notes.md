@@ -3350,3 +3350,84 @@ investigated further this round (lower priority than the user's
 stated FPGA Fmax target) -- flagged as a real, open discrepancy to
 resolve before trusting this run's DRC/antenna numbers for any
 ASIC-track decision.
+
+## 2026-10-24 (cont'd) — A real, viable path past the current ceiling: moving branch/JALR resolution to MEM (analyzed, NOT implemented this round)
+
+The current dominant critical path (u_core/rd_wb_reg -> u_core/ras_predict_ex_reg's
+reset pin, ~86.9MHz) is structurally the same "ALU result -> flush ->
+wide reset-pin fanout" family that's dominated every sweep since the
+load-use stall closed the load-specific case. Unlike the load case,
+there's no memory latency to hide behind a stall here -- mispredict_ex/
+ras_target_mismatch_ex genuinely need alu_result_ex, computed THIS
+cycle, racing the shared ALU's own mux-select+carry-chain delay before
+fanning out to the PC register, dmem's write-enable decode, and
+multiple ID/EX control registers' reset term, all in one cycle.
+
+First idea considered and REJECTED outright (no code written): move
+misprediction detection from EX to MEM, reusing alu_result_mem (already
+stable a full cycle, no racing-the-ALU problem) instead of alu_result_ex.
+Naive version requires bubbling EVERY branch/JALR unconditionally
+(since the earliest wrong-path slot can no longer be conditionally
+caught -- by the time EX knows "is this actually a misprediction," the
+next instruction has already moved on) -- this would reintroduce
+the exact "every branch pays a stall regardless of prediction
+correctness" cost this whole session's branch-prediction work was
+built to eliminate (26.6% pure overhead, pre-prediction). Correctly
+rejected without needing to write or test anything.
+
+**Revised idea, found viable on a second, more careful pass**: add a
+bubble to the EX/MEM register itself (currently ungated, reset-only),
+gated by the NEW MEM-stage flush -- timed to land exactly when the
+earliest wrong-path instruction ("P" in the cycle-by-cycle trace below)
+is sitting in EX, the same cycle flush becomes known. This avoids the
+unconditional-stall problem entirely: P is caught conditionally, same
+as today, just by a different register.
+
+**A real bug found on this second pass, before writing any code** (same
+discipline that's caught two real bugs already this session): tracing
+cycle-by-cycle with explicit labels (branch in EX at cycle E; P =
+whatever's in ID during E, the first wrong-path instruction; Q =
+fetched during E+1, decoded E+2; R = fetched E+2, decoded E+3) shows P
+is correctly caught by the new EX/MEM bubble (checking flush during
+E+1, when P is in EX) -- but Q, which enters EX unconditionally at the
+E+1->E+2 edge (checked using E+1's signals, where flush_d is still 0 --
+it lags flush by one register, only catching up during E+2), then
+tries to enter MEM at the E+2->E+3 edge using E+2's signals, where
+flush itself has ALREADY reset to 0 (the original branch has moved
+past MEM into WB by then). Q falls through a genuine gap between the
+EX/MEM bubble's one-cycle window and the ID/EX bubble's own window
+starting one cycle too late to cover it.
+
+**The fix**: the EX/MEM bubble needs TWO terms, not one -- `flush ||
+flush_d` (reusing flush_d, which already exists for pc_next's own
+redirect). Re-tracing with this fix confirms Q is now caught (via
+flush_d during E+2, when Q is in EX trying to enter MEM) and the full
+sequence (P, Q, R, and one more, S, entering EX at E+3->E+4, caught by
+flush_d2) resolves correctly with no further gaps found three passes
+in -- four wrong-path instructions total, not three, meaning the
+misprediction penalty grows from 3 to 4 cycles under this scheme, a
+real but bounded cost (unlike the first idea's unconditional one).
+Estimated real cost from CoreMark's own instrumentation: ~52,110
+events (mispredict_events + unpredicted/mispredicted JALRs) each
+costing one more cycle -- roughly +4.9% total cycles, i.e., a
+CoreMark/MHz hit in that neighborhood, not the >10% an unconditional
+stall would cost.
+
+**Why this isn't implemented this round**: this is the single biggest,
+riskiest change considered this session -- bigger in scope than the
+load-use stall, which itself needed three subtle interactions found
+and fixed before trusting it. Already found and fixed one real bug
+on a second pass; have NOT yet traced the full interaction with RAS
+push/pop (which also bypasses the EX/MEM register directly, same as
+dmem's we_i -- both would need an explicit `&& !flush` gate using the
+new MEM-stage flush, on top of the EX/MEM register's own new bubble),
+nor with load_use_stall, nor built the dedicated test this would need
+(a mispredicted branch immediately followed by a store and by a
+call/return, specifically targeting the exact gap this analysis found
+and fixed analytically but hasn't yet been exercised against real
+simulation). Rather than rush a correctness-sensitive redesign of this
+scope into the stable, fully-verified +21.5% gain already achieved and
+committed this round, documenting the complete plan here -- including
+the one bug already found and fixed on paper -- so it's a concrete,
+de-risked starting point for whoever picks this up next, rather than
+something attempted under time pressure.
