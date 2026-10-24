@@ -3148,3 +3148,109 @@ genuine net win on real FPGA hardware**, not just a cycle-count one.
 Still a long way from 200MHz (73.2MHz measured). Continuing the same
 measure-fix-verify cycle: re-running the tight 200MHz sweep next to
 find what now dominates.
+
+## 2026-10-24 — Load-use stall (stage 3e): the real fix for the dominant Fmax bottleneck
+
+Direct continuation of 2026-10-23's work, after reverting the
+predict_redirect_id gating fix for its net regression. User direction
+("you are the expert... 200 MHz competitive chip... explore all
+possibilities, do not give up") authorized pursuing a genuine
+architectural change rather than further one-off logic tweaks.
+
+Root cause, confirmed by reading the actual RTL (not guessed from
+netlist naming): core_pipelined.sv's MEM-stage forwarding mux
+(fwd_value_mem) had a load-value case (`mem_read_mem ? load_data_mem :
+...`) implementing a 0-cycle load-use bypass -- a load's value,
+forwarded from MEM straight into the immediately-following
+instruction's EX-stage ALU operand, same cycle. This is the classic,
+hardest-to-time load-use hazard in any pipelined CPU: dmem's own
+registered-read clock-to-out delay (2.454ns of a 10ns budget,
+confirmed from Vivado's report) had to complete, combinationally, in
+the same cycle as the forwarding mux and the ALU -- and whatever that
+ALU result fed (flush, dmem's own byte-write-enable decode for a
+store, several ID/EX control registers' reset term) inherited the
+whole chain. This is why the 2026-10-23 predict_redirect_id fix
+regressed elsewhere: it only closed ONE of several destinations this
+same root cause fed.
+
+**The fix**: a targeted load-use stall (load_use_stall, ID stage) --
+the one data-hazard condition this pipeline does need, despite stage
+3a's "forwarding replaces stalling entirely." When the ID-stage
+instruction's rs1/rs2 match the EX-stage instruction's rd AND that EX
+instruction is a load, stall for exactly one cycle: freeze the PC,
+hold imem_pipelined's own IF/ID latch via its existing (previously
+unused) hold_i port, freeze pc_id, and bubble the ID/EX register. The
+dependent instruction then enters EX one cycle later than it would
+have, by which point the load has moved to WB -- picking up its value
+via the EXISTING, unchanged WB-stage bypass (wdata_wb), which only
+ever sees a value that's been stable in a register for a full cycle,
+not one still settling out of a BRAM read.
+
+This is a standard, well-precedented technique, not a novel
+invention -- many simple pipelines (the original MIPS's own delay slot
+among them) stall on load-use for exactly this reason. The actual Fmax
+fix is removing fwd_value_mem's load-value branch entirely (confirmed
+necessary, not just adding the stall: the long combinational path
+would still be fully synthesized and timed even if the stall makes it
+functionally unreachable).
+
+Three subtle interactions found and handled by tracing cycle-by-cycle
+state before implementing, not after:
+1. predict_redirect_id (ID stage) needed an explicit `&& !load_use_stall`
+   term -- without it, a stalled instruction that's also a predictable
+   branch/JAL/RAS-ret would fire its own prediction while being held
+   back; pc_next correctly ignores it that cycle (load_use_stall has
+   priority), but predict_redirect_id_d would still latch a stale
+   "redirect happened" one cycle later with nothing having actually
+   redirected, wrongly bubbling the instruction the stall just finished
+   waiting for.
+2. imem_pipelined.sv already had a hold_i port (previously tied to
+   1'b0, unused) with its own header comment explaining exactly why a
+   frozen PC alone isn't sufficient: by the time the hazard is
+   knowable (the dependent instruction isn't decoded yet one cycle
+   earlier, when its own fetch address was being committed), the FETCH
+   for the instruction after it is already in flight and would
+   overwrite the stalled one in IF/ID the very next edge regardless of
+   freezing the PC's further advancement. Wiring load_use_stall into
+   hold_i (not just pc_next) was required, not optional.
+3. pc_id (a separate register from instr_id, which imem_pipelined's
+   own registered output already serves as) needed its own freeze
+   condition for the same reason -- otherwise it would silently adopt
+   the NEXT instruction's address while instr_id correctly stayed on
+   the stalled one, corrupting that instruction's own pc-relative
+   computations the cycle it's finally released.
+
+Verified before trusting any of this, given this project's history of
+missing exactly this kind of edge case: full regression (all 16
+testbenches), riscv-arch-test 39/44 (same bar, same 5 expected
+Misalign failures, cycle counts moved only slightly as expected),
+CoreMark CRCs match (bit-identical final result) with cycle count
+increasing by exactly the measured load_use_stall_events (20,650,
+confirmed via updated testbench instrumentation), and a NEW dedicated
+test (tb_core_pipelined_load_use_stall.sv, sim/progs/load_use_stall_test.hex)
+specifically covering the two zero-gap hazard shapes no existing test
+covered: a store using an immediately-preceding load's value as its
+own address, a store using it as its own data, and a JALR using it as
+its own target -- all three pass, including the JALR case (the exact
+PC-register-reaching scenario this whole investigation started from).
+tb_core_pipelined_stage2.sv's existing "load-use hazard" (ALU) and
+"stall_taken" (branch) checks, confirmed via disassembly to be genuine
+zero-gap cases, also pass unchanged.
+
+**Real, measured result**: WNS -3.655ns -> -1.909ns, Fmax ~73.2MHz ->
+~84.0MHz on the Arty A7-35T (+14.7% over the immediately-prior
+baseline, +17.4% over round 2's original 71.53MHz). The critical path
+is now a COMPLETELY different one (lui_mem_reg -> mem_read_ex_reg's
+own reset pin, via fwd_value_mem's remaining non-load MEM-stage bypass
+cases feeding flush) -- confirming the previous dominant family (PC
+register, dmem's WEA) is genuinely gone, not just relocated by
+coincidence. Real IPC cost: CoreMark/MHz 0.962 -> 0.943 (-2.0%,
+20,650 stall cycles out of 1,059,945 total, 1.95%) -- a real but
+modest tradeoff, consistent with this hazard shape being relatively
+rare in real code (compilers tend to schedule independent work after a
+load when they can).
+
+Still well short of the user's 200MHz floor; continuing to iterate on
+the next bottleneck (the LUI/JAL/JALR/AUIPC MEM-stage bypass cases
+now dominating, a logic-depth problem rather than a memory-latency
+one, so a stall won't help here -- needs a different approach).

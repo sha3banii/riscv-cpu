@@ -40,7 +40,9 @@
 //
 // Common structure: a prediction decides what to fetch immediately on
 // decode (predict_redirect_id, ID stage below) -- no operand needed
-// for any of the three, so no stall anywhere. The redirecting
+// for any of the three, so no stall for prediction itself (stage 3e
+// below adds the one stall this pipeline does need, for an unrelated
+// reason: load-use timing, not prediction). The redirecting
 // instruction still flows through to EX like any other (branch_ex/
 // predict_taken_ex or ras_predict_ex/ras_target_ex carried via the
 // ID/EX register), where branches and RAS-predicted JALRs are VERIFIED
@@ -88,6 +90,29 @@
 // which equals the CURRENT pc under normal operation (pc_id lags pc by
 // exactly one stage) -- silently freezing fetch. Fixed by not
 // special-casing it at all; plain pc+4 already does the right thing.
+//
+// Stage 3e (2026-10-24, same session as 3a-3d): a targeted load-use
+// stall -- see load_use_stall's own declaration (ID stage below) for
+// the full reasoning and the exact cycle-by-cycle timing trace this is
+// based on. Short version: a 200MHz sweep after stage 3d showed EVERY
+// remaining dominant violating path -- the PC register (again, via a
+// SECOND, previously-unfixed route: predict_redirect_id's own gating
+// still checked the raw flush, tested and reverted once before this
+// stage for a real, measured net Fmax regression elsewhere -- see
+// docs/design-notes.md's 2026-10-23 "predict_redirect_id" entries for
+// that full story), dmem's own byte-write-enable decode for a store's
+// address, and several ID/EX control registers' own reset term --
+// tracing back to the SAME root: a load's value, forwarded from MEM
+// into the very next instruction's EX-stage ALU operand (the classic
+// 0-cycle load-use bypass), carries dmem's own registered-read
+// clock-to-out delay (2.454ns of a 10ns budget, confirmed from
+// Vivado's own report) combinationally into the ALU and onward into
+// every one of those destinations, all in the same cycle. Removing
+// this one bypass path (stalling the dependent instruction by exactly
+// one cycle instead, so it forwards from the already-stable WB stage)
+// is a standard, well-precedented fix for exactly this hazard, not a
+// novel one -- many simple pipelines (the original MIPS's own delay
+// slot among them) stall on load-use for this same reason.
 //
 // Same core.sv is untouched and still the default everywhere else --
 // this is a new, separate module so nothing already passing is at risk.
@@ -207,6 +232,12 @@ module core_pipelined #(
   // real JALR events are the standard `ret` idiom).
   logic        ras_predict_id;
   logic [31:0] ras_target_id;
+  // load_use_stall: declared here (forward reference, same convention
+  // as predict_redirect_id/ras_predict_id above), computed below once
+  // rs1/rs2 (decoder) and mem_read_ex/rd_ex (ID/EX register) all
+  // exist. See its own assign for the real, measured Fmax motivation
+  // (stage 3e in this module's header).
+  logic        load_use_stall;
 
   // ======================== IF stage ========================
   logic [31:0] pc, pc_next;
@@ -245,27 +276,53 @@ module core_pipelined #(
   // ras_target_id (the stack's own peeked value) instead of
   // pc_id+imm_id -- a JALR's target isn't pc-relative, so it can't
   // reuse that formula.
-  assign predict_redirect_id = (jal_id || (branch_id && predict_taken_id) || ras_predict_id) && !(flush || flush_d || flush_d2 || predict_redirect_id_d);
+  // predict_redirect_id additionally suppressed by !load_use_stall:
+  // without this, a load-dependent instruction that's ALSO a
+  // predictable branch/JAL/RAS-ret would still fire its own
+  // (perfectly valid, but premature) prediction while it's being held
+  // in ID for the stall -- pc_next itself ignores it that cycle
+  // (load_use_stall has priority below), but predict_redirect_id_d
+  // would still latch a stale "redirect happened" a cycle later with
+  // nothing having actually redirected, wrongly bubbling the very
+  // instruction the stall just finished waiting for. See load_use_stall's
+  // own declaration (stage 3e) for the full timing trace this is
+  // based on.
+  assign predict_redirect_id = (jal_id || (branch_id && predict_taken_id) || ras_predict_id) && !(flush || flush_d || flush_d2 || predict_redirect_id_d) && !load_use_stall;
+  // load_use_stall outranks predict_redirect_id (a stalled
+  // instruction's own prediction must not fire yet, see above) but not
+  // flush_d (an older, already-resolved redirect always wins over a
+  // data hazard for an instruction that's going to be bubbled anyway).
   assign pc_next = flush_d ? pc_redirect_target_d :
+                    load_use_stall ? pc :
                     predict_redirect_id ? (ras_predict_id ? ras_target_id : pc_id + imm_id) :
                     pc + 32'd4;
 
-  // No stall anymore -- prediction needs no operand, so fetch always
-  // advances (see header: this is the change that eliminates
-  // stall_branch_on_ex_producer's entire cycle cost, not just its own
-  // critical path).
+  // hold_i driven by load_use_stall -- see imem_pipelined.sv's own
+  // header for why a frozen PC alone isn't sufficient: the fetch for
+  // the instruction AFTER the stalled one was already in flight
+  // (address presented a cycle before the hazard was even knowable,
+  // since this instruction isn't decoded yet at that point) and would
+  // otherwise land in instr_o the very next edge, overwriting the
+  // stalled instruction before it gets a second decode attempt.
   imem_pipelined #(.INIT_FILE(INIT_FILE), .DEPTH_WORDS(IMEM_DEPTH_WORDS)) u_imem (
       .clk_i  (clk_i),
-      .hold_i (1'b0),
+      .hold_i (load_use_stall),
       .addr_i (pc),
       .instr_o(instr_id)
   );
 
   // IF/ID register: just the PC value paired with instr_id above.
+  // Frozen by load_use_stall in lockstep with instr_id above (via
+  // hold_i) -- otherwise pc_id would advance to the NEXT instruction's
+  // address (already latched into pc, since pc_next only freezes
+  // FURTHER advancement, not this cycle's already-committed value)
+  // while instr_id correctly stays on the stalled one, corrupting the
+  // stalled instruction's own pc-relative computations (branch/JAL
+  // targets, return address) the cycle it's finally released.
   logic [31:0] pc_id;
   always_ff @(posedge clk_i) begin
     if (!rst_ni) pc_id <= 32'b0;
-    else pc_id <= pc;
+    else if (!load_use_stall) pc_id <= pc;
   end
 
   // ======================== ID stage ========================
@@ -408,6 +465,56 @@ module core_pipelined #(
   logic [1:0]  mem_size_ex;
   logic        mem_load_unsigned_ex;
 
+  // load_use_stall (stage 3e, 2026-10-24): the one data-hazard
+  // condition this pipeline does need, despite stage 3a's "forwarding
+  // replaces stalling entirely" -- found via a 200MHz critical-path
+  // sweep, same discipline as stage 3d. Every remaining dominant
+  // violating path (the PC register via flush/predict_redirect_id,
+  // dmem's own WEA/byte-select decode for a store's address, several
+  // ID/EX control registers' own reset term) traced back to the SAME
+  // root: fwd_value_mem's MEM-stage load bypass (immediately below,
+  // now removed) forwarded a load's value through dmem's own
+  // registered-read clock-to-out delay (2.454ns of a 10ns budget on
+  // the Arty A7, confirmed from Vivado's own critical-path report, not
+  // guessed) into the main ALU and onward into EVERY one of those
+  // destinations, all combinationally, same cycle. This is the
+  // classic 0-cycle load-use forwarding hazard -- genuinely one of the
+  // hardest timing paths in any pipelined CPU, which is exactly why
+  // many simple pipelines (including the original MIPS's own delay
+  // slot) don't attempt it and stall instead.
+  //
+  // Condition: the instruction now in ID (rs1/rs2, raw decode, same
+  // signals the regfile read already uses) depends on the instruction
+  // immediately ahead of it, now in EX, AND that EX instruction is a
+  // load. rd_ex != 0 matches every other forwarding check's own x0
+  // exclusion (regfile.sv ties x0 off entirely; forwarding/stalling
+  // for it is architecturally pointless). Deliberately NOT narrowed to
+  // "and this instruction actually reads rs1/rs2" (e.g. JAL/LUI/AUIPC
+  // don't) -- a false-positive stall there costs an occasional,
+  // unmeasured cycle but is never a correctness risk, same tradeoff
+  // this codebase already accepts in the EX/MEM and MEM/WB forwarding
+  // muxes below (unconditional on operand actually being used);
+  // revisit only if real measurement shows it's worth narrowing.
+  //
+  // What the stall actually buys: delaying the dependent instruction's
+  // entry into EX by exactly one cycle means it forwards from WB
+  // (wdata_wb, a value that's been sitting in a stable register for a
+  // full cycle already) instead of MEM (load_data_mem, still settling
+  // via dmem's own clock-to-out delay this same cycle) -- the EXISTING
+  // WB-stage bypass two lines below (rdata1_ex_fwd/rdata2_ex_fwd's
+  // second term) already handles this correctly and needed no change;
+  // this stall's only job is to make sure a load's dependent consumer
+  // never reaches EX in the one specific timing relationship
+  // (immediately following, zero gap) that used to require the
+  // removed MEM-stage load bypass instead.
+  //
+  // Self-resolving after exactly one cycle, verified by tracing
+  // cycle-by-cycle state (not assumed): the cycle after the stall, EX
+  // holds a bubble (mem_read_ex forced to 0 below, same as every other
+  // control signal on a bubble) rather than the load, so load_use_stall
+  // naturally goes back to 0 and the held instruction proceeds.
+  assign load_use_stall = mem_read_ex && rd_ex != 5'd0 && (rd_ex == rs1 || rd_ex == rs2);
+
   // Bubble (force a NOP's control signals) on reset, or on
   // flush||flush_d||flush_d2 -- all three, not two: see flush_d's own
   // declaration (near pc_next) for why delaying the actual PC redirect
@@ -419,9 +526,10 @@ module core_pipelined #(
   // instruction already in flight when a branch redirects on a
   // prediction, correct or not -- see predict_redirect_id's own
   // declaration near pc_next for the real bug this fixes, a separate
-  // one from flush_d2's). No data-hazard condition -- forwarding
-  // replaces it entirely (stage 3a), now covering branch verification
-  // too since it happens in EX like everything else. branch_ex/
+  // one from flush_d2's) -- or on load_use_stall (stage 3e, just
+  // above): the dependent instruction must not actually enter EX this
+  // cycle, same as any other bubble, so it gets a free second decode
+  // attempt next cycle once the hazard clears. branch_ex/
   // ras_predict_ex are included in the bubble's forced-0
   // list so a bubbled branch or RAS-predicted JALR can never
   // spuriously mis-verify.
@@ -446,7 +554,7 @@ module core_pipelined #(
   // own address input or the EX-stage ALU being "live" every cycle
   // without separately gating their own inputs.
   always_ff @(posedge clk_i) begin
-    if (!rst_ni || flush || flush_d || flush_d2 || predict_redirect_id_d) begin
+    if (!rst_ni || flush || flush_d || flush_d2 || predict_redirect_id_d || load_use_stall) begin
       reg_we_ex   <= 1'b0;
       mem_write_ex <= 1'b0;
       jal_ex      <= 1'b0;
@@ -494,15 +602,33 @@ module core_pipelined #(
   // ======================== EX stage ========================
   // fwd_value_mem: mirrors the WB-stage wdata_wb mux, one stage
   // earlier, using the EX/MEM register's own fields -- so forwarding
-  // from MEM gives whichever value (alu_result/load_data/pc_plus_4/
-  // imm/pc_plus_imm) is actually this instruction's real result, same
-  // as WB will eventually write, not just alu_result_mem (which would
-  // be wrong for a load, JAL/JALR, LUI, or AUIPC).
+  // from MEM gives whichever value (alu_result/pc_plus_4/imm/
+  // pc_plus_imm) is actually this instruction's real result, same as
+  // WB will eventually write, not just alu_result_mem (which would be
+  // wrong for JAL/JALR, LUI, or AUIPC).
+  //
+  // Deliberately NO mem_read_mem/load_data_mem case (unlike an earlier
+  // version of this mux): load_use_stall (stage 3e, ID stage above)
+  // now guarantees no instruction ever reaches EX in the one timing
+  // relationship (immediately following a load, zero gap) that would
+  // need a load's value forwarded from here -- by the time any
+  // EX-stage instruction's rs1_ex/rs2_ex could match rd_mem where MEM
+  // holds a load, that instruction was already held back one cycle
+  // while the load was still in EX, so it picks up the load's value
+  // one stage later instead, via the WB-stage bypass below
+  // (wdata_wb's own mem_read_wb case), never this one. This is the
+  // actual Fmax fix, not load_use_stall alone: this branch's own
+  // combinational path (dmem's registered-read clock-to-out delay,
+  // same cycle, into the main ALU and onward into flush/dmem's own
+  // WEA/PC register) was the dominant critical path across this
+  // project's last several 200MHz sweeps; removing the stall without
+  // also removing this branch would leave the long path fully
+  // synthesized and timed regardless of whether it's ever functionally
+  // exercised.
   logic [31:0] fwd_value_mem;
   assign fwd_value_mem = (jal_mem || jalr_mem) ? pc_plus_4_mem   :
                           lui_mem               ? imm_mem         :
                           auipc_mem             ? pc_plus_imm_mem :
-                          mem_read_mem          ? load_data_mem   :
                                                   alu_result_mem;
 
   // Forwarding muxes for the ALU's own operands. Priority: EX/MEM

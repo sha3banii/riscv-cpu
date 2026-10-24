@@ -69,6 +69,10 @@ module tb_coremark_pipelined;
   // check against these counts, not a derivation.
   longint bubble_cycles, mispredict_events, predict_taken_correct_events;
   longint jal_events, jalr_events;
+  // load_use_stall_events: stage 3e's own hazard (counted separately
+  // from bubble_cycles, which already includes it via DUT.load_use_stall
+  // below -- this is just the breakdown).
+  longint load_use_stall_events;
   // ras_predict_correct_events: a RAS-predicted `ret` that verified
   // correct in EX (1 bubble cycle, same as predict_taken_correct_events
   // for a branch) -- jalr_events minus this count is what still costs
@@ -77,7 +81,8 @@ module tb_coremark_pipelined;
   longint jalr_ret_events, jal_call_events, jalr_call_events;
   /* verilator lint_off BLKSEQ */
   always @(posedge clk) if (rst_n && DUT.retired_o) retired_count++;
-  always @(posedge clk) if (rst_n && (DUT.flush || DUT.flush_d || DUT.flush_d2 || DUT.predict_redirect_id_d)) bubble_cycles++;
+  always @(posedge clk) if (rst_n && (DUT.flush || DUT.flush_d || DUT.flush_d2 || DUT.predict_redirect_id_d || DUT.load_use_stall)) bubble_cycles++;
+  always @(posedge clk) if (rst_n && DUT.load_use_stall) load_use_stall_events++;
   always @(posedge clk) if (rst_n && DUT.jal_ex) jal_events++;
   always @(posedge clk) if (rst_n && DUT.jalr_ex) jalr_events++;
   always @(posedge clk) if (rst_n && DUT.mispredict_ex) mispredict_events++;
@@ -126,9 +131,11 @@ module tb_coremark_pipelined;
       // declaration for why. jal/ras_correct/predict_taken_correct
       // all still cost 1: they resolve via predict_redirect_id, fully
       // unaffected by this change.
-      $display("predicted_bubble_cycles=%0d (1*jal + 1*ras_correct + 3*(jalr-ras_correct) + 3*mispredict + 1*predict_taken_correct)",
+      $display("predicted_bubble_cycles=%0d (1*jal + 1*ras_correct + 3*(jalr-ras_correct) + 3*mispredict + 1*predict_taken_correct + 1*load_use_stall)",
                 jal_events + ras_predict_correct_events + 3*(jalr_events - ras_predict_correct_events)
-                + 3*mispredict_events + predict_taken_correct_events);
+                + 3*mispredict_events + predict_taken_correct_events + load_use_stall_events);
+      $display("load_use_stall_events=%0d (%0.2f%% of all cycles)",
+                load_use_stall_events, 100.0*real'(load_use_stall_events)/real'(cycles));
       $display("RAS: jalr_ret_events=%0d/%0d (%0.1f%%) correctly predicted=%0d/%0d (%0.1f%%) jal_call_events=%0d jalr_call_events=%0d",
                 jalr_ret_events, jalr_events, 100.0*real'(jalr_ret_events)/real'(jalr_events),
                 ras_predict_correct_events, jalr_ret_events, 100.0*real'(ras_predict_correct_events)/real'(jalr_ret_events),
