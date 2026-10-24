@@ -3498,3 +3498,66 @@ further would be manual floorplanning (pblocks, physical placement
 constraints) -- a genuinely different discipline from the RTL/
 synthesis-strategy work this session has been doing, not attempted
 this round.
+
+## 2026-10-24 (cont'd) — ASIC Fmax more than doubles: 29ns -> 13ns, same load-use-stall RTL
+
+Direct follow-up to checking the ASIC-vs-FPGA delay composition (user
+asked "does that look different on ASIC vs FPGA?"): pulled the ASIC
+flow's actual detailed timing report (report_checks, not just the
+summary) and found the opposite split from FPGA -- ~2.50ns cell
+(logic gate) delay vs ~0.011ns net (wire) delay on the worst path,
+i.e. essentially ALL logic depth, almost no wire delay. This is the
+inverse of the FPGA finding (83% route / 17% logic) and makes sense
+architecturally: sky130 standard-cell wires are short and low-
+resistance for a design this small, while a long chain of small,
+discrete gates (mux2/nand2b/and3/a21o/a31o/o22a were in the actual
+path pulled) each contributes real, stacking intrinsic delay. The
+worst path's source was u_dmem_macro's own output register -- the
+same general "memory-read value feeding downstream logic" family as
+the FPGA bottleneck, though the exact anonymized gate chain wasn't
+traced back to a specific RTL signal.
+
+That logic-depth-dominated finding meant the "move misprediction
+detection to MEM" idea shelved for FPGA (because FPGA's bottleneck had
+become route-dominated) could be the right fit for ASIC specifically.
+Before pursuing that, re-checked the ASIC flow's own real margin:
+the previously-documented 29ns (~34.5MHz) clean-closure point was
+established by a sweep (25ns fail -> 28ns barely fail -> 29ns clean)
+that stopped at the first clean result, same methodology this
+session's own re-check used -- it never verified how much slack 29ns
+itself had to spare, or what the FPGA-side lesson (pre-route STA can
+be meaningfully pessimistic; post-route/post-PNR optimization often
+recovers a lot) would imply for ASIC too.
+
+Swept CLOCK_PERIOD directly instead (same load-use-stall RTL this
+whole session has been verifying, no code change for this part):
+18ns clean (WNS=0, source shifted away from the SRAM macro to a
+different register-pair), 13ns clean (WNS=0, WHS=0, LVS passes),
+12ns barely fails (WNS=-0.35ns), 10ns clearly fails (WNS=-1.19ns,
+OpenROAD's own repair step explicitly reports "unable to repair all
+setup violations"). **13ns (~76.9MHz) is the real, confirmed clean-
+closure point** -- CLOCK_PERIOD updated in config.json accordingly.
+Antenna (27 pin/26 net violations) and the Magic-vs-KLayout DRC
+discrepancy (2,832,096 vs 0) are IDENTICAL across every period tested
+(29/18/13/12/10ns) -- further confirming, not just asserting, that
+this is a persistent tool/rule-deck issue independent of timing
+closure, not a new design regression.
+
+Honest attribution: this is NOT purely the load-use stall's own
+effect in isolation -- it's that fix PLUS, genuinely, actually
+sweeping for the tightest achievable period this time, which the
+original 29ns measurement never did. Without re-running the OLD
+(pre-load-use-stall) RTL through the same tight sweep, the exact
+split between "the RTL fix helped" and "the old number was just
+measured less thoroughly" isn't fully separable from today's data
+alone. What's confirmed: the current, real-RTL ASIC Fmax is ~76.9MHz,
+more than double the previously-documented 34.5MHz, with a core
+clock period more than 2x tighter -- a substantial, real finding
+either way, not an artifact of a different flow or floorplan (DIE_AREA,
+macro_placement.cfg, and every other config field besides
+CLOCK_PERIOD are unchanged from before this session).
+
+Given this, revisit the "move misprediction detection to MEM" idea
+for the ASIC track specifically only after confirming (via the same
+report_checks-level detail used here) that logic depth, not something
+else entirely, is still the dominant cost at 13ns -- not yet done.
