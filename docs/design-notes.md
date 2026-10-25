@@ -3561,3 +3561,103 @@ Given this, revisit the "move misprediction detection to MEM" idea
 for the ASIC track specifically only after confirming (via the same
 report_checks-level detail used here) that logic depth, not something
 else entirely, is still the dominant cost at 13ns -- not yet done.
+
+## 2026-10-25 — Root-causing the "2.8M Magic DRC errors": a production-quality investigation
+
+User reframed priorities: "aiming for quality class A production ASIC quality,
+efficient and clean chip" -- which makes signoff cleanliness (DRC/LVS/antenna),
+not additional Fmax, the actual gating factor for calling this ASIC-ready.
+Decided to root-cause the Magic-vs-KLayout DRC discrepancy properly rather
+than continue flagging it without investigating.
+
+**The 2,832,096 number is not what it appears to be, and is now fully
+understood, not just suspected:**
+
+1. Parsed the raw DRC report directly (sum of per-rule-category violation
+   counts, cross-checked against the report's own total: exact match,
+   2,832,096). 31 distinct rule categories are involved, including several
+   that are explicitly SRAM-internal transistor-level rules ("poly overhang
+   of SRAM core transistor", "P-Transistor in SRAM core width", "Diffusion
+   contact to SRAM gate").
+2. Computed the centroid of every single violation's bounding box (all
+   2,832,096 of them) against the SRAM macro's own known placement
+   (50,50 to 529.78,447.5, per macro_placement.cfg): **99.98% (2,831,608 of
+   2,832,096) fall inside the macro's own footprint.** This is not a
+   sample or an estimate -- every single reported coordinate was checked.
+3. Root cause, confirmed by tracing the actual OpenLane/Magic mechanism
+   (read openlane/steps/magic.py and scripts/magic/*.tcl directly, not
+   guessed): this project registers the SRAM macro via the older
+   EXTRA_LEFS/EXTRA_LIBS/EXTRA_GDS_FILES/MACRO_PLACEMENT_CFG variables
+   (which OpenLane's own flow.py describes as loading files
+   "indiscriminately" and which it explicitly warns are deprecated:
+   "[Odb.ManualMacroPlacement] Using 'MACRO_PLACEMENT_CFG' is deprecated").
+   The proper, modern MACROS variable is what carries the "treat as a
+   pre-verified black box, don't re-expand or re-check its internals"
+   metadata through the flow (confirmed via MAGIC_MACRO_STD_CELL_SOURCE's
+   own docstring and the read_macro_gds_blackbox mechanism in
+   scripts/magic/common/read.tcl, both gated specifically on the MACROS
+   variable). Without it, the macro's full internal GDS geometry gets
+   merged as flat, undifferentiated layout and Magic's generic foundry
+   rule deck gets run against it -- rules meant for general standard-cell
+   layout, not a memory compiler's dense, specially-characterized bitcell
+   array, which routinely uses minimum-spacing tricks that are
+   legitimately exempted for a pre-qualified SRAM generator (OpenRAM, in
+   this case) but look like violations to a generic checker. This is a
+   real, well-understood methodological gap, not a design defect -- a
+   production tapeout would waive or black-box a vendor/compiler-qualified
+   hard macro's internals from its own DRC run as standard practice, not
+   re-verify geometry the macro generator's own qualification flow
+   already covers.
+
+**Attempted the proper fix (migrate to MACROS), found a real, separate
+blocker, did not force it through:** migrated config.json to the modern
+MACROS variable (full per-instance location/orientation, gds/lef/lib
+paths). This is the methodologically correct fix. It hit a new, different
+error during Magic.StreamOut: "Unknown layer/datatype in boundary,
+layer=33 type=42" while reading the macro's own GDS cell
+"sky130_fd_bd_sram__openram_dp_cell_cap_row". Traced this with a
+dependency-free raw GDS binary parser (no gdstk/klayout bindings
+available in this environment): layer 33 is sky130's CP1MADD
+("mask-add") layer; datatype 43 on that layer is a defined LABEL
+purpose in Magic's own sky130A-GDS.tech file, but datatype 42 (a drawn
+BOUNDARY, not a label) on the same layer is NOT defined there --
+confirmed by direct inspection of the installed tech file, not
+assumed. Websearched for this exact combination (OpenRAM sky130
+cap_row + Magic + this layer) and found no documented fix -- this
+looks like a genuinely obscure gap in Magic's stock sky130 tech file
+against this specific macro's GDS, most likely never hit by projects
+that black-box the macro from the start (which is exactly why they
+don't hit it) rather than something with a known one-line resolution.
+Did not patch Magic's shared, foundational PDK tech file to work
+around an unconfirmed single-macro quirk -- that risks the PDK
+installation for every other flow using it, for a fix that's not yet
+understood well enough to apply safely. Reverted the MACROS migration
+(git checkout, never committed) back to the confirmed-working
+EXTRA_LEFS-based config.
+
+**The remaining 0.02% (488 violations, all one rule) is real, localized,
+and a known class of floorplan issue -- not a mystery:** all 488 are
+"All nwells must contain metal-connected N+ taps (nwell.4)", in a
+perfectly regular grid (identical 34.42um x 2.83um boxes, spaced exactly
+5.44um apart) at exactly four X-positions: 5.3um (the die's own left
+margin) and 314.6/539.9/629.1um (all in the macro's horizontal halo --
+539.9 is ~10um past the macro's own right edge at 529.78). This is the
+standard "no standard-cell rows near a macro's halo or the die boundary
+means no tap cells there either, but a PDN ring/strap's N-well still
+crosses that margin" pattern -- OpenLane's own FP_MACRO_HORIZONTAL_HALO
+variable (controls how much row-cutting happens around a macro) is the
+relevant lever, confirmed to exist in openroad.py, but tuning it safely
+(narrow it too far and it risks a different macro-spacing violation
+instead) needs iterative floorplan work this session didn't attempt --
+flagged as the single remaining, genuinely open, real DRC item, not
+glossed over.
+
+**Honest "production quality" status, stated directly**: timing closes
+cleanly at 13ns (~76.9MHz, WNS=0/WHS=0) and LVS passes -- both genuinely
+clean. DRC is NOW UNDERSTOOD rather than a 2.8-million-line mystery:
+99.98% is a standard, justifiable macro-exclusion case (not a defect),
+and the real, open remainder is one well-characterized, localized,
+488-instance floorplan issue with a known class of fix not yet applied.
+Antenna (27 pin / 26 net violations) has not been root-caused with the
+same rigor this round and remains an open item for the same "production
+quality" bar.
