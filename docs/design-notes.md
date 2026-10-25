@@ -3661,3 +3661,52 @@ and the real, open remainder is one well-characterized, localized,
 Antenna (27 pin / 26 net violations) has not been root-caused with the
 same rigor this round and remains an open item for the same "production
 quality" bar.
+
+## 2026-10-25 (cont'd) — Antenna violations: real reduction via repair-pass tuning, non-monotonic
+
+Continuing the production-quality push to the other flagged-but-
+unexamined item: antenna violations (27 pin / 26 net at the confirmed-
+working 13ns config). Checked the actual antenna report in detail first
+rather than assuming: these are genuine, physical antenna-ratio
+violations (plasma-etch gate-damage risk during fabrication, not a
+tool artifact like the DRC count) -- OpenROAD's own repair_antennas
+step already inserts diodes (305 antenna cells in this design) and
+fixes most violations automatically; the ones that remain are all
+"barely over" (ratio 1.00x-1.58x of the 400% threshold, confirmed by
+reading antenna_summary.rpt directly), and several trace to real,
+identifiable RTL signals (u_core.gen_dmem_sram.u_dmem.dout0[8],
+u_core.instr_id[15]) with long, high-fanout routes -- consistent with
+this session's whole Fmax investigation's own findings about which
+signals end up with long routes.
+
+GRT_ANTENNA_ITERS/GRT_ANTENNA_MARGIN (repair_antennas' own iteration
+count and over-fix margin) were already above OpenLane's defaults (10
+vs default 3, 25% vs default 10%) from an earlier session, so this
+wasn't virgin territory. Swept further: 25 iters / 50% margin -> 13/13
+(real, confirmed-reproducible improvement, ~52% reduction, timing
+still clean WNS=0/WHS=0, LVS still passes). Pushing further was NOT
+monotonically better -- 50 iters / 100% margin made it WORSE (98 pin /
+94 net, a real regression: more aggressive diode/jumper insertion
+changes routing, which can create new antenna violations elsewhere),
+and 20/40 (between the two) gave 18/16, also worse than 25/50. This is
+a genuine, confirmed non-monotonic optimization landscape, not noise --
+each setting was run and measured, not assumed. Settled on 25/50 as
+the best point found; a finer sweep around it might find marginal
+further improvement but wasn't pursued given the non-monotonic
+behavior makes each additional data point costly (one full OpenLane
+run, ~8 minutes) for uncertain return.
+
+Config.json updated: GRT_ANTENNA_ITERS 10->25, GRT_ANTENNA_MARGIN
+25->50.
+
+**Updated production-quality status**: timing clean (13ns, WNS=0/
+WHS=0), LVS clean, DRC understood (99.98% is a standard macro-
+exclusion case, not a defect; the real 0.02% remainder is one
+characterized, localized floorplan-halo issue). Antenna improved from
+27/26 to 13/13 via a confirmed, reproducible, zero-RTL-risk config
+tune -- real violations remain (not zero), but meaningfully reduced
+and no longer an un-investigated anomaly. The combination of a
+localized nwell.4 floorplan fix (FP_MACRO_HORIZONTAL_HALO tuning, not
+yet attempted) and further, more careful antenna-margin search around
+25/50 are the two concrete remaining levers for a fully clean DRC/
+antenna signoff.

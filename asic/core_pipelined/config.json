@@ -46,8 +46,8 @@
     "FP_PDN_MACRO_HOOKS": [
         "u_core.gen_dmem_sram.u_dmem.u_dmem_macro vccd1 vssd1 vccd1 vssd1"
     ],
-    "GRT_ANTENNA_ITERS": 10,
-    "GRT_ANTENNA_MARGIN": 25,
+    "GRT_ANTENNA_ITERS": 25,
+    "GRT_ANTENNA_MARGIN": 50,
     "MAGIC_DRC_USE_GDS": false,
     "QUIT_ON_MAGIC_DRC": false,
     "RUN_KLAYOUT_XOR": false
