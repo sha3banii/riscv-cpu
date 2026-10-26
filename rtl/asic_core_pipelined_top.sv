@@ -28,12 +28,21 @@ module asic_core_pipelined_top (
     output logic [31:0] pc_o
 );
 
+  // The pad-level reset is asynchronous; the core needs one that
+  // deasserts synchronously to clk_i (see rst_sync.sv).
+  logic rst_sync_n;
+  rst_sync u_rst_sync (
+      .clk_i  (clk_i),
+      .rst_ni (rst_ni),
+      .rst_no (rst_sync_n)
+  );
+
   core_pipelined #(
       .INIT_FILE     ("/home/faisal/projects/riscv-cpu/sim/progs/diverse_opcodes.hex"),
       .USE_SRAM_DMEM (1)
   ) u_core (
       .clk_i     (clk_i),
-      .rst_ni    (rst_ni),
+      .rst_ni    (rst_sync_n),
       .retired_o (retired_o),
       .pc_o      (pc_o)
   );

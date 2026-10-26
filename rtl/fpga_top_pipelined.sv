@@ -30,6 +30,15 @@ module fpga_top_pipelined (
   logic        retired;
   logic [31:0] pc;
 
+  // The board's reset button is asynchronous (and bouncy); the core
+  // needs a reset that deasserts synchronously to clk_i.
+  logic rst_sync_n;
+  rst_sync u_rst_sync (
+      .clk_i  (clk_i),
+      .rst_ni (rst_ni),
+      .rst_no (rst_sync_n)
+  );
+
   // Absolute path for the same reason as fpga_top.sv's own core
   // instantiation -- symbiflow_synth's working directory isn't this
   // repo.
@@ -38,14 +47,14 @@ module fpga_top_pipelined (
       .DMEM_DEPTH_BYTES(65536)
   ) u_core (
       .clk_i     (clk_i),
-      .rst_ni    (rst_ni),
+      .rst_ni    (rst_sync_n),
       .retired_o (retired),
       .pc_o      (pc)
   );
 
   logic [23:0] heartbeat_div;
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) heartbeat_div <= 24'b0;
+  always_ff @(posedge clk_i) begin
+    if (!rst_sync_n) heartbeat_div <= 24'b0;
     else if (retired) heartbeat_div <= heartbeat_div + 24'd1;
   end
 

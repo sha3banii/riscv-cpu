@@ -3762,3 +3762,98 @@ Test program (sim/progs/misalign_within_word_test.hex):
     li   x15, 0x8001;  sh x15, 1(x1)
     lh   x16, 1(x1)   # 0xFFFF8001      lw  x17, 0(x1)   # 0x11800144
 ```
+
+## 2026-10-25 (cont'd) — 200MHz ASIC campaign, round 1: flow settings + forwarding restructure
+
+User: "We need a minimum 200 MHz to be useful." Target sky130 at
+CLOCK_PERIOD=5ns. All ASIC numbers below are post-route OpenROAD STA
+at nom_tt_025C_1v80 (the only corner the SRAM macro has a liberty
+for -- see the "corners" caveat below), 5ns target, unless noted.
+
+**Ceilings established first** (before changing anything):
+- SRAM macro liberty: minimum_period 1.791ns, dout clock-to-out
+  0.34-0.48ns -- but launched from the FALLING clock edge
+  (timing_type falling_edge). At 200MHz that leaves ~2.0ns for
+  anything consuming dout in the same cycle. Fine as long as only a
+  register follows it (stage 3e already removed the MEM-stage load
+  bypass). Caveat: OpenRAM's sky130 libs are model-derived, not
+  silicon-characterized.
+- Only sky130_fd_sc_hd (high density, slowest family) is installed;
+  hs is available via volare if needed.
+- The flow had every timing optimization off: SYNTH_STRATEGY "AREA 0"
+  (default), PL_TIME_DRIVEN and PL_ROUTABILITY_DRIVEN explicitly false
+  (disabled during an old memory blowup later traced to an oversized
+  die and an inherited slew constraint, both since fixed), and only
+  ever run against loose clock targets.
+
+**Flow (zero RTL risk):** OpenLane's SynthesisExploration flow ran all
+9 ABC strategies at 5ns (pre-placement): AREA 0 -9.74ns WNS vs DELAY 4
+-4.18ns (8098 vs 6234 gates). DELAY 4 + timing-driven and
+routability-driven placement re-enabled (peak RAM 3.4GB -- the old
+memory problem is gone): **old RTL, post-route WNS -4.22ns -> ~9.2ns,
+~108MHz** (vs ~81MHz with the old AREA 0 flow).
+
+That critical path was: mem_read_wb (WB control) -> the 5-way WB
+result mux (~2.3ns) -> forwarding mux -> ALU (~1.9ns) -> 32-bit
+zero-detect on the ALU result (~2.6ns) -> flush -> pc_next -> pc.
+
+**Stage 3f -- forwarding restructure (exact retiming, bit-identical
+simulation):** every forwarding-mux input and select is now a flop.
+result_mem (instruction's final non-load value, selected in EX) and
+wdata_wb (final writeback value, selected in MEM) are single
+registers; forwarding selects are compared in ID one cycle early and
+registered (rd_mem(t+1)==rd_ex(t) etc. -- EX->MEM->WB always advance
+unconditionally, so this is an identity, not an approximation).
+Dedicated branch comparator (eq/lt/ltu from the forwarded operands,
+type pre-decoded in ID) instead of reusing the ALU; mispredict =
+cmp_nz ^ br_invert with br_invert = taken_on_zero ^ predict_taken
+folded in ID; redirect target picks pc+4/pc+imm from predict_taken
+alone (the comparator is out of the target mux). RAS predict now
+also requires imm==0 (the `ret` idiom) so verification is an
+equality compare on rs1, no adder. **-> WNS -1.30ns, ~159MHz.**
+
+**Stage 3g:** predict_redirect_id no longer gated by the raw flush
+(only its registered copies) -- the change verified bit-identical and
+reverted on 2026-10-23 for FPGA placement noise; on ASIC the 3f
+critical path ended exactly there (comparator -> flush ->
+predict_redirect_id -> pc_next -> pc). Re-traced against the current
+code including load_use_stall (mutually exclusive with flush).
+**Stage 3h:** flush no longer drives the nine ID/EX control flops'
+synchronous clear; it feeds one ex_killed flop, and the *_ex names
+are now the gated (*_q && !ex_killed) signals every consumer already
+used -- exact equivalence, flush fanout 10+ -> 2. **3f+3g+3h -> WNS
+-0.81ns, ~172MHz.** FPGA (Vivado, same RTL): **now meets the board's
+100MHz constraint with +0.283ns slack (>= ~103MHz, was 87.4MHz)**,
+and LUTs 1930 -> 1639 (-15%), FFs 1730 -> 1461 (-16%) since the
+MEM/WB stages lost five redundant fields each.
+
+**Stage 3i -- dedicated AGU adder (rs1 + imm):** loads, stores and
+JALR only ever ask the ALU for rs1+imm (decoder.sv: alu_src_b=1,
+ALU_ADD for exactly those three). Taking the dmem address from
+alu_result made the SRAM pins and byte-select inherit the ALU's
+worst path, because its 10-way op mux also carries SLT and the shifts.
+Result: SRAM-pin and byte_sel violators gone -- but overall WNS went
+-0.81 -> **-1.31ns**: the ALU adder itself mapped worse this run
+(carry chain ~2.4 -> ~2.8ns). Yosys's only $lcu implementation is
+Brent-Kung (9 serial prefix levels at 32 bits), so adder speed is at
+the mercy of ABC's restructuring and shifts run to run. Kept (it
+removes a real logical dependency); next step is an explicit
+Kogge-Stone adder so the structure is deterministic.
+
+**Reset synchronizer (production correctness):** both top levels
+passed the raw, asynchronous reset pin straight into the core's
+synchronous resets (~1,700 flops) -- release could land metastable,
+and the pin's input delay sat in series with the reset fanout. New
+rtl/rst_sync.sv (async assert, sync deassert, 2 flops) in
+asic_core_pipelined_top.sv and fpga_top_pipelined.sv; the core keeps
+its "rst_ni is synchronous" contract, so testbenches are unaffected.
+
+Every RTL step above: full 17-testbench regression, CoreMark
+(1,059,945 cycles, CRCs match, every instrumentation counter
+identical), riscv-arch-test 39/44 with every per-test cycle count
+identical, both SRAM load/store tests -- bit-identical throughout.
+
+**Corners caveat (production quality):** all ASIC numbers are TT
+25C 1.8V only, because the SRAM macro ships only that liberty. Real
+signoff needs SS/FF corners; a slow corner would be meaningfully
+slower. Flagged, not solved.
