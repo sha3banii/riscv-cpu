@@ -26,18 +26,21 @@
 // The second port (clk1/csb1/addr1/dout1) is unused -- tied off, same
 // as the original 4-lane version did on each of its 4 instances.
 //
-// Same external interface as dmem.sv, and the same two real
-// differences from it as the previous dmem_sram.sv versions had:
-//   1. Halfword/word accesses must be naturally aligned (addr_i[0]=0
-//      for halfword, addr_i[1:0]=00 for word) -- a multi-byte access
-//      can't cross a word boundary, since the macro is addressed by
-//      whole 32-bit words. dmem.sv (the flip-flop array) has no such
-//      restriction, but nothing in decoder.sv/core.sv generates a
-//      misaligned access anyway.
-//   2. One extra cycle of latency versus dmem.sv, from the macro's own
-//      registered read (byte_sel/size are latched here so the
-//      read-assembly mux uses the same cycle's dout0 value they
-//      correspond to) -- see the testbench for the exact timing.
+// Same external interface AND the same access semantics as dmem.sv
+// (2026-10-25 fix): within-a-word misaligned accesses are fully
+// supported (e.g. a halfword at byte offset 1 touches bytes 1-2), and
+// an access that would cross a word boundary is not performed -- no
+// bytes are written, and a load returns 0 -- exactly dmem.sv's
+// documented rule. An earlier version assumed "nothing generates a
+// misaligned access", which is false (any load/store with a computed
+// address can, and riscv-arch-test's Misalign suite does): it steered
+// a halfword by byte_sel[1] alone and wrote a full word regardless of
+// offset, so an offset-1 halfword store clobbered byte 0, and a
+// crossing word store overwrote the whole aligned word. arch-test
+// never ran against this module (its memory layout needs far more than
+// the macro's 1KB), so tb_core_pipelined_misalign.sv now runs the same
+// directed program against both memories. Read latency is identical
+// to dmem.sv's (one registered read, byte_sel/size latched alongside).
 module dmem_sram (
     input  logic        clk_i,
     /* verilator lint_off UNUSEDSIGNAL */
@@ -59,27 +62,38 @@ module dmem_sram (
   assign byte_sel   = addr_i[1:0];
 
   // Which byte(s) this access touches -- feeds the macro's own wmask0
-  // directly (no per-lane instance selection needed, unlike the
-  // 4-macro version this replaces).
+  // directly. Same table as dmem.sv's byte_we: an all-zero mask is how
+  // a word-crossing store is "not performed" (the macro writes only
+  // masked bytes, so a zero mask writes nothing).
   logic [3:0] wmask0;
   always_comb begin
     case (size_i)
-      2'b00:   wmask0 = 4'b0001 << byte_sel;             // byte: one byte
-      2'b01:   wmask0 = 4'b0011 << {byte_sel[1], 1'b0};  // halfword: a pair
-      default: wmask0 = 4'b1111;                         // word: all four
+      2'b00: wmask0 = 4'b0001 << byte_sel;               // byte: never crosses
+      2'b01: begin                                       // halfword
+        case (byte_sel)
+          2'd0: wmask0 = 4'b0011;
+          2'd1: wmask0 = 4'b0110;
+          2'd2: wmask0 = 4'b1100;
+          2'd3: wmask0 = 4'b0000;                        // crosses -- not performed
+        endcase
+      end
+      2'b10:   wmask0 = (byte_sel == 2'd0) ? 4'b1111 : 4'b0000;  // word: only offset 0
+      default: wmask0 = 4'b0000;                         // invalid size: no write
     endcase
   end
 
   // Byte/halfword store data always sits in wdata_i's LOW bits (same
-  // contract as dmem.sv). Replicating it across every byte position of
-  // din0 is safe regardless of which position wmask0 actually selects
-  // -- the macro only writes the masked byte(s), so the unmasked
-  // copies are simply ignored, not a correctness risk.
+  // contract as dmem.sv). It's placed so its first byte lands on lane
+  // byte_sel; lanes wmask0 doesn't select are ignored by the macro. A
+  // halfword at an odd offset (only offset 1 can be valid) needs its
+  // low byte in lane 1 and high byte in lane 2 -- hence the shifted
+  // copy -- while offsets 0 and 2 both work from {hw, hw}.
   logic [31:0] din0;
   always_comb begin
     case (size_i)
       2'b00:   din0 = {4{wdata_i[7:0]}};
-      2'b01:   din0 = {wdata_i[15:8], wdata_i[7:0], wdata_i[15:8], wdata_i[7:0]};
+      2'b01:   din0 = byte_sel[0] ? {8'b0, wdata_i[15:0], 8'b0}
+                                  : {wdata_i[15:0], wdata_i[15:0]};
       default: din0 = wdata_i;
     endcase
   end
@@ -113,12 +127,21 @@ module dmem_sram (
 
   // Little-endian: byte 0 is the least-significant byte, same as
   // dmem.sv. Raw bits, zero-filled upper bits -- sign-extension is
-  // still core.sv's job, not memory's.
+  // still the core's job, not memory's. Same table as dmem.sv's read
+  // mux, including 0 for a word-crossing halfword/word.
   always_comb begin
     case (size_reg)
-      2'b00:   rdata_o = {24'b0, dout0[8*byte_sel_reg +: 8]};
-      2'b01:   rdata_o = byte_sel_reg[1] ? {16'b0, dout0[31:16]} : {16'b0, dout0[15:0]};
-      default: rdata_o = dout0;
+      2'b00: rdata_o = {24'b0, dout0[8*byte_sel_reg +: 8]};
+      2'b01: begin
+        case (byte_sel_reg)
+          2'd0: rdata_o = {16'b0, dout0[15:0]};
+          2'd1: rdata_o = {16'b0, dout0[23:8]};
+          2'd2: rdata_o = {16'b0, dout0[31:16]};
+          2'd3: rdata_o = 32'b0;                         // crosses -- not supported
+        endcase
+      end
+      2'b10:   rdata_o = (byte_sel_reg == 2'd0) ? dout0 : 32'b0;
+      default: rdata_o = 32'b0;
     endcase
   end
 

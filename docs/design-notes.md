@@ -3710,3 +3710,55 @@ localized nwell.4 floorplan fix (FP_MACRO_HORIZONTAL_HALO tuning, not
 yet attempted) and further, more careful antenna-margin search around
 25/50 are the two concrete remaining levers for a fully clean DRC/
 antenna signoff.
+
+## 2026-10-25 — Real data-corruption bug in the ASIC memory wrapper (dmem_sram.sv), found and fixed
+
+Found while reading dmem.sv and dmem_sram.sv side by side during the
+200MHz timing work (planning a load-formatting change). The two data
+memories were assumed to share semantics, and only dmem.sv (the
+flip-flop model) is ever verified by riscv-arch-test -- the suite's
+memory layout needs far more than the SRAM macro's 1KB, so the ASIC's
+real memory had never been checked against the within-word-misaligned
+behavior CLAUDE.md says is supported.
+
+dmem_sram.sv steered a halfword by byte_sel[1] alone and wrote all
+four bytes for any word access regardless of offset. Its own header
+justified this with "nothing in decoder.sv/core.sv generates a
+misaligned access anyway" -- false: any load/store with a computed
+address can, and arch-test's Misalign suite exists to generate them.
+
+New directed test, tb_core_pipelined_misalign.sv, runs one program
+against either memory (parameter USE_SRAM). Before the fix:
+dmem.sv 11/11 PASS (confirming the expected values), dmem_sram.sv
+**8/11 FAIL** -- a halfword store at offset 1 wrote bytes 0-1
+instead of 1-2, clobbering a neighbouring byte (0x11223344 ->
+0x1122AABB, expected 0x11AABB44); a word store at offset 2 overwrote
+the entire aligned word instead of being suppressed; loads returned
+the wrong bytes for the same cases. Real silicon data corruption,
+not a cosmetic difference.
+
+Fix: dmem_sram.sv's wmask0/din0/rdata_o tables now mirror dmem.sv's
+exactly -- halfword at offsets 0/1/2 writes lanes 0-1/1-2/2-3,
+offset 3 and any non-zero word offset produce wmask0=0 (the macro
+writes only masked bytes, confirmed in its behavioral model, so a
+zero mask is a true no-op) and read back as 0. After: both memories
+11/11 PASS; tb_core_pipelined_loadstore_sram and the single-cycle
+core's tb_core_loadstore_sram still pass (core.sv's ASIC build shares
+dmem_sram.sv and gets the same fix with no change to core.sv itself).
+
+Test program (sim/progs/misalign_within_word_test.hex):
+
+```
+    li   x1, 0x100;  sw x0, 4(x1)
+    li   x2, 0x11223344;  sw x2, 0(x1)
+    lhu  x3, 1(x1)    # 0x2233          lh  x4, 1(x1)    # 0x2233
+    lbu  x5, 3(x1)    # 0x11
+    li   x6, 0xAABB;  sh x6, 1(x1);  lw x7, 0(x1)        # 0x11AABB44
+    li   x8, 0xCCDD;  sh x8, 3(x1)  # crossing: not performed
+    lw   x9, 0(x1)    # 0x11AABB44      lw  x10, 4(x1)   # 0
+    lhu  x11, 3(x1)   # crossing: 0
+    li   x12, 0x55667788;  sw x12, 2(x1)  # crossing: not performed
+    lw   x13, 0(x1)   # 0x11AABB44      lw  x14, 2(x1)   # crossing: 0
+    li   x15, 0x8001;  sh x15, 1(x1)
+    lh   x16, 1(x1)   # 0xFFFF8001      lw  x17, 0(x1)   # 0x11800144
+```
