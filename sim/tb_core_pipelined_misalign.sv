@@ -12,12 +12,10 @@
 // in docs/design-notes.md's 2026-10-25 entry).
 //
 // Flip-flop memory:  make run TB=tb_core_pipelined_misalign
-// SRAM macro memory (needs the macro's behavioral model):
-//   verilator --binary --timing -Wall -Wno-DECLFILENAME -Wno-PINMISSING \
-//     -Wno-BLKSEQ -GUSE_SRAM=1 -I../rtl ../rtl/*.sv \
-//     ../asic/dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8.v \
-//     tb_core_pipelined_misalign.sv --top-module tb_core_pipelined_misalign
-//   ./obj_dir/Vtb_core_pipelined_misalign
+// SRAM macro memory needs the macro's behavioral model, so build it
+// by hand with the usual flags plus: -Wno-BLKSEQ -GUSE_SRAM=1 and
+// ../asic/dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8.v
+// alongside ../rtl/*.sv (see docs/design-notes.md, 2026-10-25).
 module tb_core_pipelined_misalign #(
     parameter int USE_SRAM = 0
 );

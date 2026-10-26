@@ -130,7 +130,12 @@ module core_pipelined #(
     parameter int IMEM_DEPTH_WORDS = 256,
     // Only used with USE_SRAM_DMEM=0 -- dmem_sram.sv has no depth
     // parameter at all; its capacity is fixed by the real macro.
-    parameter int DMEM_DEPTH_BYTES = 1024
+    parameter int DMEM_DEPTH_BYTES = 1024,
+    // EX-stage adder implementation (ks_adder.sv): 1 = Kogge-Stone
+    // prefix network, preserved through ABC with keep -- the ASIC choice;
+    // 0 = plain `+`, which Vivado maps to the dedicated carry chain, the
+    // faster choice on FPGA. Purely structural: identical function.
+    parameter bit FAST_ADDERS = 1'b1
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -245,10 +250,14 @@ module core_pipelined #(
                            // the IF/ID boundary's instruction latch --
                            // no separate register needed for this one.
 
+  // Write-enabled (stage 3n): a load-use stall holds the PC by not
+  // writing it, rather than by feeding pc back through pc_next. See
+  // pc_we below.
+  logic pc_we;
   d_ff #(.WIDTH(32)) u_pc (
       .clk_i  (clk_i),
       .rst_ni (rst_ni),
-      .we_i   (1'b1),
+      .we_i   (pc_we),
       .d_i    (pc_next),
       .q_o    (pc)
   );
@@ -305,14 +314,31 @@ module core_pipelined #(
   // predict_redirect_id -> pc_next -> pc from the compare chain is a
   // real shortening, and flush's fanout drops to just the ID/EX
   // control bubble and flush_d.
-  assign predict_redirect_id = (jal_id || (branch_id && predict_taken_id) || ras_predict_id) && !(flush_d || flush_d2 || predict_redirect_id_d) && !load_use_stall;
   // load_use_stall outranks predict_redirect_id (a stalled
   // instruction's own prediction must not fire yet, see above) but not
   // flush_d (an older, already-resolved redirect always wins over a
   // data hazard for an instruction that's going to be bubbled anyway).
+  //
+  // Stage 3n: load_use_stall is the PC's write enable instead of a
+  // pc_next mux level. It is the latest-arriving control signal in
+  // fetch (rs1/rs2 straight off instr_id, which also fans out across the
+  // whole regfile read mux, then two 5-bit compares), and as a middle
+  // priority level -- plus a second time inside predict_redirect_id --
+  // it had the whole rest of the pc_next selection in series behind it.
+  // As an enable it is the last thing before the flop. Exactly the same
+  // PC sequence:
+  //   - flush_d: written with the redirect target, as before;
+  //   - stall, no flush_d: not written, i.e. holds pc, as before;
+  //   - otherwise: the old mux's remaining arms, where stall is 0, so
+  //     predict_redirect_raw == predict_redirect_id.
+  // predict_redirect_id (stall-gated) is still what feeds
+  // predict_redirect_id_d.
+  logic predict_redirect_raw;
+  assign predict_redirect_raw = (jal_id || (branch_id && predict_taken_id) || ras_predict_id) && !(flush_d || flush_d2 || predict_redirect_id_d);
+  assign predict_redirect_id  = predict_redirect_raw && !load_use_stall;
+  assign pc_we   = flush_d || !load_use_stall;
   assign pc_next = flush_d ? pc_redirect_target_d :
-                    load_use_stall ? pc :
-                    predict_redirect_id ? (ras_predict_id ? ras_target_id : pc_id + imm_id) :
+                    predict_redirect_raw ? (ras_predict_id ? ras_target_id : pc_id + imm_id) :
                     pc + 32'd4;
 
   // hold_i driven by load_use_stall -- see imem_pipelined.sv's own
@@ -502,6 +528,51 @@ module core_pipelined #(
   assign br_lt_id     = alu_op_id == 4'b1001;
   assign br_invert_id = branch_taken_on_zero_id ^ predict_taken_id;
 
+  // EX result select, decoded here so EX never decodes an opcode (stage
+  // 3j, see ex_alu.sv): one-hot over the ten ALU operations plus the
+  // pc+4/imm/pc+imm results, and a subtract flag for SUB/SLT/SLTU.
+  logic [11:0] alu_sel_id;
+  logic        alu_sub_id;
+  ex_alu_decode u_alu_dec (
+      .alu_op_i (alu_op_id),
+      .jal_i    (jal_id),
+      .jalr_i   (jalr_id),
+      .lui_i    (lui_id),
+      .auipc_i  (auipc_id),
+      .sel_o    (alu_sel_id),
+      .sub_o    (alu_sub_id)
+  );
+
+  // ALU operand B, pre-muxed here: when it's the immediate, that's
+  // already known in ID, so the choice between imm and rs2 is made now
+  // and registered. EX then only has to forward -- operand B becomes the
+  // same flop-selected 3:1 mux as operand A, with no extra imm/rs2 mux
+  // level (and no 32-wide select fanout tree) in front of the ALU. The
+  // forwarding selects for B are suppressed when B is the immediate.
+  // rdata2_ex (the raw rs2) is still carried separately for store data
+  // and the branch comparator, which always want rs2.
+  logic [31:0] alu_b_base_id;
+  logic        fwd2a_mem_id, fwd2a_wb_id;
+  assign alu_b_base_id = alu_src_b_id ? imm_id : rdata2_id;
+  assign fwd2a_mem_id  = fwd2_mem_id && !alu_src_b_id;
+  assign fwd2a_wb_id   = fwd2_wb_id  && !alu_src_b_id;
+
+  // One-hot forwarding (stage 3m): the EX/MEM-over-MEM/WB priority is
+  // resolved here, and the register-file operand is zeroed here whenever
+  // either bypass will be taken, so each EX forwarding "mux" is a plain
+  // OR of three AND-gated terms with at most one term nonzero -- one
+  // AND-OR cell per bit instead of two cascaded 2:1 muxes in front of
+  // the ALU, the branch comparator and the AGU. Same values, same
+  // priority, cycle for cycle.
+  logic        fwd1_wbo_id, fwd2_wbo_id, fwd2a_wbo_id;   // WB bypass, MEM not hitting
+  logic [31:0] rdata1_g_id, rdata2_g_id, alu_b_base_g_id;
+  assign fwd1_wbo_id     = fwd1_wb_id  && !fwd1_mem_id;
+  assign fwd2_wbo_id     = fwd2_wb_id  && !fwd2_mem_id;
+  assign fwd2a_wbo_id    = fwd2a_wb_id && !fwd2a_mem_id;
+  assign rdata1_g_id     = (fwd1_mem_id  || fwd1_wb_id)  ? 32'b0 : rdata1_id;
+  assign rdata2_g_id     = (fwd2_mem_id  || fwd2_wb_id)  ? 32'b0 : rdata2_id;
+  assign alu_b_base_g_id = (fwd2a_mem_id || fwd2a_wb_id) ? 32'b0 : alu_b_base_id;
+
   // ID/EX register: everything EX/MEM/WB will need, carried forward.
   // rs1_ex/rs2_ex (the raw register INDICES, not values) are new this
   // stage -- needed to check EX's own hazard sources (MEM/WB) against,
@@ -510,9 +581,11 @@ module core_pipelined #(
   logic [31:0] rdata1_ex, rdata2_ex, imm_ex, pc_ex, pc_plus_4_ex;
   logic [4:0]  rd_ex, rs1_ex;
   logic        reg_we_ex;
-  logic        alu_src_b_ex;
-  logic [3:0]  alu_op_ex;
-  logic        jal_ex, jalr_ex, lui_ex, auipc_ex;
+  logic [11:0] alu_sel_ex;
+  logic        alu_sub_ex;
+  logic [31:0] alu_b_base_ex;
+  logic        fwd2a_mem_ex, fwd2a_wb_ex;
+  logic        jal_ex, jalr_ex;
   logic        branch_ex, predict_taken_ex;
   logic        ras_predict_ex;
   logic [31:0] ras_target_ex;
@@ -556,7 +629,7 @@ module core_pipelined #(
   // What the stall actually buys: delaying the dependent instruction's
   // entry into EX by exactly one cycle means it forwards from WB
   // (wdata_wb, a value that's been sitting in a stable register for a
-  // full cycle already) instead of MEM (load_data_mem, still settling
+  // full cycle already) instead of MEM (wdata_mem, still settling
   // via dmem's own clock-to-out delay this same cycle) -- the EXISTING
   // WB-stage bypass two lines below (rdata1_ex_fwd/rdata2_ex_fwd's
   // second term) already handles this correctly and needed no change;
@@ -627,8 +700,8 @@ module core_pipelined #(
   // cycle. The other bubble terms (flush_d, flush_d2,
   // predict_redirect_id_d, load_use_stall) are all early signals and
   // keep using the synchronous clear.
-  logic reg_we_ex_q, mem_write_ex_q, jal_ex_q, jalr_ex_q, lui_ex_q;
-  logic auipc_ex_q, branch_ex_q, ras_predict_ex_q, mem_read_ex_q;
+  logic reg_we_ex_q, mem_write_ex_q, jal_ex_q, jalr_ex_q;
+  logic branch_ex_q, ras_predict_ex_q, mem_read_ex_q;
   logic ex_killed;
 
   always_ff @(posedge clk_i) begin
@@ -637,8 +710,6 @@ module core_pipelined #(
       mem_write_ex_q   <= 1'b0;
       jal_ex_q         <= 1'b0;
       jalr_ex_q        <= 1'b0;
-      lui_ex_q         <= 1'b0;
-      auipc_ex_q       <= 1'b0;
       branch_ex_q      <= 1'b0;
       ras_predict_ex_q <= 1'b0;
       mem_read_ex_q    <= 1'b0;
@@ -646,8 +717,6 @@ module core_pipelined #(
       reg_we_ex_q      <= reg_we_id;
       jal_ex_q         <= jal_id;
       jalr_ex_q        <= jalr_id;
-      lui_ex_q         <= lui_id;
-      auipc_ex_q       <= auipc_id;
       branch_ex_q      <= branch_id;
       ras_predict_ex_q <= ras_predict_id;
       mem_read_ex_q    <= mem_read_id;
@@ -664,8 +733,6 @@ module core_pipelined #(
   assign mem_write_ex   = mem_write_ex_q   && !ex_killed;
   assign jal_ex         = jal_ex_q         && !ex_killed;
   assign jalr_ex        = jalr_ex_q        && !ex_killed;
-  assign lui_ex         = lui_ex_q         && !ex_killed;
-  assign auipc_ex       = auipc_ex_q       && !ex_killed;
   assign branch_ex      = branch_ex_q      && !ex_killed;
   assign ras_predict_ex = ras_predict_ex_q && !ex_killed;
   assign mem_read_ex    = mem_read_ex_q    && !ex_killed;
@@ -675,23 +742,26 @@ module core_pipelined #(
   // never need a bubble value of their own; their only architectural
   // effect is always mediated by one of that block's control signals.
   always_ff @(posedge clk_i) begin
-    rdata1_ex               <= rdata1_id;
-    rdata2_ex               <= rdata2_id;
+    rdata1_ex               <= rdata1_g_id;
+    rdata2_ex               <= rdata2_g_id;
     imm_ex                  <= imm_id;
     pc_ex                   <= pc_id;
     pc_plus_4_ex            <= pc_plus_4_id;
     rd_ex                   <= rd_id;
     rs1_ex                  <= rs1;
-    alu_src_b_ex            <= alu_src_b_id;
-    alu_op_ex               <= alu_op_id;
+    alu_sel_ex              <= alu_sel_id;
+    alu_sub_ex              <= alu_sub_id;
+    alu_b_base_ex           <= alu_b_base_g_id;
+    fwd2a_mem_ex            <= fwd2a_mem_id;
+    fwd2a_wb_ex             <= fwd2a_wbo_id;
     predict_taken_ex        <= predict_taken_id;
     ras_target_ex           <= ras_target_id;
     mem_size_ex             <= mem_size_id;
     mem_load_unsigned_ex    <= mem_load_unsigned_id;
     fwd1_mem_ex             <= fwd1_mem_id;
-    fwd1_wb_ex              <= fwd1_wb_id;
+    fwd1_wb_ex              <= fwd1_wbo_id;
     fwd2_mem_ex             <= fwd2_mem_id;
-    fwd2_wb_ex              <= fwd2_wb_id;
+    fwd2_wb_ex              <= fwd2_wbo_id;
     br_eq_ex                <= br_eq_id;
     br_lt_ex                <= br_lt_id;
     br_invert_ex            <= br_invert_id;
@@ -714,38 +784,43 @@ module core_pipelined #(
   // load's immediate consumer in ID for one cycle so it picks the value
   // up from WB instead -- for a load in MEM, result_mem holds the
   // address, never selected.
+  //
+  // One-hot since stage 3m: rdata1_ex/rdata2_ex/alu_b_base_ex arrive
+  // already zeroed when a bypass applies, and fwd*_wb_ex is only set when
+  // the EX/MEM bypass isn't (see fwd1_wbo_id), so OR-ing the gated terms
+  // is exactly the old priority mux.
   logic [31:0] result_mem;   // EX/MEM register, defined below
   logic [31:0] rdata1_ex_fwd, rdata2_ex_fwd;
-  assign rdata1_ex_fwd = fwd1_mem_ex ? result_mem :
-                         fwd1_wb_ex  ? wdata_wb   :
-                                       rdata1_ex;
-  assign rdata2_ex_fwd = fwd2_mem_ex ? result_mem :
-                         fwd2_wb_ex  ? wdata_wb   :
-                                       rdata2_ex;
+  assign rdata1_ex_fwd = ({32{fwd1_mem_ex}} & result_mem) |
+                         ({32{fwd1_wb_ex}}  & wdata_wb)   | rdata1_ex;
+  assign rdata2_ex_fwd = ({32{fwd2_mem_ex}} & result_mem) |
+                         ({32{fwd2_wb_ex}}  & wdata_wb)   | rdata2_ex;
 
-  logic [31:0] alu_b_ex, alu_result_ex;
+  // ALU operand B: imm-or-rs2 was chosen in ID (alu_b_base_ex), so EX
+  // only forwards -- the same one-hot form as operand A.
+  logic [31:0] alu_b_ex;
+  assign alu_b_ex = ({32{fwd2a_mem_ex}} & result_mem) |
+                    ({32{fwd2a_wb_ex}}  & wdata_wb)   | alu_b_base_ex;
+
   logic [31:0] pc_plus_imm_ex;
-
-  assign alu_b_ex = alu_src_b_ex ? imm_ex : rdata2_ex_fwd;
-
-  alu u_alu (
-      .a_i      (rdata1_ex_fwd),
-      .b_i      (alu_b_ex),
-      .op_i     (alu_op_ex),
-      .result_o (alu_result_ex)
-  );
-
   assign pc_plus_imm_ex   = pc_ex + imm_ex;
 
-  // The instruction's final (non-load) result, selected here so the
-  // EX/MEM register holds a single forwardable value (result_mem). The
-  // extra mux sits after the ALU on the way into a flop only -- it is
-  // not in front of the dmem address or the branch compare.
+  // The instruction's final (non-load) result, as one value so the
+  // EX/MEM register holds a single forwardable result_mem. ex_alu.sv
+  // folds the old ALU op mux and the pc+4/imm/pc+imm result mux into a
+  // single one-hot AND-OR, with a Kogge-Stone adder for ADD/SUB/SLT/
+  // SLTU (stage 3j); the select was decoded in ID.
   logic [31:0] result_ex;
-  assign result_ex = (jal_ex || jalr_ex) ? pc_plus_4_ex   :
-                     lui_ex              ? imm_ex         :
-                     auipc_ex            ? pc_plus_imm_ex :
-                                           alu_result_ex;
+  ex_alu #(.FAST(FAST_ADDERS)) u_ex_alu (
+      .a_i           (rdata1_ex_fwd),
+      .b_i           (alu_b_ex),
+      .sub_i         (alu_sub_ex),
+      .sel_i         (alu_sel_ex),
+      .pc_plus_4_i   (pc_plus_4_ex),
+      .imm_i         (imm_ex),
+      .pc_plus_imm_i (pc_plus_imm_ex),
+      .result_o      (result_ex)
+  );
 
   // Dedicated branch comparator, computed directly from the forwarded
   // operands in parallel with (not behind) the shared ALU. Branches are
@@ -756,10 +831,19 @@ module core_pipelined #(
   // (2026-10-24) regressed there through placement effects; on ASIC the
   // path is logic-depth dominated, and an equality XOR/OR tree is
   // strictly shallower than a 32-bit subtract followed by a zero detect.
-  logic cmp_nz_ex;
+  //
+  // The magnitude compare is plain `<`: measured in isolation through
+  // OpenLane's DELAY 4 ABC script (2026-10-25), ABC's own comparator
+  // mapping (1.39ns) beat both a Kogge-Stone carry-out (1.56ns) and a
+  // dedicated (G,P) carry tree (1.47ns) -- a compare needs no sum bits,
+  // so ABC has freedom an adder doesn't give it. Signed: if the signs
+  // differ, a is less iff a is negative; otherwise the unsigned order is
+  // the signed order.
+  logic cmp_ltu, cmp_lt, cmp_nz_ex;
+  assign cmp_ltu   = rdata1_ex_fwd < rdata2_ex_fwd;
+  assign cmp_lt    = (rdata1_ex_fwd[31] ^ rdata2_ex_fwd[31]) ? rdata1_ex_fwd[31] : cmp_ltu;
   assign cmp_nz_ex = br_eq_ex ? (rdata1_ex_fwd != rdata2_ex_fwd) :
-                     br_lt_ex ? ($signed(rdata1_ex_fwd) < $signed(rdata2_ex_fwd)) :
-                                (rdata1_ex_fwd < rdata2_ex_fwd);
+                     br_lt_ex ? cmp_lt : cmp_ltu;
 
   // mispredict_ex: taken = cmp_nz ^ taken_on_zero; mispredict = taken
   // != predict_taken = cmp_nz ^ (taken_on_zero ^ predict_taken), and the
@@ -793,7 +877,14 @@ module core_pipelined #(
   // adder (and no operand-B mux in front), dmem only sees the low bits
   // it actually uses through a short carry chain.
   logic [31:0] agu_sum_ex;
-  assign agu_sum_ex = rdata1_ex_fwd + imm_ex;
+  logic        agu_unused_cout;
+  ks_adder #(.W(32), .FAST(FAST_ADDERS)) u_agu (
+      .a_i   (rdata1_ex_fwd),
+      .b_i   (imm_ex),
+      .cin_i (1'b0),
+      .sum_o (agu_sum_ex),
+      .cout_o(agu_unused_cout)
+  );
 
   // Since ras_predict_id now requires imm == 0, a predicted return's
   // real target is {rs1[31:1], 1'b0}: the check is an equality compare
@@ -896,25 +987,53 @@ module core_pipelined #(
   // (declared above, with the forwarding muxes) is the instruction's
   // final non-load value -- one register instead of five fields plus
   // the four MEM-stage control bits that used to select between them.
-  logic        mem_read_mem;
-  logic [1:0]  mem_size_mem;
-  logic        mem_load_unsigned_mem;
+  logic        ld_res_mem;           // not a load: wdata_wb = result_mem
+  logic [3:0]  ld_b0_mem, ld_sgn_b_mem;
+  logic [2:0]  ld_b1_mem, ld_sgn_h_mem;
+  logic        ld_hi_mem;
+
+  // Load formatting, decode half (stage 3k): every byte-lane / sign /
+  // load-vs-result select for the MEM-stage AND-OR (load_fmt.sv), from
+  // EX values only -- size, signedness, and the AGU's two low address
+  // bits (a 2-bit carry, so early) -- registered into MEM alongside the
+  // access itself. This takes the decode off the SRAM read path, which
+  // has only half a cycle (dout0 launches on the falling edge).
+  logic        ld_res_ex;
+  logic [3:0]  ld_b0_ex, ld_sgn_b_ex;
+  logic [2:0]  ld_b1_ex, ld_sgn_h_ex;
+  logic        ld_hi_ex;
+  load_fmt_decode u_ld_dec (
+      .is_load_i (mem_read_ex),
+      .size_i    (mem_size_ex),
+      .unsigned_i(mem_load_unsigned_ex),
+      .off_i     (agu_sum_ex[1:0]),
+      .b0_lane_o (ld_b0_ex),
+      .b1_lane_o (ld_b1_ex),
+      .hi_word_o (ld_hi_ex),
+      .sgn_b_o   (ld_sgn_b_ex),
+      .sgn_h_o   (ld_sgn_h_ex),
+      .sel_res_o (ld_res_ex)
+  );
 
   always_ff @(posedge clk_i) begin
     if (!rst_ni) begin
-      reg_we_mem   <= 1'b0;
-      mem_read_mem <= 1'b0;
+      reg_we_mem <= 1'b0;
     end else begin
-      reg_we_mem   <= reg_we_ex;
-      mem_read_mem <= mem_read_ex;
+      reg_we_mem <= reg_we_ex;
     end
   end
 
+  // The load selects need no reset: they only matter when reg_we_wb is
+  // set, exactly like result_mem.
   always_ff @(posedge clk_i) begin
-    result_mem            <= result_ex;
-    rd_mem                <= rd_ex;
-    mem_size_mem          <= mem_size_ex;
-    mem_load_unsigned_mem <= mem_load_unsigned_ex;
+    result_mem   <= result_ex;
+    rd_mem       <= rd_ex;
+    ld_res_mem   <= ld_res_ex;
+    ld_b0_mem    <= ld_b0_ex;
+    ld_b1_mem    <= ld_b1_ex;
+    ld_hi_mem    <= ld_hi_ex;
+    ld_sgn_b_mem <= ld_sgn_b_ex;
+    ld_sgn_h_mem <= ld_sgn_h_ex;
   end
 
   // ======================== MEM stage ========================
@@ -926,40 +1045,54 @@ module core_pipelined #(
   // core.sv) -- a store's value-to-write needs forwarding exactly like
   // any other use of a register value; addr_i (agu_sum_ex, the
   // dedicated rs1+imm adder) is forwarding-aware via rdata1_ex_fwd.
-  logic [31:0] dmem_rdata_mem;
+  // Only the raw word is used: the core formats loads itself (below).
+  // rdata_o is left unconnected and its formatting logic optimized away.
+  logic [31:0] dmem_word_mem;
 
   generate
     if (USE_SRAM_DMEM) begin : gen_dmem_sram
       dmem_sram u_dmem (
-          .clk_i   (clk_i),
-          .addr_i  (agu_sum_ex),
-          .we_i    (mem_write_ex),
-          .wdata_i (rdata2_ex_fwd),
-          .size_i  (mem_size_ex),
-          .rdata_o (dmem_rdata_mem)
+          .clk_i       (clk_i),
+          .addr_i      (agu_sum_ex),
+          .we_i        (mem_write_ex),
+          .wdata_i     (rdata2_ex_fwd),
+          .size_i      (mem_size_ex),
+          /* verilator lint_off PINCONNECTEMPTY */
+          .rdata_o     (),
+          /* verilator lint_on PINCONNECTEMPTY */
+          .rdata_word_o(dmem_word_mem)
       );
     end else begin : gen_dmem_ff
       dmem #(.DEPTH_BYTES(DMEM_DEPTH_BYTES)) u_dmem (
-          .clk_i   (clk_i),
-          .addr_i  (agu_sum_ex),
-          .we_i    (mem_write_ex),
-          .wdata_i (rdata2_ex_fwd),
-          .size_i  (mem_size_ex),
-          .rdata_o (dmem_rdata_mem)
+          .clk_i       (clk_i),
+          .addr_i      (agu_sum_ex),
+          .we_i        (mem_write_ex),
+          .wdata_i     (rdata2_ex_fwd),
+          .size_i      (mem_size_ex),
+          /* verilator lint_off PINCONNECTEMPTY */
+          .rdata_o     (),
+          /* verilator lint_on PINCONNECTEMPTY */
+          .rdata_word_o(dmem_word_mem)
       );
     end
   endgenerate
 
-  logic [31:0] load_data_mem;
-  always_comb begin
-    case (mem_size_mem)
-      2'b00: load_data_mem = mem_load_unsigned_mem ? {24'b0, dmem_rdata_mem[7:0]}
-                                                     : {{24{dmem_rdata_mem[7]}}, dmem_rdata_mem[7:0]};
-      2'b01: load_data_mem = mem_load_unsigned_mem ? {16'b0, dmem_rdata_mem[15:0]}
-                                                     : {{16{dmem_rdata_mem[15]}}, dmem_rdata_mem[15:0]};
-      default: load_data_mem = dmem_rdata_mem;
-    endcase
-  end
+  // Load formatting, data half: one flat AND-OR from the raw word (and
+  // result_mem for a non-load) under the selects decoded in EX. Exactly
+  // the memories' own read table followed by sign/zero extension and
+  // the old load-vs-result 2:1 (tb_load_fmt.sv checks every case).
+  logic [31:0] wdata_mem;
+  load_fmt u_ld_fmt (
+      .word_i    (dmem_word_mem),
+      .res_i     (result_mem),
+      .b0_lane_i (ld_b0_mem),
+      .b1_lane_i (ld_b1_mem),
+      .hi_word_i (ld_hi_mem),
+      .sgn_b_i   (ld_sgn_b_mem),
+      .sgn_h_i   (ld_sgn_h_mem),
+      .sel_res_i (ld_res_mem),
+      .data_o    (wdata_mem)
+  );
 
   // MEM/WB register. wdata_wb is the final writeback value, selected in
   // MEM and registered, so both the regfile write port and the WB-stage
@@ -968,8 +1101,8 @@ module core_pipelined #(
   // head of the dominant ASIC critical path. The load half of this mux
   // is on dmem's read path (dout launches at the SRAM's falling clock
   // edge, see dmem_sram.sv), which leaves half a cycle for dout ->
-  // byte select -> sign extend -> this 2:1 -> setup; nothing else
-  // consumes dout in the same cycle.
+  // load_fmt's AND-OR -> setup; nothing else consumes dout in the same
+  // cycle.
   always_ff @(posedge clk_i) begin
     if (!rst_ni) begin
       reg_we_wb <= 1'b0;
@@ -979,7 +1112,7 @@ module core_pipelined #(
   end
 
   always_ff @(posedge clk_i) begin
-    wdata_wb <= mem_read_mem ? load_data_mem : result_mem;
+    wdata_wb <= wdata_mem;
     rd_wb    <= rd_mem;
   end
 

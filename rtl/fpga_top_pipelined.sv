@@ -44,7 +44,8 @@ module fpga_top_pipelined (
   // repo.
   core_pipelined #(
       .INIT_FILE("/home/faisal/projects/riscv-cpu/sim/progs/basic_test.hex"),
-      .DMEM_DEPTH_BYTES(65536)
+      .DMEM_DEPTH_BYTES(65536),
+      .FAST_ADDERS(1'b0)       // Vivado's CARRY4 chain beats a LUT prefix network
   ) u_core (
       .clk_i     (clk_i),
       .rst_ni    (rst_sync_n),

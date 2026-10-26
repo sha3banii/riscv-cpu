@@ -64,10 +64,14 @@ module dmem #(
     input  logic        we_i,
     input  logic [31:0] wdata_i,
     input  logic [1:0]  size_i,   // 00=byte, 01=halfword, 10=word
-    output logic [31:0] rdata_o   // raw bits, zero-filled upper bits;
+    output logic [31:0] rdata_o,  // raw bits, zero-filled upper bits;
                                    // sign-extension (if needed) is an
                                    // ISA-level decision made in core.sv,
                                    // not something memory should know
+    output logic [31:0] rdata_word_o  // the whole addressed word, unformatted
+                                       // -- for a core that does its own
+                                       // lane selection (core_pipelined.sv,
+                                       // via load_fmt.sv)
 );
 
   localparam int DEPTH_WORDS = DEPTH_BYTES / 4;
@@ -145,6 +149,7 @@ module dmem #(
     byte_off_q   <= byte_off;
     size_q       <= size_i;
   end
+  assign rdata_word_o = rdata_word_q;
 
   always_comb begin
     case (size_q)

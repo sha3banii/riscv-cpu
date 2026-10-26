@@ -52,7 +52,8 @@ module dmem_sram (
     input  logic        we_i,
     input  logic [31:0] wdata_i,
     input  logic [1:0]  size_i,   // 00=byte, 01=halfword, 10=word
-    output logic [31:0] rdata_o
+    output logic [31:0] rdata_o,
+    output logic [31:0] rdata_word_o  // dout0 itself -- see dmem.sv
 );
 
   logic [7:0] word_addr;  // 256 words, 8 bits -- matches ADDR_WIDTH
@@ -124,6 +125,8 @@ module dmem_sram (
       .dout1 ()
       /* verilator lint_on PINCONNECTEMPTY */
   );
+
+  assign rdata_word_o = dout0;
 
   // Little-endian: byte 0 is the least-significant byte, same as
   // dmem.sv. Raw bits, zero-filled upper bits -- sign-extension is

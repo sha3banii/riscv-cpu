@@ -3857,3 +3857,18 @@ identical, both SRAM load/store tests -- bit-identical throughout.
 25C 1.8V only, because the SRAM macro ships only that liberty. Real
 signoff needs SS/FF corners; a slow corner would be meaningfully
 slower. Flagged, not solved.
+
+## 2026-10-25 — 200MHz campaign, stages 3j–3n (sky130 post-route, TT, 5ns target)
+
+| Stage | Change | WNS @5ns |
+|---|---|---|
+| 3j | Kogge-Stone adder, one-hot ex_alu, pre-muxed operand B, KS AGU | −0.658 |
+| 3k | `(* keep *)` on every prefix level (isolated bench: `+` 2.46ns, unprotected KS 2.89ns, kept KS 1.78ns); branch compare back to plain `<` (ABC's own 1.39ns beat both KS carry-out 1.56 and a dedicated carry tree 1.47); `FAST_ADDERS` param, FPGA uses `+`/CARRY4 | −0.437 |
+| 3l | load_fmt: load decode moved to EX, MEM side is one AND-OR on the raw SRAM word | −0.636 (SRAM path wire-dominated; see floorplan) |
+| 3m | one-hot forwarding: priority + register-operand zeroing done in ID, EX forward is one AND-OR | −0.600 (EX paths −0.07; SRAM path −0.60) |
+| 3m + compact floorplan | die 900²→680² µm (0.81→0.46mm²), density 0.3→0.5, macro top-left FN so all port-0 pins face the logic | **−0.498 (~182MHz)**, SRAM path now meets |
+| 3n | load_use_stall becomes the PC write enable instead of a pc_next mux level | pending |
+
+Every stage is bit-identical in simulation: CoreMark 1,059,945 cycles, arch-test 39/44 with identical per-test cycle counts, all unit/core testbenches, misalign on both memories.
+FPGA (Arty A7, 100MHz): 3k +1.148ns, 3m +0.851ns slack, ~1580 LUTs.
+Findings: macro orientation S was worse than N on the old floorplan. Run-to-run placement noise is about ±0.2ns, so single-run A/B results are indicative only. Yosys merges duplicate flops even with `keep` on the wire; a `keep_hierarchy` wrapper module prevents it, which matters for the next fix, fanout-isolating the rs1/rs2 copy used by the load-use compare.
