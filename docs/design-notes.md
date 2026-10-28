@@ -3867,8 +3867,20 @@ slower. Flagged, not solved.
 | 3l | load_fmt: load decode moved to EX, MEM side is one AND-OR on the raw SRAM word | −0.636 (SRAM path wire-dominated; see floorplan) |
 | 3m | one-hot forwarding: priority + register-operand zeroing done in ID, EX forward is one AND-OR | −0.600 (EX paths −0.07; SRAM path −0.60) |
 | 3m + compact floorplan | die 900²→680² µm (0.81→0.46mm²), density 0.3→0.5, macro top-left FN so all port-0 pins face the logic | **−0.498 (~182MHz)**, SRAM path now meets |
-| 3n | load_use_stall becomes the PC write enable instead of a pc_next mux level | pending |
+| 3n | load_use_stall becomes the PC write enable instead of a pc_next mux level | −0.380 (~186MHz), TNS −1.22 |
 
 Every stage is bit-identical in simulation: CoreMark 1,059,945 cycles, arch-test 39/44 with identical per-test cycle counts, all unit/core testbenches, misalign on both memories.
 FPGA (Arty A7, 100MHz): 3k +1.148ns, 3m +0.851ns slack, ~1580 LUTs.
 Findings: macro orientation S was worse than N on the old floorplan. Run-to-run placement noise is about ±0.2ns, so single-run A/B results are indicative only. Yosys merges duplicate flops even with `keep` on the wire; a `keep_hierarchy` wrapper module prevents it, which matters for the next fix, fanout-isolating the rs1/rs2 copy used by the load-use compare.
+
+## 2026-10-27 — 200MHz reached (sky130 hd, post-route, TT, 5ns)
+
+| Stage | Change | WNS @5ns |
+|---|---|---|
+| 3o | Fanout isolation via `keep_dup.sv` (`keep_hierarchy` modules, which Yosys cannot merge): a dedicated register copy of rs1/rs2 for the load-use compare, and dedicated forwarded-operand copies with their own select flops for the ALU adder and the AGU. `DUP_CRITICAL` parameter, 0 on FPGA | −0.628 (fetch-redirect adder now worst) |
+| 3p | Dedicated ID-stage JAL and branch target adders from raw instruction bits, selected after the add (no immediate-format mux in front) | **density 0.55: +0.005 setup / +0.127 hold, 0 violations = 200MHz met**; density 0.50: −0.088 (SRAM read path) |
+
+The resizer flags `RUN_POST_GRT_RESIZER_TIMING` / `DESIGN_REPAIR_REMOVE_BUFFERS` made results worse in both A/B pairs (3l, 3n), so they are not used.
+FPGA (Arty A7, 100MHz, `FAST_ADDERS=0`, `DUP_CRITICAL=0`): 3o +1.371ns slack (~116MHz), 1588 LUTs.
+All stages are bit-identical in simulation (CoreMark 1,059,945 cycles, arch-test 39/44 with identical cycle counts).
+Caveats: the closing margin is 5ps on top of 0.25ns clock uncertainty and 5% derating; the SRAM macro only has a TT liberty, so this is a TT-corner result; the 0.50 sample's −0.088 shows the SRAM read (falling-edge launch, half-cycle budget) is the next limiter.

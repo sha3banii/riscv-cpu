@@ -20,7 +20,7 @@ module tb_ex_alu;
       .sel_o(sel), .sub_o(sub)
   );
   ex_alu #(.FAST(1'b1)) u_dut (
-      .a_i(a), .b_i(b), .sub_i(sub), .sel_i(sel),
+      .a_i(a), .b_i(b), .a_add_i(a), .b_add_i(b), .sub_i(sub), .sel_i(sel),
       .pc_plus_4_i(pc4), .imm_i(imm), .pc_plus_imm_i(pcimm), .result_o(got)
   );
   alu u_ref (.a_i(a), .b_i(b), .op_i(op), .result_o(ref_alu));

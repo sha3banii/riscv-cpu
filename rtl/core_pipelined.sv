@@ -135,7 +135,15 @@ module core_pipelined #(
     // prefix network, preserved through ABC with keep -- the ASIC choice;
     // 0 = plain `+`, which Vivado maps to the dedicated carry chain, the
     // faster choice on FPGA. Purely structural: identical function.
-    parameter bit FAST_ADDERS = 1'b1
+    parameter bit FAST_ADDERS = 1'b1,
+    // Fanout isolation (stage 3o, keep_dup.sv): dedicated copies of the
+    // rs fields for the load-use hazard compare and of the forwarded
+    // operands for the ALU adder, so those timing-critical consumers
+    // aren't behind the buffer trees their shared signals need for big
+    // non-critical loads. 1 = ASIC. 0 = FPGA, where the instruction
+    // register is inside the BRAM and Vivado replicates by itself.
+    // Purely structural: identical function.
+    parameter bit DUP_CRITICAL = 1'b1
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -338,7 +346,8 @@ module core_pipelined #(
   assign predict_redirect_id  = predict_redirect_raw && !load_use_stall;
   assign pc_we   = flush_d || !load_use_stall;
   assign pc_next = flush_d ? pc_redirect_target_d :
-                    predict_redirect_raw ? (ras_predict_id ? ras_target_id : pc_id + imm_id) :
+                    predict_redirect_raw ? (ras_predict_id ? ras_target_id :
+                                            jal_id ? jal_target_id : br_target_id) :
                     pc + 32'd4;
 
   // hold_i driven by load_use_stall -- see imem_pipelined.sv's own
@@ -348,12 +357,35 @@ module core_pipelined #(
   // since this instruction isn't decoded yet at that point) and would
   // otherwise land in instr_o the very next edge, overwriting the
   // stalled instruction before it gets a second decode attempt.
-  imem_pipelined #(.INIT_FILE(INIT_FILE), .DEPTH_WORDS(IMEM_DEPTH_WORDS)) u_imem (
+  logic [9:0] rs_hz_id;   // {rs2, rs1}, the load-use compare's own copy
+  imem_pipelined #(
+      .INIT_FILE(INIT_FILE), .DEPTH_WORDS(IMEM_DEPTH_WORDS), .DUP_RS(DUP_CRITICAL)
+  ) u_imem (
       .clk_i  (clk_i),
       .hold_i (load_use_stall),
       .addr_i (pc),
-      .instr_o(instr_id)
+      .instr_o(instr_id),
+      .rs_hz_o(rs_hz_id)
   );
+
+  // Fetch-redirect targets (stage 3p): the only two pc-relative
+  // predictions are a JAL (J-type immediate) and a predicted-taken
+  // branch (B-type), so each gets its own adder straight from the raw
+  // instruction bits, chosen by jal_id after the add -- instead of one
+  // pc_id + imm_id behind the decoder's five-way immediate-format mux.
+  // Identical whenever selected: imm_id is exactly these formats for
+  // those two instruction types (decoder.sv imm_jtype / imm_btype).
+  // Instruction bits [24:15] come from rs_hz_id, the low-fanout copy
+  // (equal to instr_id[24:15] every cycle, see imem_pipelined.sv).
+  logic [31:0] imm_b_raw_id, imm_j_raw_id, br_target_id, jal_target_id;
+  logic        br_target_unused_cout, jal_target_unused_cout;
+  assign imm_b_raw_id = {{20{instr_id[31]}}, instr_id[7], instr_id[30:25], instr_id[11:8], 1'b0};
+  assign imm_j_raw_id = {{12{instr_id[31]}}, rs_hz_id[4:0], instr_id[14:12], rs_hz_id[5],
+                         instr_id[30:25], rs_hz_id[9:6], 1'b0};
+  ks_adder #(.W(32), .FAST(FAST_ADDERS)) u_br_target (
+      .a_i(pc_id), .b_i(imm_b_raw_id), .cin_i(1'b0), .sum_o(br_target_id), .cout_o(br_target_unused_cout));
+  ks_adder #(.W(32), .FAST(FAST_ADDERS)) u_jal_target (
+      .a_i(pc_id), .b_i(imm_j_raw_id), .cin_i(1'b0), .sum_o(jal_target_id), .cout_o(jal_target_unused_cout));
 
   // IF/ID register: just the PC value paired with instr_id above.
   // Frozen by load_use_stall in lockstep with instr_id above (via
@@ -643,7 +675,12 @@ module core_pipelined #(
   // holds a bubble (mem_read_ex forced to 0 below, same as every other
   // control signal on a bubble) rather than the load, so load_use_stall
   // naturally goes back to 0 and the held instruction proceeds.
-  assign load_use_stall = mem_read_ex && rd_ex != 5'd0 && (rd_ex == rs1 || rd_ex == rs2);
+  // rs_hz_id is rs1/rs2 from a dedicated register (DUP_CRITICAL, stage
+  // 3o): the decoder's rs1/rs2 also select the whole regfile read mux,
+  // which put this compare -- and so the PC enable -- behind four buffer
+  // levels (1.2ns post-route).
+  assign load_use_stall = mem_read_ex && rd_ex != 5'd0 &&
+                          (rd_ex == rs_hz_id[4:0] || rd_ex == rs_hz_id[9:5]);
 
   // Bubble (force a NOP's control signals) on reset, or on
   // flush||flush_d||flush_d2 -- all three, not two: see flush_d's own
@@ -802,6 +839,37 @@ module core_pipelined #(
   assign alu_b_ex = ({32{fwd2a_mem_ex}} & result_mem) |
                     ({32{fwd2a_wb_ex}}  & wdata_wb)   | alu_b_base_ex;
 
+  // Dedicated forwarded-operand copies (DUP_CRITICAL, stage 3o) for the
+  // two adders, each with its own select flops: the shared operands also
+  // drive the barrel shifter (operand A bit k reaches up to 32 shifter
+  // muxes; operand B's low bits are the shift amount), the logic ops, the
+  // comparator and the RAS check, which left the adder's carry chain
+  // starting behind a slow, heavily loaded AND-OR (0.73ns post-route).
+  // Same values as rdata1_ex_fwd / alu_b_ex, computed again.
+  logic [31:0] rdata1_add_ex, alu_b_add_ex, rdata1_agu_ex;
+  if (DUP_CRITICAL) begin : g_fwd_dup
+    logic [1:0] fsel_a_add, fsel_b_add, fsel_a_agu;
+    keep_reg #(.W(2), .COPY(1)) u_fsel_a_add (
+        .clk_i(clk_i), .en_i(1'b1), .d_i({fwd1_mem_id, fwd1_wbo_id}), .q_o(fsel_a_add));
+    keep_reg #(.W(2), .COPY(2)) u_fsel_b_add (
+        .clk_i(clk_i), .en_i(1'b1), .d_i({fwd2a_mem_id, fwd2a_wbo_id}), .q_o(fsel_b_add));
+    keep_reg #(.W(2), .COPY(3)) u_fsel_a_agu (
+        .clk_i(clk_i), .en_i(1'b1), .d_i({fwd1_mem_id, fwd1_wbo_id}), .q_o(fsel_a_agu));
+    keep_fwd #(.COPY(1)) u_fwd_a_add (
+        .sel_a_i(fsel_a_add[1]), .a_i(result_mem), .sel_b_i(fsel_a_add[0]), .b_i(wdata_wb),
+        .c_i(rdata1_ex), .y_o(rdata1_add_ex));
+    keep_fwd #(.COPY(2)) u_fwd_b_add (
+        .sel_a_i(fsel_b_add[1]), .a_i(result_mem), .sel_b_i(fsel_b_add[0]), .b_i(wdata_wb),
+        .c_i(alu_b_base_ex), .y_o(alu_b_add_ex));
+    keep_fwd #(.COPY(3)) u_fwd_a_agu (
+        .sel_a_i(fsel_a_agu[1]), .a_i(result_mem), .sel_b_i(fsel_a_agu[0]), .b_i(wdata_wb),
+        .c_i(rdata1_ex), .y_o(rdata1_agu_ex));
+  end else begin : g_fwd_shared
+    assign rdata1_add_ex = rdata1_ex_fwd;
+    assign alu_b_add_ex  = alu_b_ex;
+    assign rdata1_agu_ex = rdata1_ex_fwd;
+  end
+
   logic [31:0] pc_plus_imm_ex;
   assign pc_plus_imm_ex   = pc_ex + imm_ex;
 
@@ -814,6 +882,8 @@ module core_pipelined #(
   ex_alu #(.FAST(FAST_ADDERS)) u_ex_alu (
       .a_i           (rdata1_ex_fwd),
       .b_i           (alu_b_ex),
+      .a_add_i       (rdata1_add_ex),
+      .b_add_i       (alu_b_add_ex),
       .sub_i         (alu_sub_ex),
       .sel_i         (alu_sel_ex),
       .pc_plus_4_i   (pc_plus_4_ex),
@@ -879,7 +949,7 @@ module core_pipelined #(
   logic [31:0] agu_sum_ex;
   logic        agu_unused_cout;
   ks_adder #(.W(32), .FAST(FAST_ADDERS)) u_agu (
-      .a_i   (rdata1_ex_fwd),
+      .a_i   (rdata1_agu_ex),
       .b_i   (imm_ex),
       .cin_i (1'b0),
       .sum_o (agu_sum_ex),

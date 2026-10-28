@@ -35,7 +35,7 @@ if {$top eq "fpga_top"} {
 } elseif {$top eq "fpga_top_pipelined"} {
     set srcs [list "$rtl/d_ff.sv" "$rtl/alu.sv" "$rtl/decoder.sv" \
                     "$rtl/regfile.sv" "$rtl/imem_pipelined.sv" "$rtl/dmem.sv" \
-                    "$rtl/ks_adder.sv" "$rtl/ex_alu.sv" "$rtl/ex_alu_decode.sv" "$rtl/load_fmt.sv" \
+                    "$rtl/ks_adder.sv" "$rtl/ex_alu.sv" "$rtl/ex_alu_decode.sv" "$rtl/load_fmt.sv" "$rtl/keep_dup.sv" \
                     "$rtl/core_pipelined.sv" "$rtl/rst_sync.sv" "$rtl/fpga_top_pipelined.sv"]
 } else {
     puts "ERROR: unknown top '$top'. Expected fpga_top or fpga_top_pipelined."

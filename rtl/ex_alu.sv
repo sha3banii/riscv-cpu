@@ -18,6 +18,12 @@ module ex_alu #(
 ) (
     input  logic [31:0] a_i,
     input  logic [31:0] b_i,
+    // The same two operands again, for the adder only: core_pipelined.sv
+    // drives these from dedicated copies (DUP_CRITICAL) so the carry
+    // chain doesn't share its inputs' load with the shifter and logic
+    // ops. Must equal a_i / b_i.
+    input  logic [31:0] a_add_i,
+    input  logic [31:0] b_add_i,
     input  logic        sub_i,       // SUB/SLT/SLTU: compute a - b
     input  logic [11:0] sel_i,       // one-hot, see SEL_* below
     input  logic [31:0] pc_plus_4_i,
@@ -42,8 +48,8 @@ module ex_alu #(
   logic [31:0] sum;
   logic        cout;
   ks_adder #(.W(32), .FAST(FAST)) u_add (
-      .a_i   (a_i),
-      .b_i   (b_i ^ {32{sub_i}}),
+      .a_i   (a_add_i),
+      .b_i   (b_add_i ^ {32{sub_i}}),
       .cin_i (sub_i),
       .sum_o (sum),
       .cout_o(cout)

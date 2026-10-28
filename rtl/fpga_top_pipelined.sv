@@ -45,7 +45,8 @@ module fpga_top_pipelined (
   core_pipelined #(
       .INIT_FILE("/home/faisal/projects/riscv-cpu/sim/progs/basic_test.hex"),
       .DMEM_DEPTH_BYTES(65536),
-      .FAST_ADDERS(1'b0)       // Vivado's CARRY4 chain beats a LUT prefix network
+      .FAST_ADDERS(1'b0),      // Vivado's CARRY4 chain beats a LUT prefix network
+      .DUP_CRITICAL(1'b0)      // instr register lives in the BRAM; Vivado replicates itself
   ) u_core (
       .clk_i     (clk_i),
       .rst_ni    (rst_sync_n),
