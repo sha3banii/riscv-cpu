@@ -3884,3 +3884,26 @@ The resizer flags `RUN_POST_GRT_RESIZER_TIMING` / `DESIGN_REPAIR_REMOVE_BUFFERS`
 FPGA (Arty A7, 100MHz, `FAST_ADDERS=0`, `DUP_CRITICAL=0`): 3o +1.371ns slack (~116MHz), 1588 LUTs.
 All stages are bit-identical in simulation (CoreMark 1,059,945 cycles, arch-test 39/44 with identical cycle counts).
 Caveats: the closing margin is 5ps on top of 0.25ns clock uncertainty and 5% derating; the SRAM macro only has a TT liberty, so this is a TT-corner result; the 0.50 sample's −0.088 shows the SRAM read (falling-edge launch, half-cycle budget) is the next limiter.
+
+## 2026-10-28 — Correction: the 200MHz closure was on a partly pruned core
+
+The ASIC build's instruction memory is a ROM holding one fixed test program (`diverse_opcodes.hex`). Through a plain instruction register, synthesis propagated that program's constants into the core and deleted everything it never uses. The 3p netlist (`b4e1de4`) kept only **16 of the 31 registers** (480+32 regfile flops), plus less decode logic. Its "200MHz met" (+0.005ns, 98.1k µm² cells, 0.46mm² die) therefore describes a core with about half its register file missing. It is not a valid result for the real design and is superseded below.
+
+Found while testing a one-hot pre-decoded regfile read (`regfile_oh.sv`, stage 3q): its address flops sit behind a `keep_hierarchy` boundary, so the pruning stopped and the area jumped to 128k µm².
+
+**Fix (measurement contract):** with `DUP_CRITICAL` (the ASIC build), the instruction register itself is a `keep_reg`, a `keep_hierarchy` boundary. Synthesis can no longer see the program, so it synthesizes the complete core, as a chip with a writable instruction memory needs. FPGA is unaffected: Vivado never folds BRAM contents into logic, and its FF count already included all 992 regfile flops.
+
+**Complete-core results (sky130 hd, TT, 5ns, post-route, electrical repair on):**
+
+| Floorplan | Setup WS | Viol. | Route DRC | Cap / slew / antenna | Std-cell area | Die | Power |
+|---|---|---|---|---|---|---|---|
+| 680², density 0.62 | — | — | GRT congestion failure | — | — | 0.46mm² | — |
+| 720², density 0.55 | — | — | GRT congestion failure | — | — | 0.52mm² | — |
+| 720², density 0.55, GRT_ADJUSTMENT 0.15 | −0.031 (~199MHz) | 4 | 0 | 61 / 29 / 48 | 138.8k µm² | 0.52mm² | 35.3mW |
+| 780², density 0.50 | −0.128 (~195MHz) | 2 | 0 | 69 / 74 / 43 | 141.7k µm² | 0.61mm² | 35.9mW |
+
+The one-hot regfile read (`ONEHOT_RF=1`) also failed global routing at 680/720 and is now off by default (kept for evaluation).
+The dout0 buffer experiment (hard-instantiated `buf_4` per SRAM output) was reverted. About 11fF of each pin's 27.6fF max_capacitance is inside the macro's own pin shape, and the escape route couples to the adjacent din0 pins, so a buffer cannot fix the overshoot. It is an OpenRAM characterization limit, like the 40ps input-slew limit on addr0/wmask0.
+Post-route electrical repair (`RUN_POST_GRT_DESIGN_REPAIR`) is deterministic and timing-neutral. A max wire length of 450µm fixes the long AGU→SRAM address nets but costs about 50ps.
+
+Open: the flop-based register file dominates both area and routing congestion. The ROM instruction memory is also not what a chip would ship. Both point at the memory-architecture item: a real instruction memory, and possibly a latch- or macro-based register file.

@@ -143,7 +143,11 @@ module core_pipelined #(
     // non-critical loads. 1 = ASIC. 0 = FPGA, where the instruction
     // register is inside the BRAM and Vivado replicates by itself.
     // Purely structural: identical function.
-    parameter bit DUP_CRITICAL = 1'b1
+    parameter bit DUP_CRITICAL = 1'b1,
+    // regfile_oh.sv's one-hot pre-decoded read (stage 3q). Off: with the
+    // full 31-register file present it congested global routing on the
+    // 680/720um floorplans (2026-10-28). Kept for later evaluation.
+    parameter bit ONEHOT_RF = 1'b0
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -358,14 +362,18 @@ module core_pipelined #(
   // otherwise land in instr_o the very next edge, overwriting the
   // stalled instruction before it gets a second decode attempt.
   logic [9:0] rs_hz_id;   // {rs2, rs1}, the load-use compare's own copy
+  logic [31:0] rs1_oh_id, rs2_oh_id;   // one-hot rs1/rs2 for regfile_oh's read
   imem_pipelined #(
-      .INIT_FILE(INIT_FILE), .DEPTH_WORDS(IMEM_DEPTH_WORDS), .DUP_RS(DUP_CRITICAL)
+      .INIT_FILE(INIT_FILE), .DEPTH_WORDS(IMEM_DEPTH_WORDS), .DUP_RS(DUP_CRITICAL),
+      .OH_RS(ONEHOT_RF)
   ) u_imem (
       .clk_i  (clk_i),
       .hold_i (load_use_stall),
       .addr_i (pc),
       .instr_o(instr_id),
-      .rs_hz_o(rs_hz_id)
+      .rs_hz_o(rs_hz_id),
+      .rs1_oh_o(rs1_oh_id),
+      .rs2_oh_o(rs2_oh_id)
   );
 
   // Fetch-redirect targets (stage 3p): the only two pc-relative
@@ -510,16 +518,20 @@ module core_pipelined #(
   // through this regfile's own outputs -- so this is exactly the safe
   // case regfile.sv's own header describes ("once writeback is a
   // latched pipeline register"), not the single-cycle core's unsafe one.
-  regfile #(.BYPASS_EN(1'b1)) u_regfile (
-      .clk_i    (clk_i),
-      .rst_ni   (rst_ni),
-      .we_i     (reg_we_wb),
-      .waddr_i  (rd_wb),
-      .wdata_i  (wdata_wb),
-      .raddr1_i (rs1),
-      .rdata1_o (rdata1_id),
-      .raddr2_i (rs2),
-      .rdata2_o (rdata2_id)
+  // regfile_oh.sv (stage 3q): one-hot pre-decoded read when ONEHOT_RF,
+  // otherwise regfile.sv's binary read.
+  regfile_oh #(.BYPASS_EN(1'b1), .ONEHOT(ONEHOT_RF)) u_regfile (
+      .clk_i      (clk_i),
+      .rst_ni     (rst_ni),
+      .we_i       (reg_we_wb),
+      .waddr_i    (rd_wb),
+      .wdata_i    (wdata_wb),
+      .raddr1_i   (rs1),
+      .raddr1_oh_i(rs1_oh_id),
+      .raddr2_i   (rs2),
+      .raddr2_oh_i(rs2_oh_id),
+      .rdata1_o   (rdata1_id),
+      .rdata2_o   (rdata2_id)
   );
 
   logic [31:0] pc_plus_4_id;
