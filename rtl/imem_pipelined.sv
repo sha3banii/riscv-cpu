@@ -40,8 +40,27 @@ module imem_pipelined #(
     output logic [31:0] instr_o,
     output logic [9:0]  rs_hz_o,   // {rs2, rs1} of instr_o, same timing
     output logic [31:0] rs1_oh_o,  // one-hot of instr_o[19:15], same timing
-    output logic [31:0] rs2_oh_o   // one-hot of instr_o[24:20], same timing
+    output logic [31:0] rs2_oh_o,  // one-hot of instr_o[24:20], same timing
+    // Fetch-redirect predecode of instr_o, same timing (stage 3s):
+    // {any of the three, ret, jal} -- the third, a predicted-taken
+    // branch, is what's left when "any" holds without ret or jal. See
+    // predecode.
+    output logic [2:0]  pd_o
 );
+
+  // The ID stage's speculative-redirect conditions, exactly as
+  // decoder.sv + core_pipelined.sv define them: JAL; a valid branch
+  // (funct3 not 010/011) whose B-immediate is negative (static
+  // backward-taken prediction, imm sign = instr[31]); and a RAS-
+  // predictable return, JALR (funct3 000) with rd=x0, rs1=x1, imm=0.
+  function automatic logic [2:0] predecode(input logic [31:0] w);
+    logic jal, br_taken, ret;
+    jal      = w[6:0] == 7'b1101111;
+    br_taken = w[6:0] == 7'b1100011 && w[14:13] != 2'b01 && w[31];
+    ret      = w[6:0] == 7'b1100111 && w[14:12] == 3'b000 && w[11:7] == 5'd0 &&
+               w[19:15] == 5'd1 && w[31:20] == 12'd0;
+    predecode = {jal || br_taken || ret, ret, jal};
+  endfunction
 
   localparam int ADDR_BITS = $clog2(DEPTH_WORDS);
 
@@ -84,8 +103,6 @@ module imem_pipelined #(
   if (DUP_RS) begin : g_rs_dup
     logic [31:0] rdata_dup;
     assign rdata_dup = mem[addr_i[ADDR_BITS+1:2]];
-    logic [21:0] unused_dup;
-    assign unused_dup = {rdata_dup[31:25], rdata_dup[14:0]};
     keep_reg #(.W(10), .COPY(0)) u_rs_hz (
         .clk_i(clk_i), .en_i(!hold_i), .d_i(rdata_dup[24:15]), .q_o(rs_hz_o)
     );
@@ -102,10 +119,18 @@ module imem_pipelined #(
       assign rs1_oh_o = 32'b1 << instr_o[19:15];
       assign rs2_oh_o = 32'b1 << instr_o[24:20];
     end
+    // Predecoded from the same read, before the register (stage 3s), so
+    // pc_next's selects start from flops instead of an opcode/12-bit-
+    // zero decode tree on the instruction register (the complete core's
+    // worst path, 2026-10-29).
+    keep_reg #(.W(3), .COPY(3)) u_pd (
+        .clk_i(clk_i), .en_i(!hold_i), .d_i(predecode(rdata_dup)), .q_o(pd_o)
+    );
   end else begin : g_rs_shared
     assign rs_hz_o  = instr_o[24:15];
     assign rs1_oh_o = 32'b1 << instr_o[19:15];
     assign rs2_oh_o = 32'b1 << instr_o[24:20];
+    assign pd_o     = predecode(instr_o);
   end
 
 endmodule

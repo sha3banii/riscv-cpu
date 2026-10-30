@@ -3941,3 +3941,26 @@ The vectorless power reports are not comparable: combinational power reads ~0 an
 | 720² (GRT_ADJ 0.3), `-balance_levels` | — | — | −0.914 | 95 |
 
 Balancing mostly delayed the ungated tree rather than speeding up the gated branches. Each gated branch still carries the clock gate's own delay plus a 32-latch load, so roughly 0.8ns of spread remains. The flop regfile stays ahead: −0.031 at 720²/GRT_ADJ 0.15, and −0.128 at 780². **Decision: `LATCH_RF` stays 0.** The latch array would need structural changes before it can pay off: e.g. per-half-word clock gates, higher-drive gates, or useful-skew-aware CTS.
+
+## 2026-10-30 — Fetch predecode (stage 3s); complete core meets 200MHz at TT; slow corner ~102MHz
+
+3s: the three ID-stage redirect conditions (JAL; predicted-taken branch; RAS-predictable `ret`) are predecoded from the instruction-memory read *before* the instruction register: `imem_pipelined.sv` `predecode()`, a 3-bit `keep_reg` on ASIC, combinational from `instr_o` on FPGA. `pc_next`'s selects therefore start from flops instead of an opcode / 12-bit-zero decode tree, which was the complete core's worst path. `ras_predict_id` uses the same bit. Bit-identical in simulation: CoreMark 1,059,945 cycles; arch-test identical, cycle for cycle, to a golden regenerated from 6c087b4 (the /tmp copy was lost). Yosys needed `predecode = {...}` rather than `return {...}`.
+
+Complete core (flop regfile), sky130 hd TT 5ns, post-route:
+
+| Floorplan | Setup WS | Viol. | Hold WS | Route DRC | Cap / slew / antenna | Cell area |
+|---|---|---|---|---|---|---|
+| 780², density 0.5 | **+0.070** | 0 | +0.049 | 0 | 68 / 108 / 43 | 141.0k µm² |
+| 720², GRT_ADJ 0.15 | −0.238 | 8 | +0.126 | 0 | 51 / 94 / 39 | 139.1k µm² |
+
+The fetch path no longer appears among the violators.
+
+**Corner caveat (production):** all flow STA is TT-only, because the SRAM macro ships only a TT liberty. A standalone OpenSTA run on the previous best layout (full_720a15) gave:
+
+| Corner | Setup WS | Hold WS |
+|---|---|---|
+| TT (nom RC) | −0.031 | +0.080 |
+| ss_100C_1v60 (max RC; SRAM still TT, so optimistic) | **−4.80** (≈102MHz) | **−0.140** |
+| ff_n40C_1v95 (min RC) | +0.82 | **−0.042** |
+
+The hold failures at SS and FF are the more serious production issue: hold was only ever repaired at TT. The slow-corner setup limiter is the ID-stage register-file read, which is also the FPGA's critical path.

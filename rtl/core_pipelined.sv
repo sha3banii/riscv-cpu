@@ -256,6 +256,7 @@ module core_pipelined #(
   // real, measured opportunity this is based on (96.4% of CoreMark's
   // real JALR events are the standard `ret` idiom).
   logic        ras_predict_id;
+  logic [2:0]  pd_id;   // {any, ret, jal}: imem_pipelined's predecode (stage 3s)
   logic [31:0] ras_target_id;
   // load_use_stall: declared here (forward reference, same convention
   // as predict_redirect_id/ras_predict_id above), computed below once
@@ -354,12 +355,16 @@ module core_pipelined #(
   // predict_redirect_id (stall-gated) is still what feeds
   // predict_redirect_id_d.
   logic predict_redirect_raw;
-  assign predict_redirect_raw = (jal_id || (branch_id && predict_taken_id) || ras_predict_id) && !(flush_d || flush_d2 || predict_redirect_id_d);
+  // Stage 3s: the three prediction conditions come predecoded with the
+  // instruction (pd_id, imem_pipelined.sv) -- identical to jal_id,
+  // branch_id && predict_taken_id and ras_predict_id -- so this select
+  // path starts from flops.
+  assign predict_redirect_raw = pd_id[2] && !(flush_d || flush_d2 || predict_redirect_id_d);
   assign predict_redirect_id  = predict_redirect_raw && !load_use_stall;
   assign pc_we   = flush_d || !load_use_stall;
   assign pc_next = flush_d ? pc_redirect_target_d :
-                    predict_redirect_raw ? (ras_predict_id ? ras_target_id :
-                                            jal_id ? jal_target_id : br_target_id) :
+                    predict_redirect_raw ? (pd_id[1] ? ras_target_id :
+                                            pd_id[0] ? jal_target_id : br_target_id) :
                     pc + 32'd4;
 
   // hold_i driven by load_use_stall -- see imem_pipelined.sv's own
@@ -381,7 +386,8 @@ module core_pipelined #(
       .instr_o(instr_id),
       .rs_hz_o(rs_hz_id),
       .rs1_oh_o(rs1_oh_id),
-      .rs2_oh_o(rs2_oh_id)
+      .rs2_oh_o(rs2_oh_id),
+      .pd_o   (pd_id)
   );
 
   // Fetch-redirect targets (stage 3p): the only two pc-relative
@@ -500,7 +506,7 @@ module core_pipelined #(
   // with no 32-bit adder in front of it (see ras_target_mismatch_ex).
   // A jalr x0, imm(x1) with imm != 0 simply isn't predicted and resolves
   // in EX like any other unpredicted JALR.
-  assign ras_predict_id = jalr_id && rd_id == 5'd0 && rs1 == 5'd1 && instr_id[31:20] == 12'd0;
+  assign ras_predict_id = pd_id[1];   // == jalr_id && rd_id == 0 && rs1 == 1 && imm == 0 (predecoded, stage 3s)
   assign ras_target_id = ras[ras_sp - 1'b1];
 
   logic [31:0] rdata1_id, rdata2_id;
