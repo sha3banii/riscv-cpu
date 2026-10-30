@@ -3928,3 +3928,16 @@ The latch array saves 23% of cell area and routes at the default GRT derate, but
 The vectorless power reports are not comparable: combinational power reads ~0 and gated clocks are assumed to toggle every cycle (clock power 13.5 → 22.1mW). Real numbers need simulation activity (SAIF/VCD).
 
 `LATCH_RF` defaults to 0 until CTS balancing is in place.
+
+### Follow-up: level-balanced CTS does not rescue the latch regfile
+
+`asic/flow/openlane_plugin_riscv_cpu` is a project-local OpenLane plugin, put on `PYTHONPATH`. It registers `RiscvCpu.BalancedCTS`: OpenLane's CTS step with OpenLane's own `cts.tcl` plus `clock_tree_synthesis -balance_levels`, selected per config through `meta.substituting_steps`. The OpenLane install is unchanged. `asic_core_pipelined_top` now takes `LATCH_RF` through `SYNTH_PARAMETERS`.
+
+| Latch regfile | Clock spread (post-CTS) | Worst setup skew | Setup WS | Viol. |
+|---|---|---|---|---|
+| 780², unbalanced | 0.72–1.84ns | 1.34ns | −0.340 | 10 |
+| 780², `-balance_levels` | 1.15–1.96ns | 1.00ns | −0.327 | 22 |
+| 720² (GRT_ADJ 0.3), unbalanced | — | — | −0.509 | 21 |
+| 720² (GRT_ADJ 0.3), `-balance_levels` | — | — | −0.914 | 95 |
+
+Balancing mostly delayed the ungated tree rather than speeding up the gated branches. Each gated branch still carries the clock gate's own delay plus a 32-latch load, so roughly 0.8ns of spread remains. The flop regfile stays ahead: −0.031 at 720²/GRT_ADJ 0.15, and −0.128 at 780². **Decision: `LATCH_RF` stays 0.** The latch array would need structural changes before it can pay off: e.g. per-half-word clock gates, higher-drive gates, or useful-skew-aware CTS.
