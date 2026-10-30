@@ -58,5 +58,7 @@
     "GRT_ANTENNA_MARGIN": 50,
     "MAGIC_DRC_USE_GDS": false,
     "QUIT_ON_MAGIC_DRC": false,
-    "RUN_KLAYOUT_XOR": false
+    "RUN_KLAYOUT_XOR": false,
+    "PNR_SDC_FILE": "dir::core.sdc",
+    "SIGNOFF_SDC_FILE": "dir::core.sdc"
 }

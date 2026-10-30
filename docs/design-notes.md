@@ -3964,3 +3964,34 @@ The fetch path no longer appears among the violators.
 | ff_n40C_1v95 (min RC) | +0.82 | **−0.042** |
 
 The hold failures at SS and FF are the more serious production issue: hold was only ever repaired at TT. The slow-corner setup limiter is the ID-stage register-file read, which is also the FPGA's critical path.
+
+## 2026-10-30 — Multi-corner signoff: hold clean at all corners
+
+**Stage 3t (reverted):** I moved the regfile write-through bypass and the 3m zero-gate out of ID, forwarding instead from a new `wdata_wb2` with 4-way one-hot selects. It was functionally verified (bit-identical), but it made things worse: 780² TT −0.357 (vs 3s +0.070), SS −6.20 (vs −5.31), 270 slew violations. The premise was wrong. On the 3s layout the slow-corner limiter was already EX (`ex_killed` −5.31, `pc_redirect_target_d` −4.55, `result_mem` −4.52), not ID (`alu_b_base_ex` −4.40); the ID-limited breakdown I used came from a pre-3s layout. ID *is* the FPGA's critical path, but the FPGA can't be measured right now: the node-locked Vivado license no longer matches WSL2's network MAC after a restart (needs the user).
+
+**SDC:** `asic/core_pipelined/core.sdc` (used as PNR_SDC_FILE and SIGNOFF_SDC_FILE) = OpenLane's base.sdc plus `set_false_path -from rst_ni`. It is an asynchronous pad feeding only `rst_sync.sv`'s two-flop synchronizer. Its removal check was the only slow-corner hold failure (−0.173), and it cannot occur functionally.
+
+**Multi-corner flow** (`config_fp780_mc.json`):
+- STA_CORNERS = TT/nom-RC, SS 100C 1.60V/max-RC, FF −40C 1.95V/min-RC;
+- RSZ_CORNERS = TT + FF, so hold is repaired where it is worst and setup is optimized at TT;
+- CTS at TT.
+
+Results (3s RTL, 780², post-route):
+
+| Corner | Setup WS | Hold WS |
+|---|---|---|
+| TT | +0.089 | +0.206 |
+| SS (SRAM liberty TT-only) | −5.221 (≈98MHz) | +0.692 |
+| FF | +0.923 | +0.035 |
+
+**Hold is clean at every corner**, setup meets 200MHz at TT, route DRC 0. A standalone OpenSTA cross-check (`corners.sh`) reproduces every number.
+
+Electrical, by corner:
+
+| Corner | Slew pins (macro) | Cap pins (macro) |
+|---|---|---|
+| TT | 56 (12) | 60 (6) |
+| SS | 713 (19) | 108 (6) |
+| FF | 12 (12) | 30 (5) |
+
+Slow-corner slew is unrepaired because design repair only sees RSZ_CORNERS.

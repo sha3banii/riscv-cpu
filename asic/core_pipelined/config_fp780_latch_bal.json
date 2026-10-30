@@ -72,5 +72,7 @@
         "substituting_steps": {
             "OpenROAD.CTS": "RiscvCpu.BalancedCTS"
         }
-    }
+    },
+    "PNR_SDC_FILE": "dir::core.sdc",
+    "SIGNOFF_SDC_FILE": "dir::core.sdc"
 }

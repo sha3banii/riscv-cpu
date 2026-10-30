@@ -61,5 +61,7 @@
     "RUN_KLAYOUT_XOR": false,
     "SYNTH_STRATEGY": "DELAY 4",
     "RUN_MAGIC_DRC": false,
-    "RUN_KLAYOUT_DRC": false
+    "RUN_KLAYOUT_DRC": false,
+    "PNR_SDC_FILE": "dir::core.sdc",
+    "SIGNOFF_SDC_FILE": "dir::core.sdc"
 }

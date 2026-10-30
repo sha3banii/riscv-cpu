@@ -1,0 +1,77 @@
+{
+    "DESIGN_NAME": "asic_core_pipelined_top",
+    "VERILOG_FILES": [
+        "dir::../../rtl/clk_gate.sv",
+        "dir::../../rtl/regfile_oh.sv",
+        "dir::../../rtl/keep_dup.sv",
+        "dir::../../rtl/d_ff.sv",
+        "dir::../../rtl/alu.sv",
+        "dir::../../rtl/decoder.sv",
+        "dir::../../rtl/regfile.sv",
+        "dir::../../rtl/imem_pipelined.sv",
+        "dir::../../rtl/dmem.sv",
+        "dir::../../rtl/dmem_sram.sv",
+        "dir::../../rtl/ks_adder.sv",
+        "dir::../../rtl/ex_alu.sv",
+        "dir::../../rtl/ex_alu_decode.sv",
+        "dir::../../rtl/load_fmt.sv",
+        "dir::../../rtl/core_pipelined.sv",
+        "dir::../../rtl/rst_sync.sv",
+        "dir::../../rtl/asic_core_pipelined_top.sv",
+        "dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8_blackbox.v"
+    ],
+    "CLOCK_PORT": "clk_i",
+    "CLOCK_PERIOD": 5,
+    "STA_CORNERS": [
+        "nom_tt_025C_1v80",
+        "max_ss_100C_1v60",
+        "min_ff_n40C_1v95"
+    ],
+    "EXTRA_LEFS": [
+        "dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8.lef"
+    ],
+    "EXTRA_LIBS": [
+        "dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib"
+    ],
+    "EXTRA_GDS_FILES": [
+        "dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8.gds"
+    ],
+    "FP_SIZING": "absolute",
+    "DIE_AREA": [
+        0,
+        0,
+        780,
+        780
+    ],
+    "PL_TARGET_DENSITY": 0.5,
+    "PL_TIME_DRIVEN": true,
+    "PL_ROUTABILITY_DRIVEN": true,
+    "MACRO_PLACEMENT_CFG": "dir::macro_placement_fp780.cfg",
+    "VDD_NETS": [
+        "vccd1"
+    ],
+    "GND_NETS": [
+        "vssd1"
+    ],
+    "FP_PDN_MACRO_HOOKS": [
+        "u_core.gen_dmem_sram.u_dmem.u_dmem_macro vccd1 vssd1 vccd1 vssd1"
+    ],
+    "GRT_ANTENNA_ITERS": 25,
+    "GRT_ANTENNA_MARGIN": 50,
+    "MAGIC_DRC_USE_GDS": false,
+    "QUIT_ON_MAGIC_DRC": false,
+    "RUN_KLAYOUT_XOR": false,
+    "SYNTH_STRATEGY": "DELAY 4",
+    "RUN_MAGIC_DRC": false,
+    "RUN_KLAYOUT_DRC": false,
+    "RUN_POST_GRT_DESIGN_REPAIR": true,
+    "PNR_SDC_FILE": "dir::core.sdc",
+    "SIGNOFF_SDC_FILE": "dir::core.sdc",
+    "RSZ_CORNERS": [
+        "nom_tt_025C_1v80",
+        "min_ff_n40C_1v95"
+    ],
+    "CTS_CORNERS": [
+        "nom_tt_025C_1v80"
+    ]
+}
