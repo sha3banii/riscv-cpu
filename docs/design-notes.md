@@ -3907,3 +3907,24 @@ The dout0 buffer experiment (hard-instantiated `buf_4` per SRAM output) was reve
 Post-route electrical repair (`RUN_POST_GRT_DESIGN_REPAIR`) is deterministic and timing-neutral. A max wire length of 450µm fixes the long AGU→SRAM address nets but costs about 50ps.
 
 Open: the flop-based register file dominates both area and routing congestion. The ROM instruction memory is also not what a chip would ship. Both point at the memory-architecture item: a real instruction memory, and possibly a latch- or macro-based register file.
+
+## 2026-10-29 — Latch-based register file (stage 3r): smaller, but CTS-limited
+
+`regfile_oh.sv` now has `LATCH=1`: one `dlxtp` latch per bit, and one `dlclkp` clock gate per register enabled from the MEM-stage write (`reg_we_mem`/`rd_mem`), so each latch is transparent during the WB cycle's high phase with D = `wdata_wb`. A read in the WB cycle sees the new value through the open latch, replacing the bypass. Reset enables every gate with D forced to 0, aligned through a registered reset. Precondition: no write in the first cycle out of reset, which the core meets because `reg_we_wb` is reset. `tb_regfile_oh.sv` checks all four modes (flop/latch × binary/one-hot) against `regfile.sv` in lockstep over ~200k cycles, including a mid-run reset. The core is bit-identical in simulation with it on (CoreMark 1,059,945 cycles, arch-test 39/44 with identical cycle counts).
+
+Physical results, complete core, sky130 hd TT 5ns, post-route:
+
+| Regfile | Floorplan | Setup WS | Viol. | Cap / slew / antenna | Std-cell area |
+|---|---|---|---|---|---|
+| flop | 720², GRT_ADJ 0.3 | GRT congestion failure | — | — | 138.8k |
+| flop | 720², GRT_ADJ 0.15 | −0.031 | 4 | 61 / 29 / 48 | 138.8k |
+| flop | 780² | −0.128 | 2 | 69 / 74 / 43 | 141.7k |
+| latch | 680², density 0.55 | GRT congestion failure | — | — | 107.0k |
+| latch | 720², GRT_ADJ 0.3 | −0.509 | 21 | 54 / 75 / 38 | 111.0k |
+| latch | 780² | −0.340 | 10 | 44 / 76 / 20 | 113.0k |
+
+The latch array saves 23% of cell area and routes at the default GRT derate, but timing is consistently worse. Root cause: OpenLane's CTS step does not balance the subtrees behind the 31 clock gates. Clock arrival at latch gate pins is ~2.46ns, against ~0.90ns at ordinary flops, so every register read launches ~1.5ns late. OpenROAD's `clock_tree_synthesis -balance_levels` exists for exactly this, but OpenLane does not expose it, so a custom CTS step would be needed.
+
+The vectorless power reports are not comparable: combinational power reads ~0 and gated clocks are assumed to toggle every cycle (clock power 13.5 → 22.1mW). Real numbers need simulation activity (SAIF/VCD).
+
+`LATCH_RF` defaults to 0 until CTS balancing is in place.

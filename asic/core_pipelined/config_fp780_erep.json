@@ -1,6 +1,7 @@
 {
     "DESIGN_NAME": "asic_core_pipelined_top",
     "VERILOG_FILES": [
+        "dir::../../rtl/clk_gate.sv",
         "dir::../../rtl/regfile_oh.sv",
         "dir::../../rtl/keep_dup.sv",
         "dir::../../rtl/d_ff.sv",

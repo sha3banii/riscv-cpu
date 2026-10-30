@@ -23,9 +23,34 @@
 //
 // ONEHOT=0 is regfile.sv's binary read, bit for bit; raddr*_oh_i is
 // then unused.
+//
+// LATCH=1 (stage 3r, ASIC): storage is one latch per bit instead of an
+// enabled flip-flop, with one clock gate per register. On sky130 an
+// enabled flop costs a dfxtp plus a mux2 per bit; a latch is a single
+// dlxtp, so the 992-bit array shrinks by more than half and loses its
+// per-bit feedback wiring -- the regfile was the core's biggest area
+// and routing-congestion contributor (2026-10-28). Function is exactly
+// the flop version's:
+//   - register i's clock gate captures its enable (we_next_i &&
+//     waddr_next_i == i, i.e. the write about to enter WB) at the edge
+//     that starts the WB cycle, so the latch is transparent during that
+//     cycle's high phase with D = wdata_i (wdata_wb, a flop output) and
+//     closes on the falling edge holding it;
+//   - a read during the WB cycle therefore sees the new value through
+//     the open latch -- what the flop version's bypass returned -- and
+//     from the next cycle on, the stored value; so no separate bypass;
+//   - reset: while rst_ni is low every gate is enabled and D is forced
+//     to 0 (rst_q is reset registered, aligned with the gates' captured
+//     enable), so registers leave reset zeroed like the reset flops.
+//     Precondition: no write (we_i) in the first cycle after rst_ni
+//     rises -- that cycle still zeroes every register. The core meets
+//     it by construction: reg_we_wb is itself reset, so the pipeline
+//     cannot write back before its second cycle out of reset.
+// LATCH=0 (FPGA, where latches map poorly) keeps the flip-flops.
 module regfile_oh #(
     parameter bit BYPASS_EN = 1'b1,
-    parameter bit ONEHOT    = 1'b1
+    parameter bit ONEHOT    = 1'b1,
+    parameter bit LATCH     = 1'b0
 ) (
     input  logic        clk_i,
     input  logic        rst_ni,
@@ -33,6 +58,8 @@ module regfile_oh #(
     input  logic [4:0]  waddr_i,
     input  logic [31:0] wdata_i,
     /* verilator lint_off UNUSEDSIGNAL */
+    input  logic        we_next_i,     // the write one cycle ahead (LATCH only)
+    input  logic [4:0]  waddr_next_i,
     input  logic [4:0]  raddr1_i,
     input  logic [31:0] raddr1_oh_i,   // one-hot of raddr1_i
     input  logic [4:0]  raddr2_i,
@@ -45,32 +72,92 @@ module regfile_oh #(
   logic [31:0] reg_out [31:0];
   logic [31:0] wsel;   // wsel[i]: register i is being written this cycle
 
+  // LATCH-mode write side (unused, and removed by synthesis, otherwise).
+  logic        rst_q;
+  logic [31:0] d_lat;
+  always_ff @(posedge clk_i) rst_q <= !rst_ni;
+  assign d_lat = rst_q ? 32'b0 : wdata_i;
+
   for (genvar i = 0; i < 32; i++) begin : gen_regs
+    logic gclk;
     assign wsel[i] = (i != 0) && we_i && (waddr_i == 5'(i));
-    d_ff #(.WIDTH(32)) reg_inst (
+    if (LATCH && i != 0) begin : g_cg
+      clk_gate u_cg (
+          .clk_i (clk_i),
+          .en_i  ((we_next_i && waddr_next_i == 5'(i)) || !rst_ni),
+          .gclk_o(gclk)
+      );
+    end else begin : g_nocg
+      assign gclk = 1'b0;
+    end
+    rf_word #(.LATCH(LATCH), .ZERO(i == 0)) reg_inst (
         .clk_i (clk_i),
         .rst_ni(rst_ni),
         .we_i  (wsel[i]),
-        .d_i   (wdata_i),
+        .gclk_i(gclk),
+        .d_i   (LATCH ? d_lat : wdata_i),
         .q_o   (reg_out[i])
     );
   end
 
+  // The latch array needs no bypass (see header).
+  localparam bit BYP = BYPASS_EN && !LATCH;
+
   if (ONEHOT) begin : g_onehot
     logic [31:0] bypass_mask;
-    assign bypass_mask = BYPASS_EN ? wsel : 32'b0;
+    assign bypass_mask = BYP ? wsel : 32'b0;
 
     always_comb begin
-      rdata1_o = ({32{BYPASS_EN && |(raddr1_oh_i & wsel)}} & wdata_i);
-      rdata2_o = ({32{BYPASS_EN && |(raddr2_oh_i & wsel)}} & wdata_i);
+      rdata1_o = ({32{BYP && |(raddr1_oh_i & wsel)}} & wdata_i);
+      rdata2_o = ({32{BYP && |(raddr2_oh_i & wsel)}} & wdata_i);
       for (int i = 0; i < 32; i++) begin
         rdata1_o |= {32{raddr1_oh_i[i] & ~bypass_mask[i]}} & reg_out[i];
         rdata2_o |= {32{raddr2_oh_i[i] & ~bypass_mask[i]}} & reg_out[i];
       end
     end
   end else begin : g_binary
-    assign rdata1_o = (BYPASS_EN && raddr1_i == waddr_i && we_i && waddr_i != 0) ? wdata_i : reg_out[raddr1_i];
-    assign rdata2_o = (BYPASS_EN && raddr2_i == waddr_i && we_i && waddr_i != 0) ? wdata_i : reg_out[raddr2_i];
+    assign rdata1_o = (BYP && raddr1_i == waddr_i && we_i && waddr_i != 0) ? wdata_i : reg_out[raddr1_i];
+    assign rdata2_o = (BYP && raddr2_i == waddr_i && we_i && waddr_i != 0) ? wdata_i : reg_out[raddr2_i];
   end
 
+endmodule
+
+// One 32-bit register-file word: regfile.sv's enabled, synchronously
+// reset flip-flop (LATCH=0), a level-sensitive latch clocked by its own
+// gated clock (LATCH=1), or constant zero for x0 in latch mode. One
+// module, so the hierarchy (gen_regs[i].reg_inst.q_o) is the same in
+// every mode for testbenches that peek at registers.
+module rf_word #(
+    parameter bit LATCH = 1'b0,
+    parameter bit ZERO  = 1'b0
+) (
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic        clk_i,
+    input  logic        rst_ni,
+    input  logic        we_i,
+    input  logic        gclk_i,
+    input  logic [31:0] d_i,         // unused for the x0 word
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic [31:0] q_o
+);
+  if (!LATCH) begin : g_ff
+    d_ff #(.WIDTH(32)) u_ff (
+        .clk_i (clk_i),
+        .rst_ni(rst_ni),
+        .we_i  (we_i),
+        .d_i   (d_i),
+        .q_o   (q_o)
+    );
+  end else if (ZERO) begin : g_zero
+    assign q_o = 32'b0;
+  end else begin : g_latch
+    // The NOLATCH lint check misses this vector latch (it is one:
+    // q_o holds whenever gclk_i is low); tb_regfile_oh.sv checks the
+    // behaviour cycle by cycle against regfile.sv.
+    /* verilator lint_off NOLATCH */
+    always_latch begin
+      if (gclk_i) q_o = d_i;
+    end
+    /* verilator lint_on NOLATCH */
+  end
 endmodule

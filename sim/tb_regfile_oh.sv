@@ -1,49 +1,67 @@
 `timescale 1ns / 1ps
 
-// Checks regfile_oh.sv (both ONEHOT settings) against regfile.sv in
-// lockstep: random writes (including to x0) and random reads, with the
-// read addresses often forced equal to the write address so the
-// write-to-read bypass is exercised every few cycles.
+// Checks regfile_oh.sv against regfile.sv in lockstep, in every mode:
+// one-hot and binary reads with flip-flop storage, and the latch array
+// (LATCH=1) with both read structures. Random writes (including to x0)
+// and random reads, with read addresses often forced equal to the write
+// address so the write-to-read bypass -- or, for the latch array, the
+// transparent-latch path that replaces it -- is exercised every few
+// cycles. Inputs change just after the rising edge, as wdata_wb/rd_wb/
+// reg_we_wb do in the core, and we_next/wa_next carry next cycle's
+// write one cycle ahead (reg_we_mem/rd_mem in the core). Outputs are
+// checked just before the next rising edge. Reset is applied twice, mid
+// run as well, to check the latch array's zeroing. No write is issued
+// during reset or in the first cycle after it (regfile_oh's documented
+// precondition, which the core meets because reg_we_wb is reset).
 module tb_regfile_oh;
 
-  logic        clk = 0, rst_n = 0, we;
-  logic [4:0]  wa, ra1, ra2;
-  logic [31:0] wd;
-  logic [31:0] r1_ref, r2_ref, r1_oh, r2_oh, r1_bin, r2_bin;
+  logic        clk = 0, rst_n = 0, we = 0, we_next = 0;
+  logic [4:0]  wa = 0, wa_next = 0, ra1 = 0, ra2 = 0;
+  logic [31:0] wd = 0;
+  logic [31:0] r1_ref, r2_ref;
+  logic [31:0] r1 [4], r2 [4];
 
   initial forever #5 clk = ~clk;
 
   regfile #(.BYPASS_EN(1'b1)) u_ref (
       .clk_i(clk), .rst_ni(rst_n), .we_i(we), .waddr_i(wa), .wdata_i(wd),
       .raddr1_i(ra1), .rdata1_o(r1_ref), .raddr2_i(ra2), .rdata2_o(r2_ref));
-  regfile_oh #(.BYPASS_EN(1'b1), .ONEHOT(1'b1)) u_oh (
-      .clk_i(clk), .rst_ni(rst_n), .we_i(we), .waddr_i(wa), .wdata_i(wd),
-      .raddr1_i(ra1), .raddr1_oh_i(32'b1 << ra1), .raddr2_i(ra2), .raddr2_oh_i(32'b1 << ra2),
-      .rdata1_o(r1_oh), .rdata2_o(r2_oh));
-  regfile_oh #(.BYPASS_EN(1'b1), .ONEHOT(1'b0)) u_bin (
-      .clk_i(clk), .rst_ni(rst_n), .we_i(we), .waddr_i(wa), .wdata_i(wd),
-      .raddr1_i(ra1), .raddr1_oh_i(32'b1 << ra1), .raddr2_i(ra2), .raddr2_oh_i(32'b1 << ra2),
-      .rdata1_o(r1_bin), .rdata2_o(r2_bin));
+
+  for (genvar k = 0; k < 4; k++) begin : g_dut
+    regfile_oh #(.BYPASS_EN(1'b1), .ONEHOT(k[0]), .LATCH(k[1])) u_dut (
+        .clk_i(clk), .rst_ni(rst_n), .we_i(we), .waddr_i(wa), .wdata_i(wd),
+        .we_next_i(we_next), .waddr_next_i(wa_next),
+        .raddr1_i(ra1), .raddr1_oh_i(32'b1 << ra1), .raddr2_i(ra2), .raddr2_oh_i(32'b1 << ra2),
+        .rdata1_o(r1[k]), .rdata2_o(r2[k]));
+  end
 
   int errors = 0, checks = 0;
 
+  function automatic bit no_write(int cyc);
+    return cyc <= 3 || (cyc >= 100000 && cyc <= 100003);
+  endfunction
+
   initial begin
-    we = 0; wa = 0; wd = 0; ra1 = 0; ra2 = 0;
-    repeat (2) @(posedge clk);
-    rst_n = 1;
     for (int c = 0; c < 200000; c++) begin
-      @(negedge clk);
-      we  = 1'($urandom);
-      wa  = 5'($urandom);
-      wd  = $urandom;
-      ra1 = ($urandom % 4 == 0) ? wa : 5'($urandom);
-      ra2 = ($urandom % 4 == 0) ? wa : 5'($urandom);
-      #1; checks++;
-      if (r1_oh !== r1_ref || r2_oh !== r2_ref || r1_bin !== r1_ref || r2_bin !== r2_ref) begin
-        if (errors < 20)
-          $display("FAIL: we=%b wa=%0d ra1=%0d ra2=%0d ref=%h/%h oh=%h/%h bin=%h/%h",
-                   we, wa, ra1, ra2, r1_ref, r2_ref, r1_oh, r2_oh, r1_bin, r2_bin);
-        errors++;
+      @(posedge clk); #1;
+      rst_n   = !(c < 3 || (c >= 100000 && c < 100003));
+      we      = we_next;
+      wa      = wa_next;
+      wd      = $urandom;
+      we_next = no_write(c + 1) ? 1'b0 : 1'($urandom);
+      wa_next = 5'($urandom);
+      ra1     = ($urandom % 4 == 0) ? wa : 5'($urandom);
+      ra2     = ($urandom % 4 == 0) ? wa : 5'($urandom);
+      #7;
+      if (rst_n) begin
+        checks++;
+        for (int k = 0; k < 4; k++)
+          if (r1[k] !== r1_ref || r2[k] !== r2_ref) begin
+            if (errors < 20)
+              $display("FAIL: mode %0d cycle %0d we=%b wa=%0d ra1=%0d ra2=%0d ref=%h/%h got=%h/%h",
+                       k, c, we, wa, ra1, ra2, r1_ref, r2_ref, r1[k], r2[k]);
+            errors++;
+          end
       end
     end
     $display("%0d checks", checks);

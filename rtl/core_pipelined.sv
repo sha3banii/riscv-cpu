@@ -147,7 +147,15 @@ module core_pipelined #(
     // regfile_oh.sv's one-hot pre-decoded read (stage 3q). Off: with the
     // full 31-register file present it congested global routing on the
     // 680/720um floorplans (2026-10-28). Kept for later evaluation.
-    parameter bit ONEHOT_RF = 1'b0
+    parameter bit ONEHOT_RF = 1'b0,
+    // Latch-based register file (stage 3r, regfile_oh.sv). Same
+    // function either way. Off for now: it cuts the complete core's cell
+    // area 23% (138.8k -> 107.0k um^2) and routes at the default GRT
+    // derate, but OpenLane's CTS doesn't balance the 31 gated register
+    // clocks (latch gate pins arrive ~2.5ns vs ~0.9ns at flops), which
+    // cost 0.1-0.5ns of setup (2026-10-29). Needs CTS -balance_levels.
+    // Latches also map poorly on FPGA.
+    parameter bit LATCH_RF = 1'b0
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -520,12 +528,14 @@ module core_pipelined #(
   // latched pipeline register"), not the single-cycle core's unsafe one.
   // regfile_oh.sv (stage 3q): one-hot pre-decoded read when ONEHOT_RF,
   // otherwise regfile.sv's binary read.
-  regfile_oh #(.BYPASS_EN(1'b1), .ONEHOT(ONEHOT_RF)) u_regfile (
+  regfile_oh #(.BYPASS_EN(1'b1), .ONEHOT(ONEHOT_RF), .LATCH(LATCH_RF)) u_regfile (
       .clk_i      (clk_i),
       .rst_ni     (rst_ni),
       .we_i       (reg_we_wb),
       .waddr_i    (rd_wb),
       .wdata_i    (wdata_wb),
+      .we_next_i  (reg_we_mem),   // MEM->WB always advances, so these are
+      .waddr_next_i(rd_mem),      // exactly next cycle's reg_we_wb/rd_wb
       .raddr1_i   (rs1),
       .raddr1_oh_i(rs1_oh_id),
       .raddr2_i   (rs2),
