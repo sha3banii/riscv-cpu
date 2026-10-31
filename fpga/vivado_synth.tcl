@@ -9,7 +9,13 @@
 # its own BRAM primitives -- CLAUDE.md already names it the reference/
 # sign-off tool for exactly these numbers.
 #
-# Usage: vivado -mode batch -source fpga/vivado_synth.tcl -tclargs <top>
+# Usage: vivado -mode batch -source fpga/vivado_synth.tcl -tclargs <top> [period_ns]
+#   [period_ns], optional: overrides the board's 10ns (100MHz) clock
+#   constraint, for Fmax exploration -- Vivado stops optimizing once a
+#   constraint is met, so the true limit only shows under a constraint
+#   tighter than the design achieves. Results then go to
+#   fpga/vivado_runs/<top>_p<period_ns>. Running the board above 100MHz
+#   additionally needs a clock synthesizer (MMCM) in the top level.
 #   <top> is fpga_top or fpga_top_pipelined -- the file lists below
 #   mirror the Makefile's own SRC_fpga_top/SRC_fpga_top_pipelined
 #   exactly, kept as an explicit mapping (not a glob over rtl/*.sv) for
@@ -26,7 +32,9 @@ set part "xc7a35tcsg324-1"
 set root [file dirname [file dirname [file normalize [info script]]]]
 set rtl "$root/rtl"
 set xdc "$root/fpga/arty_a7_35t.xdc"
+set period [lindex $argv 1]
 set outdir "$root/fpga/vivado_runs/$top"
+if {$period ne ""} { set outdir "${outdir}_p$period" }
 
 if {$top eq "fpga_top"} {
     set srcs [list "$rtl/d_ff.sv" "$rtl/alu.sv" "$rtl/decoder.sv" \
@@ -46,6 +54,15 @@ file mkdir $outdir
 
 read_verilog -sv $srcs
 read_xdc $xdc
+if {$period ne ""} {
+    # A later create_clock on the same port and name replaces the board's.
+    puts "INFO: exploration run, clock constraint overridden to ${period}ns"
+    file mkdir $outdir
+    set fh [open "$outdir/period_override.xdc" w]
+    puts $fh "create_clock -add -name sys_clk_pin -period $period -waveform {0 [expr {$period / 2.0}]} \[get_ports { clk_i }\];"
+    close $fh
+    read_xdc "$outdir/period_override.xdc"
+}
 
 # fpga_top_pipelined specifically: PerformanceOptimized synthesis +
 # retiming + a higher-effort place/route strategy, confirmed this

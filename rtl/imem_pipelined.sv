@@ -21,7 +21,17 @@ module imem_pipelined #(
     parameter bit DUP_RS      = 1'b0,
     // 1 (with DUP_RS): rs1_oh_o/rs2_oh_o come from their own pre-decoded
     // register. 0: decoded combinationally from instr_o.
-    parameter bit OH_RS       = 1'b0
+    parameter bit OH_RS       = 1'b0,
+    // 1 (FPGA, stage 3v): use the BRAM's output register. The array is
+    // read one cycle EARLY, from addr_next_i -- the value addr_i will
+    // hold next cycle -- into the BRAM's internal read latch, and the
+    // output register then delivers it exactly when instr_o did before:
+    // lat(t) = mem[addr_next(t-1)] = mem[addr(t)], so instr_o <= lat is
+    // instr_o <= mem[addr] as always, hold included. What changes is
+    // timing: instr_o now comes off the output register (~0.9ns clock-
+    // to-out on Artix-7 -1) instead of the array (~2.45ns), at the cost
+    // of addr_next_i having to meet the BRAM's address setup.
+    parameter bit REG_OUT     = 1'b0
 ) (
     input  logic        clk_i,
     // When held, instr_o keeps its current value instead of re-latching
@@ -36,6 +46,7 @@ module imem_pipelined #(
     input  logic        hold_i,
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [31:0] addr_i,
+    input  logic [31:0] addr_next_i,   // REG_OUT only: next cycle's addr_i
     /* verilator lint_on UNUSEDSIGNAL */
     output logic [31:0] instr_o,
     output logic [9:0]  rs_hz_o,   // {rs2, rs1} of instr_o, same timing
@@ -91,6 +102,14 @@ module imem_pipelined #(
     keep_reg #(.W(32), .COPY(2)) u_instr (
         .clk_i(clk_i), .en_i(!hold_i), .d_i(rdata_instr), .q_o(instr_o)
     );
+  end else if (REG_OUT) begin : g_instr_reg_out
+    logic [31:0] rd_lat;
+    always_ff @(posedge clk_i) begin
+      rd_lat <= mem[addr_next_i[ADDR_BITS+1:2]];
+    end
+    always_ff @(posedge clk_i) begin
+      if (!hold_i) instr_o <= rd_lat;
+    end
   end else begin : g_instr_plain
     always_ff @(posedge clk_i) begin
       if (!hold_i) instr_o <= mem[addr_i[ADDR_BITS+1:2]];

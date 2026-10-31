@@ -26,7 +26,8 @@ module tb_coremark_pipelined #(
       .DMEM_DEPTH_BYTES(DMEM_BYTES),
       .FAST_ADDERS     (FPGA_CFG == 0),
       .DUP_CRITICAL    (FPGA_CFG == 0),
-      .LUTRAM_RF       (FPGA_CFG != 0)
+      .LUTRAM_RF       (FPGA_CFG != 0),
+      .IMEM_REG_OUT    (FPGA_CFG != 0)
   ) DUT (
       .clk_i (clk),
       .rst_ni(rst_n)

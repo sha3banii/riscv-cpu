@@ -48,7 +48,8 @@ module fpga_top_pipelined (
       .FAST_ADDERS(1'b0),      // Vivado's CARRY4 chain beats a LUT prefix network
       .DUP_CRITICAL(1'b0),     // instr register lives in the BRAM; Vivado replicates itself
       .LATCH_RF(1'b0),         // latches map poorly on FPGA
-      .LUTRAM_RF(1'b1)         // distributed-RAM register file (RAM32M)
+      .LUTRAM_RF(1'b1),        // distributed-RAM register file (RAM32M)
+      .IMEM_REG_OUT(1'b1)      // instruction BRAM output register, read a cycle early
   ) u_core (
       .clk_i     (clk_i),
       .rst_ni    (rst_sync_n),

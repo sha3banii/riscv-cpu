@@ -157,7 +157,12 @@ module core_pipelined #(
     // Latches also map poorly on FPGA.
     parameter bit LATCH_RF = 1'b0,
     // Distributed-RAM register file (stage 3u, regfile_oh.sv): FPGA only.
-    parameter bit LUTRAM_RF = 1'b0
+    parameter bit LUTRAM_RF = 1'b0,
+    // Instruction BRAM output register, read a cycle early (stage 3v,
+    // imem_pipelined.sv REG_OUT): FPGA only. On the ASIC the instruction
+    // memory is ROM logic, and reading it from pc_d would put the ROM
+    // decode in series with the next-PC logic.
+    parameter bit IMEM_REG_OUT = 1'b0
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -277,6 +282,11 @@ module core_pipelined #(
   // writing it, rather than by feeding pc back through pc_next. See
   // pc_we below.
   logic pc_we;
+  // The value pc takes at the next edge -- exactly u_pc's own next state
+  // (synchronous reset, then write enable). Only imem's REG_OUT read
+  // uses it (stage 3v).
+  logic [31:0] pc_d;
+  assign pc_d = !rst_ni ? 32'b0 : pc_we ? pc_next : pc;
   d_ff #(.WIDTH(32)) u_pc (
       .clk_i  (clk_i),
       .rst_ni (rst_ni),
@@ -380,11 +390,12 @@ module core_pipelined #(
   logic [31:0] rs1_oh_id, rs2_oh_id;   // one-hot rs1/rs2 for regfile_oh's read
   imem_pipelined #(
       .INIT_FILE(INIT_FILE), .DEPTH_WORDS(IMEM_DEPTH_WORDS), .DUP_RS(DUP_CRITICAL),
-      .OH_RS(ONEHOT_RF)
+      .OH_RS(ONEHOT_RF), .REG_OUT(IMEM_REG_OUT)
   ) u_imem (
       .clk_i  (clk_i),
       .hold_i (load_use_stall),
       .addr_i (pc),
+      .addr_next_i(pc_d),
       .instr_o(instr_id),
       .rs_hz_o(rs_hz_id),
       .rs1_oh_o(rs1_oh_id),

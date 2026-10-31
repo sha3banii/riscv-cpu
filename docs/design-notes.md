@@ -4007,3 +4007,14 @@ The FPGA build was blocked: the node-locked Vivado license stopped matching afte
 - Next limiters tie: EX forwarding → ALU → `result_mem` (6 levels, 74% route) and BRAM → RAMD32 register read.
 
 Verification: the core testbenches now take `-GFPGA_CFG=1` (the FPGA parameter set: `FAST_ADDERS=0`, `DUP_CRITICAL=0`, `LUTRAM_RF=1`) through `make run VFLAGS=...` and `VFLAGS=... ./run_arch_test_sweep.sh`. This is the first whole-core simulation of the FPGA configuration. CoreMark 1,059,945 cycles and arch-test are identical to the golden in both configurations, and `tb_regfile_oh` covers LUTRAM mode.
+
+## 2026-10-30 — FPGA Fmax exploration; BRAM output register read a cycle early (stage 3v)
+
+`fpga/vivado_synth.tcl` takes an optional period (`-tclargs fpga_top_pipelined 5`). It writes an override XDC and builds into `vivado_runs/<top>_p<period>`. Vivado stops optimizing once the 100MHz board constraint is met, so the true Fmax only shows under a tighter target. Under a 5ns target, 3u's real Fmax was **≈159MHz** (WNS −1.286), not the ≈121MHz the 10ns build implied. Running the board above 100MHz will need an MMCM in the top level.
+
+3u at 5ns: 702 failing endpoints, nearly all starting at the instruction BRAM output, whose clock-to-out is 2.45ns without the output register.
+
+3v: `imem_pipelined` `REG_OUT` (core `IMEM_REG_OUT`, FPGA only) reads the array from `addr_next_i` = `pc_d`, the pc register's own next state (sync reset, then write enable). The BRAM's internal latch therefore holds `mem[pc]` a cycle early, and the BRAM output register (clock-enabled by `!hold`) delivers it exactly when `instr_o` did before. The transformation is exact: lat(t) = mem[pc_d(t−1)] = mem[pc(t)]. It is not used on ASIC, where the ROM decode would land in series with next-PC.
+- Result at 5ns: WNS −1.286 → **−0.562 (≈180MHz)**, 702 → 111 failing endpoints; 1281 LUT, 551 FF.
+- Remaining limiters: EX forwarding → ALU → `result_mem` (13 levels, −0.56); store data → dmem BRAM DIADI (−0.49); dmem BRAM output → load_fmt → `wdata_wb` (−0.44); `pc_d` → imem address (−0.34, the expected cost).
+- Bit-identical in both configs: CoreMark 1,059,945 cycles, arch-test = golden.
