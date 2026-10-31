@@ -2,7 +2,8 @@
 
 // Checks regfile_oh.sv against regfile.sv in lockstep, in every mode:
 // one-hot and binary reads with flip-flop storage, and the latch array
-// (LATCH=1) with both read structures. Random writes (including to x0)
+// (LATCH=1) with both read structures, and the FPGA distributed-RAM
+// array (LUTRAM=1). Random writes (including to x0)
 // and random reads, with read addresses often forced equal to the write
 // address so the write-to-read bypass -- or, for the latch array, the
 // transparent-latch path that replaces it -- is exercised every few
@@ -19,7 +20,7 @@ module tb_regfile_oh;
   logic [4:0]  wa = 0, wa_next = 0, ra1 = 0, ra2 = 0;
   logic [31:0] wd = 0;
   logic [31:0] r1_ref, r2_ref;
-  logic [31:0] r1 [4], r2 [4];
+  logic [31:0] r1 [5], r2 [5];
 
   initial forever #5 clk = ~clk;
 
@@ -34,6 +35,14 @@ module tb_regfile_oh;
         .raddr1_i(ra1), .raddr1_oh_i(32'b1 << ra1), .raddr2_i(ra2), .raddr2_oh_i(32'b1 << ra2),
         .rdata1_o(r1[k]), .rdata2_o(r2[k]));
   end
+  // LUTRAM (FPGA) mode: powers up zeroed but is not cleared by a later
+  // reset (see regfile_oh.sv), so it is checked only up to the mid-run
+  // reset.
+  regfile_oh #(.BYPASS_EN(1'b1), .ONEHOT(1'b0), .LATCH(1'b0), .LUTRAM(1'b1)) u_lutram (
+      .clk_i(clk), .rst_ni(rst_n), .we_i(we), .waddr_i(wa), .wdata_i(wd),
+      .we_next_i(we_next), .waddr_next_i(wa_next),
+      .raddr1_i(ra1), .raddr1_oh_i(32'b1 << ra1), .raddr2_i(ra2), .raddr2_oh_i(32'b1 << ra2),
+      .rdata1_o(r1[4]), .rdata2_o(r2[4]));
 
   int errors = 0, checks = 0;
 
@@ -55,7 +64,7 @@ module tb_regfile_oh;
       #7;
       if (rst_n) begin
         checks++;
-        for (int k = 0; k < 4; k++)
+        for (int k = 0; k < ((c < 100000) ? 5 : 4); k++)
           if (r1[k] !== r1_ref || r2[k] !== r2_ref) begin
             if (errors < 20)
               $display("FAIL: mode %0d cycle %0d we=%b wa=%0d ra1=%0d ra2=%0d ref=%h/%h got=%h/%h",

@@ -155,7 +155,9 @@ module core_pipelined #(
     // clocks (latch gate pins arrive ~2.5ns vs ~0.9ns at flops), which
     // cost 0.1-0.5ns of setup (2026-10-29). Needs CTS -balance_levels.
     // Latches also map poorly on FPGA.
-    parameter bit LATCH_RF = 1'b0
+    parameter bit LATCH_RF = 1'b0,
+    // Distributed-RAM register file (stage 3u, regfile_oh.sv): FPGA only.
+    parameter bit LUTRAM_RF = 1'b0
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -534,7 +536,7 @@ module core_pipelined #(
   // latched pipeline register"), not the single-cycle core's unsafe one.
   // regfile_oh.sv (stage 3q): one-hot pre-decoded read when ONEHOT_RF,
   // otherwise regfile.sv's binary read.
-  regfile_oh #(.BYPASS_EN(1'b1), .ONEHOT(ONEHOT_RF), .LATCH(LATCH_RF)) u_regfile (
+  regfile_oh #(.BYPASS_EN(1'b1), .ONEHOT(ONEHOT_RF), .LATCH(LATCH_RF), .LUTRAM(LUTRAM_RF)) u_regfile (
       .clk_i      (clk_i),
       .rst_ni     (rst_ni),
       .we_i       (reg_we_wb),

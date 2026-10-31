@@ -4,7 +4,12 @@
 // convention, run against core_pipelined.sv instead of core.sv. See
 // tb_coremark.sv's own header for the CoreMark/MHz formula and why no
 // real timer is needed.
-module tb_coremark_pipelined;
+module tb_coremark_pipelined #(
+    // 1 = the FPGA build's core parameters (fpga_top_pipelined.sv):
+    // behavioral adders, no keep_hierarchy duplication, distributed-RAM
+    // register file. 0 = the defaults (ASIC). Run with -GFPGA_CFG=1.
+    parameter int FPGA_CFG = 0
+);
 
   localparam int IMEM_WORDS = 'h10000;
   localparam int DMEM_BYTES = 'h10000;
@@ -18,7 +23,10 @@ module tb_coremark_pipelined;
   core_pipelined #(
       .INIT_FILE       ("../sw/coremark/coremark.imem.hex"),
       .IMEM_DEPTH_WORDS(IMEM_WORDS),
-      .DMEM_DEPTH_BYTES(DMEM_BYTES)
+      .DMEM_DEPTH_BYTES(DMEM_BYTES),
+      .FAST_ADDERS     (FPGA_CFG == 0),
+      .DUP_CRITICAL    (FPGA_CFG == 0),
+      .LUTRAM_RF       (FPGA_CFG != 0)
   ) DUT (
       .clk_i (clk),
       .rst_ni(rst_n)

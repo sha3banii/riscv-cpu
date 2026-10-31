@@ -16,7 +16,12 @@
 //          +IMEM_HEX=path/to/test.imem.hex \
 //          +DMEM_HEX=path/to/test.dmem.hex \
 //          +TEST_NAME=I-add-00
-module tb_riscv_arch_test_pipelined;
+module tb_riscv_arch_test_pipelined #(
+    // 1 = the FPGA build's core parameters (fpga_top_pipelined.sv):
+    // behavioral adders, no keep_hierarchy duplication, distributed-RAM
+    // register file. 0 = the defaults (ASIC). Run with -GFPGA_CFG=1.
+    parameter int FPGA_CFG = 0
+);
 
   localparam int IMEM_WORDS = 'h10000;
   localparam int DMEM_BYTES = 'h10000;
@@ -29,7 +34,10 @@ module tb_riscv_arch_test_pipelined;
 
   core_pipelined #(
       .IMEM_DEPTH_WORDS(IMEM_WORDS),
-      .DMEM_DEPTH_BYTES(DMEM_BYTES)
+      .DMEM_DEPTH_BYTES(DMEM_BYTES),
+      .FAST_ADDERS     (FPGA_CFG == 0),
+      .DUP_CRITICAL    (FPGA_CFG == 0),
+      .LUTRAM_RF       (FPGA_CFG != 0)
   ) DUT (
       .clk_i  (clk),
       .rst_ni (rst_n)

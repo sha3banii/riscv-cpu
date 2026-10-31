@@ -50,7 +50,10 @@
 module regfile_oh #(
     parameter bit BYPASS_EN = 1'b1,
     parameter bit ONEHOT    = 1'b1,
-    parameter bit LATCH     = 1'b0
+    parameter bit LATCH     = 1'b0,
+    // LUTRAM=1 (FPGA, stage 3u): storage is an inferred distributed RAM
+    // (Xilinx RAM32M), read asynchronously by address; see below.
+    parameter bit LUTRAM    = 1'b0
 ) (
     input  logic        clk_i,
     input  logic        rst_ni,
@@ -90,7 +93,7 @@ module regfile_oh #(
     end else begin : g_nocg
       assign gclk = 1'b0;
     end
-    rf_word #(.LATCH(LATCH), .ZERO(i == 0)) reg_inst (
+    rf_word #(.LATCH(LATCH), .ZERO(i == 0 || LUTRAM)) reg_inst (
         .clk_i (clk_i),
         .rst_ni(rst_ni),
         .we_i  (wsel[i]),
@@ -98,6 +101,34 @@ module regfile_oh #(
         .d_i   (LATCH ? d_lat : wdata_i),
         .q_o   (reg_out[i])
     );
+  end
+
+  // LUTRAM mode (FPGA, stage 3u). The flop array's read is a 32:1 LUT
+  // mux tree in which every address bit drives ~264 LUTs; on the Arty
+  // A7 that one net was 4.5ns of an 8.7ns critical path (instruction
+  // BRAM -> register read, 2026-10-30). A distributed RAM has the read
+  // decoder built in, so each address bit drives only the RAM32M
+  // primitives' address pins. Same function: x0 is never written and
+  // reads 0, and the write-through bypass is kept below. One
+  // difference, allowed by the ISA: the array powers up zeroed (FPGA
+  // configuration initializes it) but is not cleared again by a later
+  // rst_ni, which nothing depends on -- only x0 has a defined value.
+  // gen_regs above is then a set of empty words, kept so the hierarchy
+  // testbenches peek at exists in every mode (they run the flop mode).
+  /* verilator lint_off UNUSEDSIGNAL */  // unused by the one-hot read
+  logic [31:0] lut_rd1, lut_rd2;
+  /* verilator lint_on UNUSEDSIGNAL */
+  if (LUTRAM) begin : g_lutram
+    logic [31:0] rf_mem [32];
+    initial for (int i = 0; i < 32; i++) rf_mem[i] = 32'b0;
+    always_ff @(posedge clk_i) begin
+      if (we_i && waddr_i != 5'd0) rf_mem[waddr_i] <= wdata_i;
+    end
+    assign lut_rd1 = rf_mem[raddr1_i];
+    assign lut_rd2 = rf_mem[raddr2_i];
+  end else begin : g_no_lutram
+    assign lut_rd1 = 32'b0;
+    assign lut_rd2 = 32'b0;
   end
 
   // The latch array needs no bypass (see header).
@@ -116,8 +147,11 @@ module regfile_oh #(
       end
     end
   end else begin : g_binary
-    assign rdata1_o = (BYP && raddr1_i == waddr_i && we_i && waddr_i != 0) ? wdata_i : reg_out[raddr1_i];
-    assign rdata2_o = (BYP && raddr2_i == waddr_i && we_i && waddr_i != 0) ? wdata_i : reg_out[raddr2_i];
+    logic [31:0] rd1, rd2;
+    assign rd1 = LUTRAM ? lut_rd1 : reg_out[raddr1_i];
+    assign rd2 = LUTRAM ? lut_rd2 : reg_out[raddr2_i];
+    assign rdata1_o = (BYP && raddr1_i == waddr_i && we_i && waddr_i != 0) ? wdata_i : rd1;
+    assign rdata2_o = (BYP && raddr2_i == waddr_i && we_i && waddr_i != 0) ? wdata_i : rd2;
   end
 
 endmodule

@@ -3995,3 +3995,15 @@ Electrical, by corner:
 | FF | 12 (12) | 30 (5) |
 
 Slow-corner slew is unrepaired because design repair only sees RSZ_CORNERS.
+
+## 2026-10-30 — FPGA: distributed-RAM register file (stage 3u)
+
+The FPGA build was blocked: the node-locked Vivado license stopped matching after WSL2 restarted with a new virtual MAC. FlexNet ignores dummy interfaces. The working fix is the licensed MAC on the unused `eth1` (`ip link set eth1 address ...`), made persistent with a `[boot] command=` in `/etc/wsl.conf`. `lmutil` needs the system loader to run (`/lib64/ld-linux-x86-64.so.2 lmutil lmhostid`; its ELF interpreter is the absent `ld-lsb`).
+
+3s on FPGA: +1.129ns at 100MHz (≈113MHz), 1649 LUT / 1513 FF. Critical path: instruction BRAM clock-to-out 2.45ns, then **one 264-fanout rs-field net at 4.5ns**, then the flop regfile's 32:1 LUT/MUXF7/MUXF8 tree.
+
+3u: `regfile_oh.sv` `LUTRAM=1` (core `LUTRAM_RF`, set by `fpga_top_pipelined`) stores registers in an inferred distributed RAM (RAM32M/RAMD32, async read by address), keeping the write-through bypass. It powers up zeroed but is not re-cleared by a later reset (the ISA defines only x0). The ASIC keeps the flop array.
+- Result: **+1.764ns (≈121MHz), 1117 LUT (−32%), 517 FF (−66%)**, 66 LUTs as memory.
+- Next limiters tie: EX forwarding → ALU → `result_mem` (6 levels, 74% route) and BRAM → RAMD32 register read.
+
+Verification: the core testbenches now take `-GFPGA_CFG=1` (the FPGA parameter set: `FAST_ADDERS=0`, `DUP_CRITICAL=0`, `LUTRAM_RF=1`) through `make run VFLAGS=...` and `VFLAGS=... ./run_arch_test_sweep.sh`. This is the first whole-core simulation of the FPGA configuration. CoreMark 1,059,945 cycles and arch-test are identical to the golden in both configurations, and `tb_regfile_oh` covers LUTRAM mode.

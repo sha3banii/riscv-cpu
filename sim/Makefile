@@ -1,5 +1,7 @@
 # Usage: make TB=tb_and_gate
 TB ?= tb_and_gate
+# Extra Verilator flags, e.g. VFLAGS=-GFPGA_CFG=1 for the core testbenches.
+VFLAGS ?=
 
 .PHONY: run wave clean
 
@@ -10,7 +12,7 @@ TB ?= tb_and_gate
 # default. Real issues (e.g. BLKSEQ, SYNCASYNCNET) stay enabled.
 run:
 	verilator --binary --timing --trace -Wall -Wno-DECLFILENAME -Wno-PINMISSING \
-		-I../rtl ../rtl/*.sv $(TB).sv --top-module $(TB)
+		$(VFLAGS) -I../rtl ../rtl/*.sv $(TB).sv --top-module $(TB)
 	./obj_dir/V$(TB)
 
 wave:
