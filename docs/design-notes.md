@@ -4078,3 +4078,13 @@ Limiters at 5ns (best build), all within 0.45ns:
 **CoreMark-sized FPGA build.** `fpga_top_pipelined` now holds CoreMark: `coremark.imem.hex` in a 16KB instruction memory and `coremark.dmem.hex` preloaded into a 16KB data memory. This uses the new `dmem.sv` `INIT_FILE` / core `DMEM_INIT_FILE`. CoreMark is 11.8KB of code; its data plus 8KB stack end ~9.6KB in, and the result/halt words at 0xFFC0–0xFFF8 decode to the top of the smaller memory. Previously the build was basic_test.hex in a 1KB imem with a 64KB dmem (16 RAMB36), which was neither runnable CoreMark nor a realistic Fmax measurement. The CoreMark testbench now preloads through the same parameter and, with FPGA_CFG=1, uses the 16KB/16KB sizes: CoreMark passes, 1,059,945 cycles.
 
 **FPGA predecode registered.** With REG_OUT, the 3s predecode is now computed from the instruction BRAM's second port (same early address) into fabric flops sharing `instr_o`'s hold. Combinationally from `instr_o` it had been three LUT levels on the `pc_d` → imem address path.
+
+## 2026-11-07 — FPGA runs the core at 180MHz from the 100MHz board clock
+
+`fpga_top_pipelined` now generates the core clock with an MMCM (MMCME2_BASE, ×9 / ÷5 from the 100MHz oscillator, VCO 900MHz, **180MHz**; parameters `CLK_MULT`/`CLK_DIV`). Core reset is held until lock, then released through `rst_sync` on the core clock. Lint and simulation see the input clock passed through (`ifdef SYNTHESIS`).
+
+Post-route, real board constraint (10ns input, derived 5.556ns MMCM clock): **setup WNS +0.003ns, hold +0.086ns, pulse width +1.528ns, 0 failing endpoints of 1845** (Vivado slow corner, -1 speed grade, MMCM jitter in the clock uncertainty). Utilization: 1214 LUT, 527 FF, 8 BRAM tiles, 1 MMCM.
+
+With CoreMark preloaded, the image is a complete CoreMark build. Throughput: 0.9434 CoreMark/MHz × 180MHz = **≈170 CoreMark/s**.
+
+Not yet observable on the board: there is no UART, so the score can't be read out. When CoreMark finishes, the core spins at its halt loop, and the LEDs freeze (`pc[11:9]` and the retire heartbeat stop).

@@ -21,21 +21,65 @@
 // direct way to check whether that actually worked: if it did, this
 // shouldn't collapse the same way, since a real BRAM's stored content
 // is opaque to logic optimization regardless of how sparse it is.
-module fpga_top_pipelined (
+module fpga_top_pipelined #(
+    // Core clock from the Arty's 100MHz oscillator through an MMCM:
+    // f_core = 100MHz * CLK_MULT / CLK_DIV, with the VCO (100MHz *
+    // CLK_MULT) kept inside Artix-7 -1's 600-1200MHz range. Default
+    // 9/5 = 180MHz, just under the ~185MHz this core reaches post-route
+    // (2026-11-07), so it closes with margin.
+    /* verilator lint_off UNUSEDPARAM */  // MMCM-only (synthesis branch)
+    parameter int CLK_MULT = 9,
+    parameter int CLK_DIV  = 5
+    /* verilator lint_on UNUSEDPARAM */
+) (
     input  logic clk_i,
     input  logic rst_ni,
     output logic [3:0] led_o
 );
 
+  // Core clock. The MMCM (and its BUFGs) only exist for synthesis;
+  // lint and simulation see the input clock passed through.
+  logic clk_core, mmcm_locked;
+`ifdef SYNTHESIS
+  logic clk_mmcm, clk_fb, clk_fb_buf;
+  MMCME2_BASE #(
+      .CLKIN1_PERIOD   (10.0),
+      .DIVCLK_DIVIDE   (1),
+      .CLKFBOUT_MULT_F (real'(CLK_MULT)),
+      .CLKOUT0_DIVIDE_F(real'(CLK_DIV))
+  ) u_mmcm (
+      .CLKIN1  (clk_i),
+      .CLKFBIN (clk_fb_buf),
+      .CLKFBOUT(clk_fb),
+      .CLKOUT0 (clk_mmcm),
+      .LOCKED  (mmcm_locked),
+      .RST     (1'b0),
+      .PWRDWN  (1'b0),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .CLKFBOUTB(), .CLKOUT0B(), .CLKOUT1(), .CLKOUT1B(), .CLKOUT2(),
+      .CLKOUT2B(), .CLKOUT3(), .CLKOUT3B(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6()
+      /* verilator lint_on PINCONNECTEMPTY */
+  );
+  BUFG u_bufg_fb   (.I(clk_fb),   .O(clk_fb_buf));
+  BUFG u_bufg_core (.I(clk_mmcm), .O(clk_core));
+`else
+  assign clk_core    = clk_i;
+  assign mmcm_locked = 1'b1;
+`endif
+
   logic        retired;
+  /* verilator lint_off UNUSEDSIGNAL */  // only pc[11:9] drives LEDs
   logic [31:0] pc;
+  /* verilator lint_on UNUSEDSIGNAL */
 
   // The board's reset button is asynchronous (and bouncy); the core
   // needs a reset that deasserts synchronously to clk_i.
   logic rst_sync_n;
+  // Reset is held until the MMCM has locked, then released
+  // synchronously to the core clock.
   rst_sync u_rst_sync (
-      .clk_i  (clk_i),
-      .rst_ni (rst_ni),
+      .clk_i  (clk_core),
+      .rst_ni (rst_ni && mmcm_locked),
       .rst_no (rst_sync_n)
   );
 
@@ -59,14 +103,14 @@ module fpga_top_pipelined (
       .LUTRAM_RF(1'b1),        // distributed-RAM register file (RAM32M)
       .IMEM_REG_OUT(1'b1)      // instruction BRAM output register, read a cycle early
   ) u_core (
-      .clk_i     (clk_i),
+      .clk_i     (clk_core),
       .rst_ni    (rst_sync_n),
       .retired_o (retired),
       .pc_o      (pc)
   );
 
   logic [23:0] heartbeat_div;
-  always_ff @(posedge clk_i) begin
+  always_ff @(posedge clk_core) begin
     if (!rst_sync_n) heartbeat_div <= 24'b0;
     else if (retired) heartbeat_div <= heartbeat_div + 24'd1;
   end
