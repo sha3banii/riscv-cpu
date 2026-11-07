@@ -4,7 +4,7 @@
 # meta.substituting_steps.
 import os
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 
 from openlane.steps import Step
 from openlane.steps.openroad import CTS
@@ -24,3 +24,55 @@ class BalancedCTS(CTS):
 
     def get_script_path(self):
         return os.path.join(os.path.dirname(__file__), "cts_balanced.tcl")
+
+
+# --- Electrical (design) repair across all signoff corners -------------
+#
+# OpenLane's resizer steps all optimize against RSZ_CORNERS. Timing
+# repair needs that limited to the corners the clock target applies to
+# (TT for setup, FF for hold); otherwise setup repair chases the slow
+# corner's -5ns at a 5ns clock. But max-slew / max-cap / max-fanout are
+# electrical limits that must hold at every corner, and the slow corner
+# is where slews are worst (694 cell pins over max_transition there,
+# 2026-10-30, against 44 at TT). These two steps are OpenLane's own
+# design-repair steps with their corner list taken from
+# DESIGN_REPAIR_CORNERS instead (falling back to STA_CORNERS).
+from typing import List, Optional
+
+from openlane.config import Variable
+from openlane.steps.openroad import RepairDesignPostGPL, RepairDesignPostGRT
+
+_design_repair_corners = Variable(
+    "DESIGN_REPAIR_CORNERS",
+    Optional[List[str]],
+    "Corners whose libraries electrical design repair (slew/cap/fanout) "
+    "checks against. If unspecified, STA_CORNERS is used.",
+)
+
+
+@Step.factory.register()
+class AllCornerRepairDesignPostGPL(RepairDesignPostGPL):
+    id = "RiscvCpu.AllCornerRepairDesignPostGPL"
+    name = "Repair Design (Post-Global Placement, all corners)"
+    config_vars = RepairDesignPostGPL.config_vars + [_design_repair_corners]
+
+    def run(self, state_in, **kwargs):
+        if self.config["DESIGN_REPAIR_CORNERS"] is None:
+            kwargs["corners_key"] = "STA_CORNERS"
+        else:
+            kwargs["corners_key"] = "DESIGN_REPAIR_CORNERS"
+        return super().run(state_in, **kwargs)
+
+
+@Step.factory.register()
+class AllCornerRepairDesignPostGRT(RepairDesignPostGRT):
+    id = "RiscvCpu.AllCornerRepairDesignPostGRT"
+    name = "Repair Design (Post-Global Routing, all corners)"
+    config_vars = RepairDesignPostGRT.config_vars + [_design_repair_corners]
+
+    def run(self, state_in, **kwargs):
+        if self.config["DESIGN_REPAIR_CORNERS"] is None:
+            kwargs["corners_key"] = "STA_CORNERS"
+        else:
+            kwargs["corners_key"] = "DESIGN_REPAIR_CORNERS"
+        return super().run(state_in, **kwargs)

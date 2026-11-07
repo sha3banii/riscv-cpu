@@ -4018,3 +4018,27 @@ Verification: the core testbenches now take `-GFPGA_CFG=1` (the FPGA parameter s
 - Result at 5ns: WNS −1.286 → **−0.562 (≈180MHz)**, 702 → 111 failing endpoints; 1281 LUT, 551 FF.
 - Remaining limiters: EX forwarding → ALU → `result_mem` (13 levels, −0.56); store data → dmem BRAM DIADI (−0.49); dmem BRAM output → load_fmt → `wdata_wb` (−0.44); `pc_d` → imem address (−0.34, the expected cost).
 - Bit-identical in both configs: CoreMark 1,059,945 cycles, arch-test = golden.
+
+## 2026-10-30 (recorded 2026-11-07) — Electrical repair at every corner (ASIC)
+
+Plugin `asic/flow/openlane_plugin_riscv_cpu` v0.2: `RiscvCpu.AllCornerRepairDesignPostGPL/PostGRT` are OpenLane's design-repair steps with their corners taken from `DESIGN_REPAIR_CORNERS` (default: all STA corners). Timing repair stays on RSZ_CORNERS (TT+FF), while slew/cap/fanout repair sees SS, where slews are worst.
+
+That aborted with RSZ-0090 at SS: the SRAM's pin max_transition (0.04ns) is unreachable. OpenRAM set the pin `max_transition`/`max_capacitance` to the edges of its characterization tables (1.25–40ps, 1.7–27.56fF), so they are not electrical limits. `asic/dmem_sram/macro/relax_lib_limits.py` writes a `.flow.lib` with only those 5 attributes raised to the design limits (0.75ns / 0.2pF), timing tables byte-identical, for implementation only. Standalone signoff STA (`corners.sh`) keeps the original liberty, so the macro pins remain a visible waiver until the macro is re-characterized.
+
+Best config, `config_fp780_mc_erep40.json` (40%/30% slew/cap repair margins):
+
+| Corner | Setup | Hold | Slew pins | Cap pins |
+|---|---|---|---|---|
+| TT | +0.078 | +0.228 | 0 | 61 |
+| SS | −4.957 | +0.727 | 397 | 93 |
+| FF | +0.846 | +0.050 | 0 | 21 |
+
+Route DRC 0; 38 antenna nets.
+
+What did not work:
+- re-running design repair after antenna repair: TT −1.73, 87 antenna nets;
+- lower GRT_ANTENNA_MARGIN (20/10): cap 51/46 but antennas 59/65;
+- max wire length 400/300µm: cap 27→3 but TT −0.31/−1.14;
+- the same plus post-GRT timing repair: TT −0.64 (350µm), −1.00 (300µm).
+
+The remaining cap violators are ~10-load nets about a millimetre long. The fix is a floorplan/placement problem, not a flow setting.
