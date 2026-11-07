@@ -9,7 +9,12 @@
 # its own BRAM primitives -- CLAUDE.md already names it the reference/
 # sign-off tool for exactly these numbers.
 #
-# Usage: vivado -mode batch -source fpga/vivado_synth.tcl -tclargs <top> [period_ns]
+# Usage: vivado -mode batch -source fpga/vivado_synth.tcl -tclargs <top> [period_ns] [strategy]
+#   [strategy], optional: "retime" adds synth_design -retiming. It was
+#   the default until 2026-11-07, when it measured neutral on the 3v
+#   netlist (179.8MHz either way at 5ns) and -35MHz on a one-change
+#   variant of it (148.8 vs 183.8MHz, 802 vs 557 FFs): its register
+#   moves swing badly on small RTL changes.
 #   [period_ns], optional: overrides the board's 10ns (100MHz) clock
 #   constraint, for Fmax exploration -- Vivado stops optimizing once a
 #   constraint is met, so the true limit only shows under a constraint
@@ -33,8 +38,10 @@ set root [file dirname [file dirname [file normalize [info script]]]]
 set rtl "$root/rtl"
 set xdc "$root/fpga/arty_a7_35t.xdc"
 set period [lindex $argv 1]
+set strategy [lindex $argv 2]
 set outdir "$root/fpga/vivado_runs/$top"
 if {$period ne ""} { set outdir "${outdir}_p$period" }
+if {$strategy ne ""} { set outdir "${outdir}_$strategy" }
 
 if {$top eq "fpga_top"} {
     set srcs [list "$rtl/d_ff.sv" "$rtl/alu.sv" "$rtl/decoder.sv" \
@@ -98,7 +105,11 @@ if {$period ne ""} {
 # on this netlist), but route_design accepts it. Guarded with a
 # catch/fallback to HigherDelayCost in case that ever changes.
 if {$top eq "fpga_top_pipelined"} {
-    synth_design -top $top -part $part -directive PerformanceOptimized -retiming
+    if {$strategy eq "retime"} {
+        synth_design -top $top -part $part -directive PerformanceOptimized -retiming
+    } else {
+        synth_design -top $top -part $part -directive PerformanceOptimized
+    }
 
     write_checkpoint -force "$outdir/post_synth.dcp"
     report_utilization -file "$outdir/post_synth_utilization.rpt"

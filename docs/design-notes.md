@@ -4042,3 +4042,26 @@ What did not work:
 - the same plus post-GRT timing repair: TT −0.64 (350µm), −1.00 (300µm).
 
 The remaining cap violators are ~10-load nets about a millimetre long. The fix is a floorplan/placement problem, not a flow setting.
+
+## 2026-11-07 — FPGA: store-data lanes; synthesis retiming off by default
+
+- **Store data:** `dmem.sv`'s per-lane write data is now the minimal byte mux (lane 0 = wdata[7:0]; bytes replicate; halfwords at `off`/`off+1`). Lanes without their byte-enable are never written, so they need no zeroing or gating. Memory contents are identical on every access (byte_we unchanged). Both cores and both configs are bit-identical; the single-cycle core's arch-test is still 39/44.
+- **Measurement noise:** Vivado swings by several MHz on small RTL changes, so comparisons now use several builds.
+
+| RTL / strategy / target | Fmax | FF |
+|---|---|---|
+| 3v, retime, 5.0ns | 179.8 | 551 |
+| 3v, retime, 5.5ns | 181.4 | 517 |
+| 3v, no retime, 5.0ns | 179.8 | 551 |
+| 3w, retime, 5.0ns | 159.3 | 825 |
+| 3w, retime, 5.5ns | 148.8 | 802 |
+| **3w, no retime, 5.0ns** | **183.8** | 557 |
+| 3w, no retime, 4.5ns | 178.8 | 566 |
+
+Synthesis `-retiming` never helped and twice collapsed. It is now opt-in (`strategy=retime`). Store-data change: neutral to slightly positive (~180–184MHz band).
+
+Limiters at 5ns (best build), all within 0.45ns:
+1. EX forwarding → ALU → `result_mem` (−0.44);
+2. dmem BRAM output → load_fmt → `wdata_wb` (−0.35);
+3. forwarding → AGU → dmem address/data/WE (−0.27);
+4. `pc_d` → imem address (−0.20).

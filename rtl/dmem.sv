@@ -85,49 +85,45 @@ module dmem #(
   assign byte_off  = addr_i[1:0];
 
   // Per-lane write enable + data, computed combinationally. A lane not
-  // enabled this cycle simply isn't written — not touching it is what
-  // makes "a byte store must not disturb its neighbors" true, same
-  // requirement the old per-byte-array version had.
+  // enabled this cycle simply isn't written -- not touching it is what
+  // makes "a byte store must not disturb its neighbors" true.
+  //
+  // Enables follow the access table below (crossing accesses write
+  // nothing). Lane DATA does not need to be zeroed or gated, because a
+  // lane without its enable is never written (2026-11-07): each lane
+  // just carries whichever store-data byte it would need for any
+  // enabled case, which is the minimal mux -- lane 0 is always
+  // wdata[7:0]; a byte store replicates wdata[7:0] into every lane; a
+  // halfword puts its low byte at lane `off` and its high byte at
+  // lane `off+1`. This was a case statement over size x offset x we per
+  // lane, on the FPGA's store-data -> BRAM-data-pin critical path.
   logic [3:0] byte_we;
   logic [7:0] wlane0, wlane1, wlane2, wlane3;
+  logic       is_byte, is_half;
+  assign is_byte = size_i == 2'b00;
+  assign is_half = size_i == 2'b01;
   always_comb begin
     byte_we = 4'b0000;
-    wlane0  = 8'b0;
-    wlane1  = 8'b0;
-    wlane2  = 8'b0;
-    wlane3  = 8'b0;
     if (we_i) begin
       case (size_i)
-        2'b00: begin  // byte -- always fits in one word, never crosses
-          case (byte_off)
-            2'd0: begin byte_we = 4'b0001; wlane0 = wdata_i[7:0]; end
-            2'd1: begin byte_we = 4'b0010; wlane1 = wdata_i[7:0]; end
-            2'd2: begin byte_we = 4'b0100; wlane2 = wdata_i[7:0]; end
-            2'd3: begin byte_we = 4'b1000; wlane3 = wdata_i[7:0]; end
-          endcase
-        end
-        2'b01: begin  // halfword -- crosses only at offset 3
-          case (byte_off)
-            2'd0: begin byte_we = 4'b0011; wlane0 = wdata_i[7:0]; wlane1 = wdata_i[15:8]; end
-            2'd1: begin byte_we = 4'b0110; wlane1 = wdata_i[7:0]; wlane2 = wdata_i[15:8]; end
-            2'd2: begin byte_we = 4'b1100; wlane2 = wdata_i[7:0]; wlane3 = wdata_i[15:8]; end
-            2'd3: ;     // crosses a word boundary -- not supported, see header
-          endcase
-        end
-        2'b10: begin  // word -- only fits at offset 0
-          if (byte_off == 2'd0) begin
-            byte_we = 4'b1111;
-            wlane0  = wdata_i[7:0];
-            wlane1  = wdata_i[15:8];
-            wlane2  = wdata_i[23:16];
-            wlane3  = wdata_i[31:24];
-          end
-          // else: crosses a word boundary -- not supported, see header
-        end
-        default: ;  // invalid size; no write
+        2'b00: byte_we = 4'b0001 << byte_off;                 // byte: never crosses
+        2'b01: case (byte_off)                                // halfword: crosses only at offset 3
+                 2'd0: byte_we = 4'b0011;
+                 2'd1: byte_we = 4'b0110;
+                 2'd2: byte_we = 4'b1100;
+                 2'd3: byte_we = 4'b0000;                     // crosses -- not supported, see header
+               endcase
+        2'b10: byte_we = (byte_off == 2'd0) ? 4'b1111 : 4'b0000;  // word: only offset 0
+        default: ;                                            // invalid size; no write
       endcase
     end
   end
+  assign wlane0 = wdata_i[7:0];
+  assign wlane1 = (is_byte || (is_half && byte_off == 2'd1)) ? wdata_i[7:0] : wdata_i[15:8];
+  assign wlane2 = (is_byte || (is_half && byte_off == 2'd2)) ? wdata_i[7:0] :
+                  (is_half && byte_off == 2'd1)               ? wdata_i[15:8] : wdata_i[23:16];
+  assign wlane3 = is_byte                                     ? wdata_i[7:0] :
+                  (is_half && byte_off == 2'd2)               ? wdata_i[15:8] : wdata_i[31:24];
 
   always_ff @(posedge clk_i) begin
     if (byte_we[0]) mem[word_addr][7:0]   <= wlane0;
