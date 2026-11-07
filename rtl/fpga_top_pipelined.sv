@@ -29,7 +29,11 @@ module fpga_top_pipelined #(
     // (2026-11-07), so it closes with margin.
     /* verilator lint_off UNUSEDPARAM */  // MMCM-only (synthesis branch)
     parameter int CLK_MULT = 9,
-    parameter int CLK_DIV  = 5
+    parameter int CLK_DIV  = 5,
+    // 0: no MMCM, core clocked straight from clk_i. Used by Fmax-
+    // exploration builds (vivado_synth.tcl with a target period), whose
+    // override constrains clk_i itself.
+    parameter bit USE_MMCM = 1'b1
     /* verilator lint_on UNUSEDPARAM */
 ) (
     input  logic clk_i,
@@ -41,6 +45,7 @@ module fpga_top_pipelined #(
   // lint and simulation see the input clock passed through.
   logic clk_core, mmcm_locked;
 `ifdef SYNTHESIS
+  if (USE_MMCM) begin : g_mmcm
   logic clk_mmcm, clk_fb, clk_fb_buf;
   MMCME2_BASE #(
       .CLKIN1_PERIOD   (10.0),
@@ -62,6 +67,10 @@ module fpga_top_pipelined #(
   );
   BUFG u_bufg_fb   (.I(clk_fb),   .O(clk_fb_buf));
   BUFG u_bufg_core (.I(clk_mmcm), .O(clk_core));
+  end else begin : g_no_mmcm
+    assign clk_core    = clk_i;
+    assign mmcm_locked = 1'b1;
+  end
 `else
   assign clk_core    = clk_i;
   assign mmcm_locked = 1'b1;

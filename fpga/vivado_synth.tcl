@@ -52,8 +52,14 @@ if {$top eq "fpga_top"} {
                     "$rtl/regfile.sv" "$rtl/imem_pipelined.sv" "$rtl/dmem.sv" \
                     "$rtl/ks_adder.sv" "$rtl/ex_alu.sv" "$rtl/ex_alu_decode.sv" "$rtl/load_fmt.sv" "$rtl/keep_dup.sv" "$rtl/regfile_oh.sv" "$rtl/clk_gate.sv" \
                     "$rtl/core_pipelined.sv" "$rtl/rst_sync.sv" "$rtl/fpga_top_pipelined.sv"]
+} elseif {$top eq "fpga_top_picorv32" || $top eq "fpga_top_picorv32_bs"} {
+    # Same-flow reference build (bench/refcores): PicoRV32 from
+    # ~/tools/refcores with the same 16KB+16KB BRAM memories.
+    set pico [file normalize "~/tools/refcores/picorv32/picorv32.v"]
+    set srcs [list $pico "$root/bench/refcores/picorv32_bram_sys.sv" \
+                   "$rtl/rst_sync.sv" "$root/bench/refcores/fpga_top_picorv32.sv"]
 } else {
-    puts "ERROR: unknown top '$top'. Expected fpga_top or fpga_top_pipelined."
+    puts "ERROR: unknown top '$top'. Expected fpga_top, fpga_top_pipelined, fpga_top_picorv32 or fpga_top_picorv32_bs."
     exit 1
 }
 
@@ -104,11 +110,16 @@ if {$period ne ""} {
 # (a real Vivado inconsistency found earlier this session, still true
 # on this netlist), but route_design accepts it. Guarded with a
 # catch/fallback to HigherDelayCost in case that ever changes.
-if {$top eq "fpga_top_pipelined"} {
+# Exploration builds of fpga_top_pipelined bypass its MMCM: the period
+# override constrains clk_i, which must then be the core clock.
+set generics {}
+if {$top eq "fpga_top_pipelined" && $period ne ""} { set generics [list -generic USE_MMCM=0] }
+
+if {$top ne "fpga_top"} {
     if {$strategy eq "retime"} {
-        synth_design -top $top -part $part -directive PerformanceOptimized -retiming
+        synth_design -top $top -part $part -directive PerformanceOptimized -retiming {*}$generics
     } else {
-        synth_design -top $top -part $part -directive PerformanceOptimized
+        synth_design -top $top -part $part -directive PerformanceOptimized {*}$generics
     }
 
     write_checkpoint -force "$outdir/post_synth.dcp"

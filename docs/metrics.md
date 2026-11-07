@@ -219,3 +219,19 @@ How to read it:
 - **CoreMark:** no RV32I core in this table publishes CoreMark. The 2.30–2.57 VexRiscv numbers are RV32IM with a hardware multiplier, which CoreMark's matrix kernel uses heavily; ours does every multiply in software. A fair CoreMark comparison needs either the M extension here or an RV32I CoreMark run of a reference core.
 - **CLAUDE.md's reference ladder needs correcting.** "PicoRV32 ~0.9" has no CoreMark source in PicoRV32's README, and "VexRiscv small/full ~1.4 / ~3.9" doesn't match VexRiscv's published 2.30–2.57 CoreMark/MHz (full RV32IM; none published for small). These were from memory and should be replaced with sourced figures.
 - **Still to measure for a like-for-like table:** DMIPS/MHz (Dhrystone), and a ≥10s multi-iteration CoreMark run with the compiler version and flags recorded.
+
+## Milestone: same-flow comparison against PicoRV32 — 2026-11-07
+Everything identical except the CPU: this project's CoreMark image (RV32I, GCC -O2, ITERATIONS=1, same `coremark.{imem,dmem}.hex`), the same xc7a35t-1, the same 16KB instruction + 16KB data BRAM, the same Vivado script and strategy, and Fmax exploration targets (best of the targets tried). PicoRV32 is github.com/YosysHQ/picorv32 at ef203c2, configured RV32I (no MUL/DIV/compressed). It gets its look-ahead memory interface, so BRAM reads have zero wait states; it took exactly the same cycles as with an ideal zero-wait memory. Harness: `bench/refcores/` (`tb_coremark_picorv32*.sv`, `picorv32_bram_sys.sv`, `fpga_top_picorv32.sv`); build with `vivado_synth.tcl -tclargs fpga_top_picorv32[_bs] <period>`. CoreMark CRCs match on every core (identical work: 892,501 instructions).
+
+| Core | Cycles | CPI | CoreMark/MHz | Best Fmax (targets) | **CoreMark/s** | LUT | FF | BRAM |
+|---|---|---|---|---|---|---|---|---|
+| **This core** (core_pipelined, FPGA config) | 1,059,945 | 1.19 | **0.943** | 185.3MHz (5.0ns; 178.8 @4.5) | **≈175** | 1266 | 556 | 8 |
+| PicoRV32 default (two-stage shift) | 3,162,222 | 3.54 | 0.316 | 200.3MHz (3.5ns; 193.5 @4.5) | ≈63 | 1061 | 598 | 8 |
+| PicoRV32 BARREL_SHIFTER=1 | 2,730,404 | 3.06 | 0.366 | 189.9MHz (4.5ns; 188.6 @3.5) | ≈70 | 1107 | 588 | 8 |
+
+Reading it:
+- **Throughput:** ~2.5–2.8× PicoRV32's CoreMark/s at similar size (+15–20% LUTs, −5–7% FFs), about 2.6–3× the work per clock at ~93% of its best clock.
+- **Why:** a 5-stage pipeline with forwarding and branch prediction against PicoRV32's non-pipelined, multi-cycle design.
+- **Not compared:** this says nothing about features (PicoRV32 has IRQs, counters, optional MUL/DIV/compressed, trap on misalignment; this core has none of these yet).
+- **CLAUDE.md's "PicoRV32 ~0.9 CoreMark/MHz" is not supported:** measured on identical code it is 0.32–0.37.
+- **Next reference:** VexRiscv, whose published figures are on the fastest speed grade, CPU-only.
