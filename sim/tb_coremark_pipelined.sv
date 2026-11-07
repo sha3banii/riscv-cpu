@@ -11,8 +11,11 @@ module tb_coremark_pipelined #(
     parameter int FPGA_CFG = 0
 );
 
-  localparam int IMEM_WORDS = 'h10000;
-  localparam int DMEM_BYTES = 'h10000;
+  // FPGA_CFG uses fpga_top_pipelined's right-sized memories (16KB each:
+  // CoreMark is 11.8KB of code, and its data + 8KB stack end ~9.6KB into
+  // dmem), which also proves the program fits them.
+  localparam int IMEM_WORDS = (FPGA_CFG != 0) ? 'h1000 : 'h10000;
+  localparam int DMEM_BYTES = (FPGA_CFG != 0) ? 'h4000 : 'h10000;
   localparam int REPORT_INDEX = 'hFFC0;
   localparam int HALT_INDEX   = 'hFFF8;
   localparam logic [31:0] HALT_MAGIC = 32'hC001C0DE;
@@ -24,6 +27,7 @@ module tb_coremark_pipelined #(
       .INIT_FILE       ("../sw/coremark/coremark.imem.hex"),
       .IMEM_DEPTH_WORDS(IMEM_WORDS),
       .DMEM_DEPTH_BYTES(DMEM_BYTES),
+      .DMEM_INIT_FILE  ("../sw/coremark/coremark.dmem.hex"),
       .FAST_ADDERS     (FPGA_CFG == 0),
       .DUP_CRITICAL    (FPGA_CFG == 0),
       .LUTRAM_RF       (FPGA_CFG != 0),
@@ -43,10 +47,11 @@ module tb_coremark_pipelined #(
   // core_portme.c's own COREMARK_HALT_ADDR/COREMARK_REPORT_BASE, both
   // word-aligned, so /4 gives the word index directly.
   logic [31:0] halt_word;
-  assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX/4];
+  // The memories decode addresses modulo their size.
+  assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[(HALT_INDEX % DMEM_BYTES)/4];
 
   function automatic logic [31:0] report_word(int idx);
-    report_word = DUT.gen_dmem_ff.u_dmem.mem[REPORT_INDEX/4 + idx];
+    report_word = DUT.gen_dmem_ff.u_dmem.mem[(REPORT_INDEX % DMEM_BYTES)/4 + idx];
   endfunction
 
   int cycles;
@@ -103,7 +108,8 @@ module tb_coremark_pipelined #(
   /* verilator lint_on BLKSEQ */
 
   initial begin
-    $readmemh("../sw/coremark/coremark.dmem.hex", DUT.gen_dmem_ff.u_dmem.mem);
+    // CoreMark's initialized data is preloaded through DMEM_INIT_FILE --
+    // the same path the FPGA image uses.
 
     rst_n = 0;
     @(posedge clk); #1;

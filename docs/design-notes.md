@@ -4065,3 +4065,16 @@ Limiters at 5ns (best build), all within 0.45ns:
 2. dmem BRAM output → load_fmt → `wdata_wb` (−0.35);
 3. forwarding → AGU → dmem address/data/WE (−0.27);
 4. `pc_d` → imem address (−0.20).
+
+## 2026-11-07 — Reset bug: first instruction executed twice (fixed); CoreMark-sized FPGA memories
+
+**Bug.** In the default (ASIC) configuration, and in the pipelined core since its instruction register became a registered read, **instruction 0 executed twice after reset.**
+- During reset the instruction register keeps loading `mem[pc]` with pc held at 0, so instruction 0 already sits in ID at release, and fetch loads it again from pc = 0 on the same edge.
+- Found by tracing a one-writeback difference between the ASIC and FPGA parameter sets: a per-cycle writeback trace diff showed one extra `x2 = 0x82000` at cycle 3. It was invisible to every test because CoreMark's and arch-test's first instruction (`auipc sp`) is idempotent; a non-idempotent first instruction would have computed a wrong value. The FPGA configuration (BRAM output register) happened not to have it.
+- **Fix:** `id_stale` (registered reset) bubbles the stale ID copy at ID/EX and blocks it from redirecting fetch.
+- **New test** `tb_core_pipelined_reset`: (A) first instruction `addi x1,x1,1`, so x1 must be written exactly twice; (B) first instruction a JAL over an instruction that must never execute. It observes the writeback stream, so it works in both configs. It fails before the fix (x1 written 3 times) and passes after.
+- CoreMark cycles and arch-test cycle counts are unchanged; both configs now retire identically (541,462 writebacks).
+
+**CoreMark-sized FPGA build.** `fpga_top_pipelined` now holds CoreMark: `coremark.imem.hex` in a 16KB instruction memory and `coremark.dmem.hex` preloaded into a 16KB data memory. This uses the new `dmem.sv` `INIT_FILE` / core `DMEM_INIT_FILE`. CoreMark is 11.8KB of code; its data plus 8KB stack end ~9.6KB in, and the result/halt words at 0xFFC0–0xFFF8 decode to the top of the smaller memory. Previously the build was basic_test.hex in a 1KB imem with a 64KB dmem (16 RAMB36), which was neither runnable CoreMark nor a realistic Fmax measurement. The CoreMark testbench now preloads through the same parameter and, with FPGA_CFG=1, uses the 16KB/16KB sizes: CoreMark passes, 1,059,945 cycles.
+
+**FPGA predecode registered.** With REG_OUT, the 3s predecode is now computed from the instruction BRAM's second port (same early address) into fabric flops sharing `instr_o`'s hold. Combinationally from `instr_o` it had been three LUT levels on the `pc_d` → imem address path.

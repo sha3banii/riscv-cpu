@@ -131,6 +131,9 @@ module core_pipelined #(
     // Only used with USE_SRAM_DMEM=0 -- dmem_sram.sv has no depth
     // parameter at all; its capacity is fixed by the real macro.
     parameter int DMEM_DEPTH_BYTES = 1024,
+    // Only used with USE_SRAM_DMEM=0: optional data-memory init image
+    // (dmem.sv INIT_FILE), e.g. CoreMark's .rodata/.data on the FPGA.
+    parameter     DMEM_INIT_FILE = "",
     // EX-stage adder implementation (ks_adder.sv): 1 = Kogge-Stone
     // prefix network, preserved through ABC with keep -- the ASIC choice;
     // 0 = plain `+`, which Vivado maps to the dedicated carry chain, the
@@ -264,6 +267,17 @@ module core_pipelined #(
   // real JALR events are the standard `ret` idiom).
   logic        ras_predict_id;
   logic [2:0]  pd_id;   // {any, ret, jal}: imem_pipelined's predecode (stage 3s)
+  // id_stale (2026-11-07): set for the first cycle after reset. During
+  // reset the instruction register keeps loading mem[pc] with pc held at
+  // 0, so instruction 0 already sits in ID when reset releases -- and
+  // fetch loads it again from pc = 0 on the same edge. Without this, the
+  // first instruction executed twice (found as one extra writeback in a
+  // per-cycle writeback trace diff between the ASIC and FPGA parameter
+  // sets; harmless for CoreMark's idempotent `auipc sp`, wrong for any
+  // first instruction that isn't idempotent). The stale copy is bubbled
+  // at ID/EX and may not redirect fetch.
+  logic        id_stale;
+  always_ff @(posedge clk_i) id_stale <= !rst_ni;
   logic [31:0] ras_target_id;
   // load_use_stall: declared here (forward reference, same convention
   // as predict_redirect_id/ras_predict_id above), computed below once
@@ -371,7 +385,9 @@ module core_pipelined #(
   // instruction (pd_id, imem_pipelined.sv) -- identical to jal_id,
   // branch_id && predict_taken_id and ras_predict_id -- so this select
   // path starts from flops.
-  assign predict_redirect_raw = pd_id[2] && !(flush_d || flush_d2 || predict_redirect_id_d);
+  // id_stale: ID holds no valid instruction in the first cycle after
+  // reset (see its declaration), so it must not redirect fetch either.
+  assign predict_redirect_raw = pd_id[2] && !(flush_d || flush_d2 || predict_redirect_id_d || id_stale);
   assign predict_redirect_id  = predict_redirect_raw && !load_use_stall;
   assign pc_we   = flush_d || !load_use_stall;
   assign pc_next = flush_d ? pc_redirect_target_d :
@@ -783,7 +799,7 @@ module core_pipelined #(
   logic ex_killed;
 
   always_ff @(posedge clk_i) begin
-    if (!rst_ni || flush_d || flush_d2 || predict_redirect_id_d || load_use_stall) begin
+    if (!rst_ni || id_stale || flush_d || flush_d2 || predict_redirect_id_d || load_use_stall) begin
       reg_we_ex_q      <= 1'b0;
       mem_write_ex_q   <= 1'b0;
       jal_ex_q         <= 1'b0;
@@ -1174,7 +1190,7 @@ module core_pipelined #(
           .rdata_word_o(dmem_word_mem)
       );
     end else begin : gen_dmem_ff
-      dmem #(.DEPTH_BYTES(DMEM_DEPTH_BYTES)) u_dmem (
+      dmem #(.DEPTH_BYTES(DMEM_DEPTH_BYTES), .INIT_FILE(DMEM_INIT_FILE)) u_dmem (
           .clk_i       (clk_i),
           .addr_i      (agu_sum_ex),
           .we_i        (mem_write_ex),

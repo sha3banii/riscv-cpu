@@ -149,7 +149,25 @@ module imem_pipelined #(
     assign rs_hz_o  = instr_o[24:15];
     assign rs1_oh_o = 32'b1 << instr_o[19:15];
     assign rs2_oh_o = 32'b1 << instr_o[24:20];
-    assign pd_o     = predecode(instr_o);
+    if (REG_OUT) begin : g_pd_reg
+      // FPGA, REG_OUT (2026-11-07): predecode into fabric flops from the
+      // BRAM's second read port at the same early address, so pc_d's
+      // selects start from flops here too (combinationally from instr_o
+      // they were three LUT levels on the FPGA's pc_d -> BRAM-address
+      // path). The second port has no output register, so its data has
+      // the whole cycle to get through predecode. pd_lat(t) holds
+      // mem[addr(t)], exactly what instr_o loads at the same edge, and
+      // the flop shares instr_o's hold.
+      logic [31:0] pd_lat;
+      always_ff @(posedge clk_i) begin
+        pd_lat <= mem[addr_next_i[ADDR_BITS+1:2]];
+      end
+      always_ff @(posedge clk_i) begin
+        if (!hold_i) pd_o <= predecode(pd_lat);
+      end
+    end else begin : g_pd_comb
+      assign pd_o = predecode(instr_o);
+    end
   end
 
 endmodule

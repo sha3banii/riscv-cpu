@@ -43,8 +43,16 @@ module fpga_top_pipelined (
   // instantiation -- symbiflow_synth's working directory isn't this
   // repo.
   core_pipelined #(
-      .INIT_FILE("/home/faisal/projects/riscv-cpu/sim/progs/basic_test.hex"),
-      .DMEM_DEPTH_BYTES(65536),
+      // CoreMark, with memories sized to what it needs (2026-11-07): 16KB
+      // instruction memory (11.8KB of code) and 16KB data memory (its
+      // data + 8KB stack end ~9.6KB in; the result/halt words land at the
+      // top). Previously basic_test.hex in a 1KB imem with a 64KB dmem,
+      // which was neither CoreMark-capable nor a realistic Fmax
+      // measurement (16 RAMB36s of dmem spread across the device).
+      .INIT_FILE("/home/faisal/projects/riscv-cpu/sw/coremark/coremark.imem.hex"),
+      .IMEM_DEPTH_WORDS(4096),
+      .DMEM_DEPTH_BYTES(16384),
+      .DMEM_INIT_FILE("/home/faisal/projects/riscv-cpu/sw/coremark/coremark.dmem.hex"),
       .FAST_ADDERS(1'b0),      // Vivado's CARRY4 chain beats a LUT prefix network
       .DUP_CRITICAL(1'b0),     // instr register lives in the BRAM; Vivado replicates itself
       .LATCH_RF(1'b0),         // latches map poorly on FPGA

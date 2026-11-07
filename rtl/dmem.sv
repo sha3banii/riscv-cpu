@@ -55,7 +55,10 @@
 // 01=halfword, 10=word) — no translation needed, LB/LH/LW's funct3
 // already happens to encode size in exactly this way.
 module dmem #(
-    parameter int DEPTH_BYTES = 1024  // must be a multiple of 4
+    parameter int DEPTH_BYTES = 1024, // must be a multiple of 4
+    // Optional $readmemh image (one 32-bit word per line), e.g. a
+    // program's initialized data for an FPGA build that has no loader.
+    parameter     INIT_FILE   = ""
 ) (
     input  logic        clk_i,
     /* verilator lint_off UNUSEDSIGNAL */
@@ -78,6 +81,10 @@ module dmem #(
   localparam int WORD_BITS   = $clog2(DEPTH_WORDS);
 
   logic [31:0] mem [0:DEPTH_WORDS-1];
+
+  initial begin
+    if (INIT_FILE != "") $readmemh(INIT_FILE, mem);
+  end
 
   logic [WORD_BITS-1:0] word_addr;
   logic [1:0]           byte_off;
