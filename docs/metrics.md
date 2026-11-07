@@ -192,3 +192,30 @@ CoreMark/MHz:   0.962191 -> 0.943445 (-2.0%, real IPC cost: 20,650 load_use_stal
 CoreMark/sec (Fmax x CoreMark/MHz): 70.46 -> 82.43 (+17.0% -- the Fmax gain dominates the small IPC cost by a wide margin).
 ASIC (OpenLane/sky130): re-measured at the same CLOCK_PERIOD=29 that closed cleanly before -- still closes cleanly (no setup/hold violations, LVS passes). A real DRC/antenna anomaly found and flagged (Magic DRC 2.8M errors vs KLayout DRC's 0 on the identical GDS, 53 antenna violations vs. the previously-documented 2) -- looks like a tool/rule-deck issue given the two independent checkers disagree this starkly on the same geometry, not investigated further this round.
 Notes: The real fix is a targeted one-cycle load-use stall (core_pipelined.sv's first data-hazard stall, despite stage 3a's "forwarding replaces stalling entirely") -- removes the 0-cycle load-use MEM-stage forwarding bypass that carried dmem's own BRAM read latency combinationally into the PC register, dmem's own write-enable decode, and several ID/EX control registers' reset term, all at once. Three additional, independent, zero-RTL-risk synthesis-strategy wins (extra phys_opt_design retiming iterations, synth_design's own -retiming flag) added on top for free. Two experiments tried and reverted after real measurement showed a net regression despite sound logic (predict_redirect_id's raw-flush gating, a dedicated BEQ/BNE equality comparator) -- both are documented in design-notes.md as a real lesson about this FPGA's placement sensitivity, not silently dropped. A third avenue (moving branch/JALR misprediction detection to the MEM stage) was analyzed cycle-by-cycle and found to have a fundamental IPC-destroying flaw before any code was written -- also documented, not implemented. Still well short of the user's 200MHz floor; current critical path (u_core/rd_wb_reg -> u_core/ras_predict_ex_reg's reset pin) is the same general "ALU result -> flush -> wide reset-pin fanout" family, now structurally hard to shrink further without either accepting a bigger IPC cost or a properly-designed pipeline restructure (not attempted this round, given the risk of a rushed one).
+
+## Milestone: FPGA 180MHz on the board clock; verified comparison against published cores — 2026-11-07
+Correctness:    riscv-arch-test 39/44 (by design, see CLAUDE.md), identical cycle counts in both the ASIC and FPGA parameter sets; CoreMark CRCs match; new reset regression test (first instruction executed exactly once).
+CoreMark/MHz:   **0.943** (core_pipelined, RV32I, no M extension, GCC -O2, ITERATIONS=1: 1,059,945 cycles; one iteration includes startup, so this slightly understates a ≥10s official run).
+Fmax (FPGA):    **180MHz on the Arty A7-35T (xc7a35t, -1 speed grade)**: MMCM from the 100MHz board clock, post-route WNS +0.003ns / WHS +0.086ns. The best exploration build reached ~185MHz.
+CoreMark/s:     **≈170** (0.943 × 180).
+LUT / FF / BRAM: **1214 LUT, 527 FF, 8 BRAM tiles** for the whole CoreMark system: core, 16KB instruction memory, 16KB data memory, MMCM.
+Fmax (ASIC):    sky130 hd: 200MHz typical (+0.078ns), ≈100MHz slow corner, hold clean at all corners (see design-notes).
+
+### Published reference points (read from the projects' own READMEs, 2026-11-07)
+| Core / config | ISA | CoreMark/MHz | DMIPS/MHz | Artix-7 Fmax | LUT / FF | Measured how |
+|---|---|---|---|---|---|---|
+| **This core** | RV32I | **0.943** | not measured | **180MHz (-1)** | 1214 / 527 (incl. memories) | full system, Vivado post-route, slowest speed grade |
+| VexRiscv small and productive | RV32I | not published | 0.82 | 232MHz | 816 / 534 | CPU only, **fastest speed grade**, unattainable clock constraint |
+| VexRiscv small (no bypass) | RV32I | not published | 0.52 | 240–243MHz | 504–556 / 505–566 | same |
+| VexRiscv full no cache | RV32IM | 2.30 | 1.21 | 216MHz | 1418 / 949 | same |
+| VexRiscv full (4KB I$/D$) | RV32IM | 2.30 | 1.21 | 199MHz | 1840 / 1158 | same |
+| VexRiscv full max perf (8KB I$/D$) | RV32IM | 2.57 | 1.38 | 200MHz | 1935 / 1216 | same |
+| PicoRV32 (regular) | RV32I(+opts) | **not published** | 0.516 (with fast MUL/DIV/barrel shifter; CPI ≈ 4.1) | no Artix-7 figure; 416MHz Kintex-7 -2 (`picorv32_axi`, TWO_CYCLE_ALU) | 917 / 583 (device unspecified) | Vivado 2017.3 |
+
+Sources: https://github.com/SpinalHDL/VexRiscv, https://github.com/YosysHQ/picorv32 (README).
+
+How to read it:
+- **Speed grade:** VexRiscv's Artix-7 figures are on the fastest grade (-3); ours is on -1, typically ~20–25% slower silicon. They also synthesize the CPU alone, while ours includes the memories and the 16KB BRAM fetch path. Scaled to -1, the comparable RV32I VexRiscv configurations land in roughly the same ~175–190MHz range as ours (an estimate, not a measurement).
+- **CoreMark:** no RV32I core in this table publishes CoreMark. The 2.30–2.57 VexRiscv numbers are RV32IM with a hardware multiplier, which CoreMark's matrix kernel uses heavily; ours does every multiply in software. A fair CoreMark comparison needs either the M extension here or an RV32I CoreMark run of a reference core.
+- **CLAUDE.md's reference ladder needs correcting.** "PicoRV32 ~0.9" has no CoreMark source in PicoRV32's README, and "VexRiscv small/full ~1.4 / ~3.9" doesn't match VexRiscv's published 2.30–2.57 CoreMark/MHz (full RV32IM; none published for small). These were from memory and should be replaced with sourced figures.
+- **Still to measure for a like-for-like table:** DMIPS/MHz (Dhrystone), and a ≥10s multi-iteration CoreMark run with the compiler version and flags recorded.
