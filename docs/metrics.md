@@ -235,3 +235,20 @@ Reading it:
 - **Not compared:** this says nothing about features (PicoRV32 has IRQs, counters, optional MUL/DIV/compressed, trap on misalignment; this core has none of these yet).
 - **CLAUDE.md's "PicoRV32 ~0.9 CoreMark/MHz" is not supported:** measured on identical code it is 0.32–0.37.
 - **Next reference:** VexRiscv, whose published figures are on the fastest speed grade, CPU-only.
+
+### Same-flow comparison, continued: VexRiscv — 2026-11-07
+VexRiscv (github.com/SpinalHDL/VexRiscv at baf7dc8, SpinalHDL 1.13.0), Verilog generated with its own `vexriscv.demo.GenSmallAndProductive` (RV32I, full bypassing, the closest like-for-like). Generation recipe: `nix shell nixpkgs#sbt nixpkgs#jdk17 -c bash -c 'sbt -java-home "<jdk17 home>" -batch "runMain vexriscv.demo.GenSmallAndProductive"'`. The `-java-home` matters: nixpkgs' sbt runs on Java 21, which VexRiscv's pinned sbt 1.6.0 cannot load.
+
+VexRiscv's simple buses connect to the same two 16KB BRAMs (`bench/refcores/vexriscv_bram_sys.sv`): commands are always accepted and responses come from the registered BRAM read one cycle later, the timing those buses are designed for. Same CoreMark image, CRCs match, same xc7a35t-1, same Vivado script, best of three targets.
+
+| Core | Cycles | CoreMark/MHz | Best Fmax (targets 4.0 / 4.5 / 5.0ns) | **CoreMark/s** | LUT | FF | BRAM tiles |
+|---|---|---|---|---|---|---|---|
+| **This core** | 1,059,945 | **0.943** | 185.3MHz | **≈175** | 1266 | 556 | 8 |
+| VexRiscv SmallAndProductive | 1,590,158 | 0.629 | 169.0MHz (163.5 / 169.0 / 158.9) | ≈106 | 970 | 591 | 9 (regfile in 2 RAMB18) |
+| PicoRV32 (barrel shifter) | 2,730,404 | 0.366 | 189.9MHz | ≈70 | 1107 | 588 | 8 |
+| PicoRV32 (default) | 3,162,222 | 0.316 | 200.3MHz | ≈63 | 1061 | 598 | 8 |
+
+Reading it:
+- **Against VexRiscv's closest RV32I configuration:** ~1.5× its work per clock and ~10% higher Fmax, ≈1.65× its CoreMark/s, for ~30% more LUTs (1266 vs 970) and ~6% fewer FFs.
+- **Cross-check of published figures:** VexRiscv's own 232MHz for this configuration is CPU-only on the fastest speed grade. On -1 with memories it reaches 169MHz, which is consistent with a ~25% speed-grade gap and supports the earlier estimate.
+- **Pending:** VexRiscv's highest-performance uncached configuration (GenNoCacheNoMmuMaxPerf, dynamic branch prediction).

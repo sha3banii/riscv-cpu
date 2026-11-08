@@ -58,8 +58,15 @@ if {$top eq "fpga_top"} {
     set pico [file normalize "~/tools/refcores/picorv32/picorv32.v"]
     set srcs [list $pico "$root/bench/refcores/picorv32_bram_sys.sv" \
                    "$rtl/rst_sync.sv" "$root/bench/refcores/fpga_top_picorv32.sv"]
+} elseif {$top eq "fpga_top_vexriscv_sp" || $top eq "fpga_top_vexriscv_mp"} {
+    # Same-flow reference build (bench/refcores): a generated VexRiscv
+    # configuration from ~/tools/refcores/VexRiscv with the same BRAMs.
+    set vexcfg [expr {$top eq "fpga_top_vexriscv_sp" ? "SmallAndProductive" : "NoCacheNoMmuMaxPerf"}]
+    set vex [file normalize "~/tools/refcores/VexRiscv/VexRiscv_$vexcfg.v"]
+    set srcs [list $vex "$root/bench/refcores/vexriscv_bram_sys.sv" \
+                   "$rtl/rst_sync.sv" "$root/bench/refcores/fpga_top_vexriscv.sv"]
 } else {
-    puts "ERROR: unknown top '$top'. Expected fpga_top, fpga_top_pipelined, fpga_top_picorv32 or fpga_top_picorv32_bs."
+    puts "ERROR: unknown top '$top'. Expected fpga_top, fpga_top_pipelined, fpga_top_picorv32[_bs] or fpga_top_vexriscv_sp/_mp."
     exit 1
 }
 
