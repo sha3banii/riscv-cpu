@@ -4088,3 +4088,23 @@ Post-route, real board constraint (10ns input, derived 5.556ns MMCM clock): **se
 With CoreMark preloaded, the image is a complete CoreMark build. Throughput: 0.9434 CoreMark/MHz × 180MHz = **≈170 CoreMark/s**.
 
 Not yet observable on the board: there is no UART, so the score can't be read out. When CoreMark finishes, the core spins at its halt loop, and the LEDs freeze (`pc[11:9]` and the retire heartbeat stop).
+
+## 2026-11-08 — Golden-model co-simulation against Sail
+
+`bench/cosim/` compares core_pipelined's **architectural trace** with **Sail**, the official executable RISC-V specification and riscv-arch-test's reference model (`~/tools/riscv-sail`; Spike is not installed).
+- **Our side** (`tb_cosim_core.sv`): every register writeback, logged at WB where it is in program order and x0 never appears, and every store as issued in EX (killed instructions never issue), with value masked to size.
+- **Sail's side:** `--trace-instr --trace-gpr --trace-mem`, reduced to the same two streams by `compare_traces.py`, which reports the first divergence with Sail's instruction index, PC and disassembly.
+- **Memory map:** `make_sail_config.py` derives Sail's config from its default RV32 configuration with our map: RAM 0x0–0x3FFFF and 0x80000–0x8FFFF, Sail's own RAM attributes, its ROM at 0x1000 dropped.
+- **Stop address:** Sail stops at the ELF's `self_loop_pass` symbol (riscv-arch-test) or else the last self-loop (CoreMark's `portable_fini` loop). The first attempt stopped at the *last* self-loop for arch tests too, which is `self_loop_fail`, so passing runs never stopped.
+- **Usage:** `run_cosim.sh [FPGA_CFG] [elf imem dmem]` for one program (default CoreMark); `run_cosim_arch.sh [FPGA_CFG]` for the arch-test sweep (one Verilator build; programs passed by plusarg, loaded at 1ns to avoid the time-zero `$readmemh` race).
+
+**Results**
+- **CoreMark:** 527,033 register writes and 16,184 stores match Sail exactly, in both parameter sets.
+- **riscv-arch-test:** 39/44 match exactly in both parameter sets, with identical divergences. The 5 divergences are exactly the Misalign tests, each at its first word-crossing access:
+  - `lh/lhu x, 0x3(..)` and `lw x, 0x1(..)` return 0 where Sail returns the crossing data;
+  - crossing `sh/sw` are not performed, so the next load of that word differs.
+
+  That is the documented scope decision (CLAUDE.md), now shown by the golden model to be the *only* behavioral difference on these programs.
+- **The checker catches real bugs.** Run on `af66d2b` (before the reset fix), it diverges at register-write #1: Sail `addi x2,x2,0x570` (pc 0x4) → `x2=0x82570`, while the core repeats instruction 0's `x2=0x82000`. That bug had been invisible to every directed test, CoreMark's CRCs and arch-test signatures.
+
+**Limits:** compares register and store streams, not loads, CSRs or timing; no traps/CSRs exist yet. Programs must follow this project's memory map. Next: random instruction streams (e.g. riscv-dv) through the same comparator.
