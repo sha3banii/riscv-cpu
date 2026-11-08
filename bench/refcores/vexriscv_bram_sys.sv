@@ -28,16 +28,27 @@ module vexriscv_bram_sys #(
   logic [31:0] dbus_addr, dbus_wdata, dbus_rdata;
   logic [1:0]  dbus_size;
 
+  // Define VEX_HAS_DEBUG for configurations that include VexRiscv's
+  // debug plugin (e.g. GenNoCacheNoMmuMaxPerf): their debug bus and
+  // debugReset are tied off. A define rather than a generate branch,
+  // because simulators check port names in untaken branches too.
+  /* verilator lint_off PINCONNECTEMPTY */
   VexRiscv u_cpu (
       .iBus_cmd_valid(ibus_cmd_valid), .iBus_cmd_ready(1'b1), .iBus_cmd_payload_pc(ibus_pc),
       .iBus_rsp_valid(ibus_rsp_valid), .iBus_rsp_payload_error(1'b0), .iBus_rsp_payload_inst(ibus_inst),
       .timerInterrupt(1'b0), .externalInterrupt(1'b0), .softwareInterrupt(1'b0),
+`ifdef VEX_HAS_DEBUG
+      .debug_bus_cmd_valid(1'b0), .debug_bus_cmd_ready(), .debug_bus_cmd_payload_wr(1'b0),
+      .debug_bus_cmd_payload_address(8'b0), .debug_bus_cmd_payload_data(32'b0),
+      .debug_bus_rsp_data(), .debug_resetOut(), .debugReset(!resetn),
+`endif
       .dBus_cmd_valid(dbus_cmd_valid), .dBus_cmd_ready(1'b1), .dBus_cmd_payload_wr(dbus_wr),
       .dBus_cmd_payload_mask(dbus_mask), .dBus_cmd_payload_address(dbus_addr),
       .dBus_cmd_payload_data(dbus_wdata), .dBus_cmd_payload_size(dbus_size),
       .dBus_rsp_ready(dbus_rsp_ready), .dBus_rsp_error(1'b0), .dBus_rsp_data(dbus_rdata),
       .clk(clk), .reset(!resetn)
   );
+  /* verilator lint_on PINCONNECTEMPTY */
 
   logic [31:0] imem [0:4095];
   logic [31:0] dmem [0:4095];

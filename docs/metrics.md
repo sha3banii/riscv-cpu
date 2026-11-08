@@ -252,3 +252,24 @@ Reading it:
 - **Against VexRiscv's closest RV32I configuration:** ~1.5× its work per clock and ~10% higher Fmax, ≈1.65× its CoreMark/s, for ~30% more LUTs (1266 vs 970) and ~6% fewer FFs.
 - **Cross-check of published figures:** VexRiscv's own 232MHz for this configuration is CPU-only on the fastest speed grade. On -1 with memories it reaches 169MHz, which is consistent with a ~25% speed-grade gap and supports the earlier estimate.
 - **Pending:** VexRiscv's highest-performance uncached configuration (GenNoCacheNoMmuMaxPerf, dynamic branch prediction).
+
+### Same-flow comparison, completed: VexRiscv NoCacheNoMmuMaxPerf — 2026-11-07
+`vexriscv.demo.GenNoCacheNoMmuMaxPerf` is VexRiscv's highest-performance configuration without caches: dynamic branch prediction, single-cycle barrel shifter, hardware MUL/DIV, CSRs and a debug plugin (tied off via `VEX_HAS_DEBUG`). It runs the same RV32I CoreMark image (CRCs match), so its multiplier and divider are present in its area but never exercised. Same BRAMs, part, Vivado script; best of three targets.
+
+**Final same-flow table** (identical binary, xc7a35t-1, 16KB+16KB BRAM, same Vivado script):
+
+| Core | Cycles | CoreMark/MHz | Best Fmax | **CoreMark/s** | LUT | FF | BRAM | DSP |
+|---|---|---|---|---|---|---|---|---|
+| **This core** | 1,059,945 | 0.943 | **185.3MHz** | **≈175** | **1266** | **556** | 8 | 0 |
+| VexRiscv NoCacheNoMmuMaxPerf | 1,017,094 | **0.983** | 155.0MHz (150.7 / 147.9 / 155.0 at 4.0 / 4.5 / 5.0ns) | ≈152 | 1682 | 1050 | 10 | 4 |
+| VexRiscv SmallAndProductive | 1,590,158 | 0.629 | 169.0MHz | ≈106 | 970 | 591 | 9 | 0 |
+| PicoRV32 (barrel shifter) | 2,730,404 | 0.366 | 189.9MHz | ≈70 | 1107 | 588 | 8 | 0 |
+| PicoRV32 (default) | 3,162,222 | 0.316 | 200.3MHz | ≈63 | 1061 | 598 | 8 | 0 |
+
+Reading it:
+- **Against VexRiscv's best uncached configuration**, the strongest reference here: it does ~4% more work per clock (dynamic branch prediction against our static backward-taken + RAS). We clock ~20% higher, giving **≈1.15× its CoreMark/s with 25% fewer LUTs and about half the FFs**.
+  - Its area includes MUL/DIV, CSRs and debug, which this core doesn't have and which RV32I CoreMark doesn't use, so part of the area gap is features.
+- **Against the area-matched VexRiscv (SmallAndProductive):** ≈1.65× the CoreMark/s for ~30% more LUTs.
+- **Against PicoRV32:** ≈2.5–2.8×.
+- **IPC:** branch prediction is where VexRiscv MaxPerf wins per clock. A dynamic predictor is the obvious IPC lever if we ever want it.
+- **Conclusion:** the pipeline is competitive with the best-known open-source RV32 core of this class on identical terms. The gaps are features (CSRs/traps/interrupts, M extension, debug), not microarchitecture quality.

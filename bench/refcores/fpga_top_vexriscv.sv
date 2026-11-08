@@ -5,7 +5,7 @@
 // generated VexRiscv configuration is inside is chosen by the build
 // script (fpga/vivado_synth.tcl), by top name:
 //   fpga_top_vexriscv_sp: GenSmallAndProductive (RV32I, bypassed)
-//   fpga_top_vexriscv_mp: GenNoCacheNoMmuMaxPerf
+//   fpga_top_vexriscv_mp: GenNoCacheNoMmuMaxPerf (built with VEX_HAS_DEBUG)
 module fpga_top_vexriscv (
     input  logic       clk_i,
     input  logic       rst_ni,

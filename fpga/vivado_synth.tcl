@@ -121,6 +121,8 @@ if {$period ne ""} {
 # override constrains clk_i, which must then be the core clock.
 set generics {}
 if {$top eq "fpga_top_pipelined" && $period ne ""} { set generics [list -generic USE_MMCM=0] }
+# VexRiscv configurations with the debug plugin (bench/refcores/vexriscv_bram_sys.sv).
+if {$top eq "fpga_top_vexriscv_mp"} { lappend generics -verilog_define VEX_HAS_DEBUG }
 
 if {$top ne "fpga_top"} {
     if {$strategy eq "retime"} {
