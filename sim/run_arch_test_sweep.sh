@@ -23,7 +23,7 @@ mkdir -p "$SWEEP_DIR"
 echo "Building $TB..."
 verilator --binary --timing --trace -Wall -Wno-DECLFILENAME -Wno-PINMISSING \
   ${VFLAGS:-} -I../rtl ../rtl/*.sv "$TB.sv" --top-module "$TB" \
-  >/tmp/arch_test_sweep_build.log 2>&1 || { cat /tmp/arch_test_sweep_build.log; exit 1; }
+  >${BUILD_LOG:-/tmp/arch_test_sweep_build.log} 2>&1 || { cat /tmp/arch_test_sweep_build.log; exit 1; }
 
 BIN="./obj_dir/V$TB"
 RESULTS_FILE="$SWEEP_DIR/results.txt"

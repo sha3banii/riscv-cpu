@@ -21,11 +21,7 @@
 // Deliberately NOT the eventual Caravel user_project_wrapper, same as
 // asic_core_top.sv -- this is about getting a real baseline resource/
 // timing number for the pipelined core itself, nothing more.
-module asic_core_pipelined_top #(
-    // Passed through to core_pipelined (latch-based register file); set
-    // per run with OpenLane's SYNTH_PARAMETERS.
-    parameter bit LATCH_RF = 1'b0
-) (
+module asic_core_pipelined_top (
     input  logic        clk_i,
     input  logic        rst_ni,
     output logic        retired_o,
@@ -43,8 +39,7 @@ module asic_core_pipelined_top #(
 
   core_pipelined #(
       .INIT_FILE     ("/home/faisal/projects/riscv-cpu/sim/progs/diverse_opcodes.hex"),
-      .USE_SRAM_DMEM (1),
-      .LATCH_RF      (LATCH_RF)
+      .USE_SRAM_DMEM (1)
   ) u_core (
       .clk_i     (clk_i),
       .rst_ni    (rst_sync_n),

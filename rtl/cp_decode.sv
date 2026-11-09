@@ -1,0 +1,271 @@
+`timescale 1ns / 1ps
+
+// core_pipelined decode stage (ID) and the ID/EX register.
+//
+// Besides decoding, ID precomputes as much of EX's work as it can, so EX
+// starts from flops:
+//   * forwarding selects: which bypass (EX/MEM or MEM/WB) each operand
+//     will need, compared here against the instructions now in EX and MEM
+//     -- exact, because EX->MEM->WB always advance -- and resolved to a
+//     one-hot choice, with the register-file value zeroed when a bypass
+//     applies, so EX forwards with a single AND-OR;
+//   * the one-hot ALU result select (ex_alu_decode) and branch-compare
+//     type, and ALU operand B's imm-or-rs2 choice;
+//   * the static branch prediction: backward branches predicted taken.
+//
+// Hazards:
+//   * load_use_stall: the instruction in ID needs the result of a load
+//     now in EX. It is held in ID one cycle (a bubble enters EX) and then
+//     forwards the loaded value from WB -- there is no MEM-stage load
+//     bypass, which would put the data memory's read delay in series with
+//     the ALU.
+//   * Bubbles (control fields forced to 0) on reset, in the first cycle
+//     after reset (id_stale: ID holds no real instruction), for the
+//     wrong-path instructions behind an EX redirect (flush_d, flush_d2)
+//     or an ID prediction (predict_redirect_id_d), and on load_use_stall.
+//     The newest wrong-path instruction -- the one in ID when EX's raw
+//     flush fires -- is killed one step later, by ex_killed masking the
+//     control fields while it is in EX: flush is the latest signal in the
+//     core and this keeps it off nine flop resets.
+// Only control fields are bubbled; data fields are captured every cycle,
+// because their effects are always gated by a control field.
+//
+// Design history and measurements: docs/design-notes.md (stages 3c-3s).
+module cp_decode (
+    input  logic        clk_i,
+    input  logic        rst_ni,
+    input  logic [31:0] instr_id_i,
+    input  logic [31:0] pc_id_i,
+    input  logic [9:0]  rs_hz_id_i,       // {rs2, rs1}: low-fanout copy for the stall compare
+    input  logic        ras_predict_id_i, // a predicted `ret` (predecoded at fetch)
+    input  logic [31:0] ras_target_id_i,
+    input  logic [31:0] rdata1_id_i,      // register file reads
+    input  logic [31:0] rdata2_id_i,
+    // The instruction now in MEM, for the MEM/WB forwarding compare.
+    input  logic        reg_we_mem_i,
+    input  logic [4:0]  rd_mem_i,
+    // Squash controls (see header).
+    input  logic        flush_i,
+    input  logic        flush_d_i,
+    input  logic        flush_d2_i,
+    input  logic        predict_redirect_id_d_i,
+    input  logic        id_stale_i,
+
+    output logic [4:0]  rs1_o,
+    output logic [4:0]  rs2_o,
+    output logic        load_use_stall_o,
+    // ID-stage forwarding selects, for cp_execute's dedicated adder copies.
+    output logic        fwd1_mem_id_o,
+    output logic        fwd1_wbo_id_o,
+    output logic        fwd2a_mem_id_o,
+    output logic        fwd2a_wbo_id_o,
+
+    // ID/EX register: control (bubbled; effective, ex_killed-masked values).
+    output logic        reg_we_ex_o,
+    output logic        mem_read_ex_o,
+    output logic        mem_write_ex_o,
+    output logic        jal_ex_o,
+    output logic        jalr_ex_o,
+    output logic        branch_ex_o,
+    output logic        ras_predict_ex_o,
+    // ID/EX register: data.
+    output logic [31:0] rdata1_ex_o,      // zeroed when a bypass applies
+    output logic [31:0] rdata2_ex_o,      // zeroed when a bypass applies
+    output logic [31:0] alu_b_base_ex_o,  // imm or rs2; zeroed when a bypass applies
+    output logic [31:0] imm_ex_o,
+    output logic [31:0] pc_ex_o,
+    output logic [31:0] pc_plus_4_ex_o,
+    output logic [4:0]  rd_ex_o,
+    output logic [4:0]  rs1_ex_o,
+    output logic [11:0] alu_sel_ex_o,
+    output logic        alu_sub_ex_o,
+    output logic        fwd1_mem_ex_o,
+    output logic        fwd1_wb_ex_o,
+    output logic        fwd2_mem_ex_o,
+    output logic        fwd2_wb_ex_o,
+    output logic        fwd2a_mem_ex_o,
+    output logic        fwd2a_wb_ex_o,
+    output logic        predict_taken_ex_o,
+    output logic [31:0] ras_target_ex_o,
+    output logic [1:0]  mem_size_ex_o,
+    output logic        mem_load_unsigned_ex_o,
+    output logic        br_eq_ex_o,
+    output logic        br_lt_ex_o,
+    output logic        br_invert_ex_o
+);
+
+  // ---- Decode ----
+  logic [4:0]  rs1, rs2, rd_id;
+  logic [31:0] imm_id;
+  logic        reg_we_id, alu_src_b_id, branch_id, branch_taken_on_zero_id;
+  logic [3:0]  alu_op_id;
+  logic        jal_id, jalr_id, lui_id, auipc_id;
+  logic        mem_read_id, mem_write_id, mem_load_unsigned_id;
+  logic [1:0]  mem_size_id;
+
+  decoder u_decoder (
+      .instr_i                (instr_id_i),
+      .rs1_o                  (rs1),
+      .rs2_o                  (rs2),
+      .rd_o                   (rd_id),
+      .imm_o                  (imm_id),
+      .reg_we_o               (reg_we_id),
+      .alu_src_b_o            (alu_src_b_id),
+      .alu_op_o               (alu_op_id),
+      .branch_o               (branch_id),
+      .branch_taken_on_zero_o (branch_taken_on_zero_id),
+      .jal_o                  (jal_id),
+      .jalr_o                 (jalr_id),
+      .lui_o                  (lui_id),
+      .auipc_o                (auipc_id),
+      .mem_read_o             (mem_read_id),
+      .mem_write_o            (mem_write_id),
+      .mem_size_o             (mem_size_id),
+      .mem_load_unsigned_o    (mem_load_unsigned_id)
+  );
+  assign rs1_o = rs1;
+  assign rs2_o = rs2;
+
+  logic [31:0] pc_plus_4_id;
+  assign pc_plus_4_id = pc_id_i + 32'd4;
+
+  // Static branch prediction: backward (negative offset) predicts taken.
+  logic predict_taken_id;
+  assign predict_taken_id = branch_id && imm_id[31];
+
+  // ---- Forwarding selects (compared now, registered for EX) ----
+  // reg_we_ex/rd_ex: the instruction now in EX, which will be in MEM when
+  // this one reaches EX (EX/MEM bypass); reg_we_mem/rd_mem: the one now
+  // in MEM, which will be in WB (MEM/WB bypass). x0 never forwards.
+  logic reg_we_ex;
+  logic [4:0] rd_ex;
+  logic fwd1_mem_id, fwd1_wb_id, fwd2_mem_id, fwd2_wb_id;
+  assign fwd1_mem_id = reg_we_ex    && rd_ex    != 5'd0 && rd_ex    == rs1;
+  assign fwd1_wb_id  = reg_we_mem_i && rd_mem_i != 5'd0 && rd_mem_i == rs1;
+  assign fwd2_mem_id = reg_we_ex    && rd_ex    != 5'd0 && rd_ex    == rs2;
+  assign fwd2_wb_id  = reg_we_mem_i && rd_mem_i != 5'd0 && rd_mem_i == rs2;
+
+  // Branch compare type (decoder: BEQ/BNE use ALU_SUB, BLT/BGE ALU_SLT,
+  // BLTU/BGEU ALU_SLTU), and the taken-on-zero polarity folded together
+  // with the prediction: in EX, mispredict = compare ^ br_invert.
+  logic br_eq_id, br_lt_id, br_invert_id;
+  assign br_eq_id     = alu_op_id == 4'b0010;
+  assign br_lt_id     = alu_op_id == 4'b1001;
+  assign br_invert_id = branch_taken_on_zero_id ^ predict_taken_id;
+
+  // One-hot EX result select and subtract flag (see ex_alu.sv).
+  logic [11:0] alu_sel_id;
+  logic        alu_sub_id;
+  ex_alu_decode u_alu_dec (
+      .alu_op_i (alu_op_id),
+      .jal_i    (jal_id),
+      .jalr_i   (jalr_id),
+      .lui_i    (lui_id),
+      .auipc_i  (auipc_id),
+      .sel_o    (alu_sel_id),
+      .sub_o    (alu_sub_id)
+  );
+
+  // ALU operand B chosen now (imm or rs2), so EX only forwards it. Its
+  // forwarding selects are suppressed when it's the immediate. rdata2
+  // itself still travels separately for store data and branch compares.
+  logic [31:0] alu_b_base_id;
+  logic        fwd2a_mem_id, fwd2a_wb_id;
+  assign alu_b_base_id = alu_src_b_id ? imm_id : rdata2_id_i;
+  assign fwd2a_mem_id  = fwd2_mem_id && !alu_src_b_id;
+  assign fwd2a_wb_id   = fwd2_wb_id  && !alu_src_b_id;
+
+  // One-hot forwarding: EX/MEM wins over MEM/WB, and the register-file
+  // value is zeroed when either bypass applies, so EX ORs three terms.
+  logic        fwd1_wbo_id, fwd2_wbo_id, fwd2a_wbo_id;
+  logic [31:0] rdata1_g_id, rdata2_g_id, alu_b_base_g_id;
+  assign fwd1_wbo_id     = fwd1_wb_id  && !fwd1_mem_id;
+  assign fwd2_wbo_id     = fwd2_wb_id  && !fwd2_mem_id;
+  assign fwd2a_wbo_id    = fwd2a_wb_id && !fwd2a_mem_id;
+  assign rdata1_g_id     = (fwd1_mem_id  || fwd1_wb_id)  ? 32'b0 : rdata1_id_i;
+  assign rdata2_g_id     = (fwd2_mem_id  || fwd2_wb_id)  ? 32'b0 : rdata2_id_i;
+  assign alu_b_base_g_id = (fwd2a_mem_id || fwd2a_wb_id) ? 32'b0 : alu_b_base_id;
+
+  assign fwd1_mem_id_o  = fwd1_mem_id;
+  assign fwd1_wbo_id_o  = fwd1_wbo_id;
+  assign fwd2a_mem_id_o = fwd2a_mem_id;
+  assign fwd2a_wbo_id_o = fwd2a_wbo_id;
+
+  // ---- Load-use stall ----
+  // Uses the low-fanout rs copy: the decoder's rs1/rs2 also select the
+  // whole register-file read.
+  logic mem_read_ex;
+  assign load_use_stall_o = mem_read_ex && rd_ex != 5'd0 &&
+                            (rd_ex == rs_hz_id_i[4:0] || rd_ex == rs_hz_id_i[9:5]);
+
+  // ---- ID/EX register: control fields ----
+  logic reg_we_ex_q, mem_write_ex_q, jal_ex_q, jalr_ex_q;
+  logic branch_ex_q, ras_predict_ex_q, mem_read_ex_q;
+  logic ex_killed;
+
+  always_ff @(posedge clk_i) begin
+    if (!rst_ni || id_stale_i || flush_d_i || flush_d2_i || predict_redirect_id_d_i || load_use_stall_o) begin
+      reg_we_ex_q      <= 1'b0;
+      mem_write_ex_q   <= 1'b0;
+      jal_ex_q         <= 1'b0;
+      jalr_ex_q        <= 1'b0;
+      branch_ex_q      <= 1'b0;
+      ras_predict_ex_q <= 1'b0;
+      mem_read_ex_q    <= 1'b0;
+    end else begin
+      reg_we_ex_q      <= reg_we_id;
+      jal_ex_q         <= jal_id;
+      jalr_ex_q        <= jalr_id;
+      branch_ex_q      <= branch_id;
+      ras_predict_ex_q <= ras_predict_id_i;
+      mem_read_ex_q    <= mem_read_id;
+      mem_write_ex_q   <= mem_write_id;
+    end
+  end
+
+  // The instruction that was in ID when EX's flush fired is now in EX:
+  // mask its control fields for that one cycle (it cannot flush itself).
+  always_ff @(posedge clk_i) begin
+    if (!rst_ni) ex_killed <= 1'b0;
+    else         ex_killed <= flush_i;
+  end
+
+  assign reg_we_ex = reg_we_ex_q && !ex_killed;
+  assign mem_read_ex = mem_read_ex_q && !ex_killed;
+  assign reg_we_ex_o      = reg_we_ex;
+  assign mem_read_ex_o    = mem_read_ex;
+  assign mem_write_ex_o   = mem_write_ex_q   && !ex_killed;
+  assign jal_ex_o         = jal_ex_q         && !ex_killed;
+  assign jalr_ex_o        = jalr_ex_q        && !ex_killed;
+  assign branch_ex_o      = branch_ex_q      && !ex_killed;
+  assign ras_predict_ex_o = ras_predict_ex_q && !ex_killed;
+
+  // ---- ID/EX register: data fields (no enable, no reset) ----
+  always_ff @(posedge clk_i) begin
+    rdata1_ex_o            <= rdata1_g_id;
+    rdata2_ex_o            <= rdata2_g_id;
+    imm_ex_o               <= imm_id;
+    pc_ex_o                <= pc_id_i;
+    pc_plus_4_ex_o         <= pc_plus_4_id;
+    rd_ex                  <= rd_id;
+    rs1_ex_o               <= rs1;
+    alu_sel_ex_o           <= alu_sel_id;
+    alu_sub_ex_o           <= alu_sub_id;
+    alu_b_base_ex_o        <= alu_b_base_g_id;
+    fwd2a_mem_ex_o         <= fwd2a_mem_id;
+    fwd2a_wb_ex_o          <= fwd2a_wbo_id;
+    predict_taken_ex_o     <= predict_taken_id;
+    ras_target_ex_o        <= ras_target_id_i;
+    mem_size_ex_o          <= mem_size_id;
+    mem_load_unsigned_ex_o <= mem_load_unsigned_id;
+    fwd1_mem_ex_o          <= fwd1_mem_id;
+    fwd1_wb_ex_o           <= fwd1_wbo_id;
+    fwd2_mem_ex_o          <= fwd2_mem_id;
+    fwd2_wb_ex_o           <= fwd2_wbo_id;
+    br_eq_ex_o             <= br_eq_id;
+    br_lt_ex_o             <= br_lt_id;
+    br_invert_ex_o         <= br_invert_id;
+  end
+  assign rd_ex_o = rd_ex;
+
+endmodule

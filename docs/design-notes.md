@@ -4128,3 +4128,36 @@ Not yet observable on the board: there is no UART, so the score can't be read ou
 | M3: unsigned branch compare done signed | 50/50 | register write #162 |
 
 **Full sweep:** 1,000 programs (seeds 1–1000, 1,500 blocks each), both parameter sets: **1000/1000 match Sail exactly in both**, 9,105,463 register writes and 1,385,891 stores compared per configuration, 0 divergences. With the mutants above each caught by every program, this is strong evidence that forwarding, the load-use stall, branch/JAL/JALR prediction and recovery, the return-address stack and every load/store width behave exactly as the ISA specifies (within the documented no-word-crossing scope).
+
+## 2026-11-08 — core_pipelined split into stage modules (behavior-preserving)
+
+`core_pipelined.sv` was one 1,253-line module, 758 lines of it comments. It is now wiring plus the memories, with one module per stage:
+
+| Module | Contents |
+|---|---|
+| `cp_fetch.sv` | PC register, next-PC selection (EX redirect > ID prediction > pc+4), JAL/branch target adders, IF/ID PC |
+| `cp_decode.sv` | decoder, static branch prediction, forwarding-select precompute (one-hot), ALU/branch decode, load-use stall, bubbles and `ex_killed`, ID/EX register |
+| `cp_execute.sv` | forwarding, `ex_alu`, branch comparator, AGU, RAS check, flush and the registered redirect (`flush_d`, `flush_d2`, `predict_redirect_id_d`), load-format decode, EX/MEM register |
+| `cp_ras.sv` | 8-entry return-address stack |
+| `core_pipelined.sv` | stage wiring, `id_stale`, instruction memory, register file, data memory, load formatting and the MEM/WB register |
+
+- **Testbench paths are unchanged.** The memories stay at the top level (`DUT.u_imem.mem`, `DUT.u_regfile.gen_regs[i].reg_inst.q_o`, `DUT.gen_dmem_ff.u_dmem.mem`), and every signal the testbenches observe (`reg_we_wb`, `flush`, `mispredict_ex`, ...) is still a top-level net with the same name.
+- **Dead options removed:** `ONEHOT_RF` (one-hot register read, stage 3q) and `LATCH_RF` (latch register file, stage 3r) had been off in every configuration since they were measured. They are deleted along with `clk_gate.sv`, the imem one-hot outputs and the two latch exploration configs. `regfile_oh.sv` becomes `regfile_pipelined.sv`: flip-flops or LUTRAM, with the same binary read and bypass, and `tb_regfile_pipelined` checks both modes against `regfile.sv`. The results of those experiments remain in the 2026-10-28 entries.
+- **History comments:** archived verbatim, in file order, with the line of code each annotated, in `docs/core_pipelined_history.md`. The new modules keep short functional comments.
+
+**Verification (both parameter sets unless noted).** Everything matches the pre-refactor RTL exactly:
+- Lint: clean under `-Wall`.
+- Unit and core testbenches: all pass, including `tb_core_pipelined_reset` and the SRAM-backed load/store and misalign tests.
+- CoreMark: 1,059,945 cycles, CRCs pass.
+- riscv-arch-test: 39/44, every test's result and cycle count identical to the golden.
+- Sail co-simulation: CoreMark 527,033 register writes and 16,184 stores match; arch-test 39 match, with the same 5 Misalign divergences.
+- Random co-simulation: the same 1,000 programs, 1000/1000 match in both configurations.
+
+**FPGA, post-route (Vivado):**
+
+| Build | Before | After |
+|---|---|---|
+| Board, 180MHz MMCM | WNS +0.003, 1214 LUT / 527 FF | **WNS +0.005, 1206 LUT / 521 FF** |
+| 5ns exploration | 185.3MHz, 1266 LUT / 556 FF | 177.4MHz (−0.674), 1251 LUT / 565 FF |
+
+The board build still closes 180MHz. The exploration number dropped by 8MHz on a netlist that is logically the same; that is in line with the placement swings recorded on 2026-11-07, and it is not the shipping configuration.

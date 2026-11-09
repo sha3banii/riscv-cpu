@@ -1,0 +1,103 @@
+`timescale 1ns / 1ps
+
+// core_pipelined fetch stage (IF): the PC register, next-PC selection and
+// the IF/ID register's PC half. (The instruction half of IF/ID is the
+// instruction memory's own registered output, instr_id, so imem lives in
+// the top level with the other memories.)
+//
+// Next PC, in priority order:
+//   1. flush_d: an EX-resolved redirect (mispredicted branch, or a JALR
+//      that wasn't correctly predicted), registered one cycle after EX
+//      computed it so the PC never sees EX's long compare path in the
+//      same cycle -- target pc_redirect_target_d;
+//   2. an ID-stage prediction (predict_redirect_raw): a JAL, a backward
+//      (predicted-taken) branch, or a `ret` predicted by the return-
+//      address stack -- target from the dedicated JAL/branch adders below
+//      or the RAS top. Suppressed while an older redirect is still
+//      squashing the wrong path (flush_d, flush_d2, predict_redirect_id_d)
+//      and in the first cycle after reset (id_stale), when ID holds no
+//      real instruction;
+//   3. pc + 4.
+// A load-use stall holds the PC through its write enable rather than as
+// a mux level, so the late stall signal is the last gate before the flop.
+//
+// Design history and measurements: docs/design-notes.md (stages 3c-3s).
+module cp_fetch #(
+    parameter bit FAST_ADDERS = 1'b1   // ks_adder implementation, see ks_adder.sv
+) (
+    input  logic        clk_i,
+    input  logic        rst_ni,
+    // EX-resolved redirect, registered (see cp_execute).
+    input  logic        flush_d_i,
+    input  logic        flush_d2_i,
+    input  logic [31:0] pc_redirect_target_d_i,
+    input  logic        predict_redirect_id_d_i,
+    input  logic        id_stale_i,
+    input  logic        load_use_stall_i,
+    // From the instruction register (imem_pipelined).
+    /* verilator lint_off UNUSEDSIGNAL */   // [24:15] come from rs_hz_id_i
+    input  logic [31:0] instr_id_i,
+    /* verilator lint_on UNUSEDSIGNAL */
+    input  logic [9:0]  rs_hz_id_i,      // instr_id[24:15], low-fanout copy
+    input  logic [2:0]  pd_id_i,         // {any prediction, ret, jal}
+    input  logic [31:0] ras_target_id_i, // return-address stack top
+    output logic [31:0] pc_o,
+    output logic [31:0] pc_d_o,          // pc's next state (imem REG_OUT read address)
+    output logic [31:0] pc_id_o,         // IF/ID: the PC of instr_id
+    output logic        predict_redirect_id_o
+);
+
+  logic [31:0] pc, pc_next;
+  logic        pc_we;
+  logic        predict_redirect_raw;
+
+  // pc's next state exactly (synchronous reset, then write enable).
+  assign pc_d_o = !rst_ni ? 32'b0 : pc_we ? pc_next : pc;
+
+  d_ff #(.WIDTH(32)) u_pc (
+      .clk_i  (clk_i),
+      .rst_ni (rst_ni),
+      .we_i   (pc_we),
+      .d_i    (pc_next),
+      .q_o    (pc)
+  );
+
+  // Fetch-redirect targets: the only pc-relative predictions are a JAL
+  // (J-type immediate) and a predicted-taken branch (B-type), so each has
+  // its own adder straight from the raw instruction bits, selected after
+  // the add. Bits [24:15] come from the low-fanout rs copy.
+  logic [31:0] imm_b_raw_id, imm_j_raw_id, br_target_id, jal_target_id;
+  logic        br_target_unused_cout, jal_target_unused_cout;
+  assign imm_b_raw_id = {{20{instr_id_i[31]}}, instr_id_i[7], instr_id_i[30:25], instr_id_i[11:8], 1'b0};
+  assign imm_j_raw_id = {{12{instr_id_i[31]}}, rs_hz_id_i[4:0], instr_id_i[14:12], rs_hz_id_i[5],
+                         instr_id_i[30:25], rs_hz_id_i[9:6], 1'b0};
+  ks_adder #(.W(32), .FAST(FAST_ADDERS)) u_br_target (
+      .a_i(pc_id_o), .b_i(imm_b_raw_id), .cin_i(1'b0), .sum_o(br_target_id), .cout_o(br_target_unused_cout));
+  ks_adder #(.W(32), .FAST(FAST_ADDERS)) u_jal_target (
+      .a_i(pc_id_o), .b_i(imm_j_raw_id), .cin_i(1'b0), .sum_o(jal_target_id), .cout_o(jal_target_unused_cout));
+
+  // The redirect is deliberately not gated by EX's raw (unregistered)
+  // flush: flush_d has top priority anyway, so in the one cycle where
+  // flush = 1 and flush_d = 0, a wrong-path instruction in ID may steer
+  // fetch -- harmlessly, since everything fetched is still wrong-path and
+  // is squashed on schedule.
+  assign predict_redirect_raw  = pd_id_i[2] && !(flush_d_i || flush_d2_i || predict_redirect_id_d_i || id_stale_i);
+  // The stall-gated copy feeds predict_redirect_id_d (in cp_execute): a
+  // stalled instruction's prediction must not be recorded as taken yet.
+  assign predict_redirect_id_o = predict_redirect_raw && !load_use_stall_i;
+  assign pc_we   = flush_d_i || !load_use_stall_i;
+  assign pc_next = flush_d_i ? pc_redirect_target_d_i :
+                   predict_redirect_raw ? (pd_id_i[1] ? ras_target_id_i :
+                                           pd_id_i[0] ? jal_target_id : br_target_id) :
+                   pc + 32'd4;
+
+  // IF/ID PC: held with the instruction register during a load-use stall,
+  // so the stalled instruction keeps its own PC for its pc-relative work.
+  always_ff @(posedge clk_i) begin
+    if (!rst_ni)                pc_id_o <= 32'b0;
+    else if (!load_use_stall_i) pc_id_o <= pc;
+  end
+
+  assign pc_o = pc;
+
+endmodule

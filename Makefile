@@ -67,9 +67,9 @@ SRC_fpga_top := $(RTL_DIR)/d_ff.sv $(RTL_DIR)/alu.sv $(RTL_DIR)/decoder.sv \
                 $(RTL_DIR)/regfile.sv $(RTL_DIR)/imem.sv $(RTL_DIR)/dmem.sv \
                 $(RTL_DIR)/core.sv $(RTL_DIR)/fpga_top.sv
 SRC_fpga_top_pipelined := $(RTL_DIR)/d_ff.sv $(RTL_DIR)/alu.sv $(RTL_DIR)/decoder.sv \
-                $(RTL_DIR)/regfile.sv $(RTL_DIR)/regfile_oh.sv $(RTL_DIR)/clk_gate.sv $(RTL_DIR)/imem_pipelined.sv $(RTL_DIR)/dmem.sv \
+                $(RTL_DIR)/regfile.sv $(RTL_DIR)/regfile_pipelined.sv $(RTL_DIR)/imem_pipelined.sv $(RTL_DIR)/dmem.sv \
                 $(RTL_DIR)/ks_adder.sv $(RTL_DIR)/ex_alu.sv $(RTL_DIR)/ex_alu_decode.sv \
-                $(RTL_DIR)/load_fmt.sv $(RTL_DIR)/keep_dup.sv $(RTL_DIR)/core_pipelined.sv $(RTL_DIR)/rst_sync.sv $(RTL_DIR)/fpga_top_pipelined.sv
+                $(RTL_DIR)/load_fmt.sv $(RTL_DIR)/keep_dup.sv $(RTL_DIR)/cp_fetch.sv $(RTL_DIR)/cp_decode.sv $(RTL_DIR)/cp_execute.sv $(RTL_DIR)/cp_ras.sv $(RTL_DIR)/core_pipelined.sv $(RTL_DIR)/rst_sync.sv $(RTL_DIR)/fpga_top_pipelined.sv
 
 SRC := $(SRC_$(TOP))
 

@@ -19,9 +19,6 @@ module imem_pipelined #(
     // on FPGA the instruction register lives inside the BRAM, which has
     // no second copy to give.
     parameter bit DUP_RS      = 1'b0,
-    // 1 (with DUP_RS): rs1_oh_o/rs2_oh_o come from their own pre-decoded
-    // register. 0: decoded combinationally from instr_o.
-    parameter bit OH_RS       = 1'b0,
     // 1 (FPGA, stage 3v): use the BRAM's output register. The array is
     // read one cycle EARLY, from addr_next_i -- the value addr_i will
     // hold next cycle -- into the BRAM's internal read latch, and the
@@ -50,8 +47,6 @@ module imem_pipelined #(
     /* verilator lint_on UNUSEDSIGNAL */
     output logic [31:0] instr_o,
     output logic [9:0]  rs_hz_o,   // {rs2, rs1} of instr_o, same timing
-    output logic [31:0] rs1_oh_o,  // one-hot of instr_o[19:15], same timing
-    output logic [31:0] rs2_oh_o,  // one-hot of instr_o[24:20], same timing
     // Fetch-redirect predecode of instr_o, same timing (stage 3s):
     // {any of the three, ret, jal} -- the third, a predicted-taken
     // branch, is what's left when "any" holds without ret or jal. See
@@ -125,19 +120,6 @@ module imem_pipelined #(
     keep_reg #(.W(10), .COPY(0)) u_rs_hz (
         .clk_i(clk_i), .en_i(!hold_i), .d_i(rdata_dup[24:15]), .q_o(rs_hz_o)
     );
-    if (OH_RS) begin : g_rs_oh
-      // Register addresses pre-decoded one-hot before the register, for
-      // regfile_oh.sv's flat read (stage 3q). The decode sits on the ROM
-      // read path, which has the whole fetch cycle.
-      keep_reg #(.W(64), .COPY(1)) u_rs_oh (
-          .clk_i(clk_i), .en_i(!hold_i),
-          .d_i({32'b1 << rdata_dup[24:20], 32'b1 << rdata_dup[19:15]}),
-          .q_o({rs2_oh_o, rs1_oh_o})
-      );
-    end else begin : g_rs_oh_comb
-      assign rs1_oh_o = 32'b1 << instr_o[19:15];
-      assign rs2_oh_o = 32'b1 << instr_o[24:20];
-    end
     // Predecoded from the same read, before the register (stage 3s), so
     // pc_next's selects start from flops instead of an opcode/12-bit-
     // zero decode tree on the instruction register (the complete core's
@@ -147,8 +129,6 @@ module imem_pipelined #(
     );
   end else begin : g_rs_shared
     assign rs_hz_o  = instr_o[24:15];
-    assign rs1_oh_o = 32'b1 << instr_o[19:15];
-    assign rs2_oh_o = 32'b1 << instr_o[24:20];
     if (REG_OUT) begin : g_pd_reg
       // FPGA, REG_OUT (2026-11-07): predecode into fabric flops from the
       // BRAM's second read port at the same early address, so pc_d's

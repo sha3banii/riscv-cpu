@@ -108,7 +108,6 @@ module fpga_top_pipelined #(
       .DMEM_INIT_FILE("/home/faisal/projects/riscv-cpu/sw/coremark/coremark.dmem.hex"),
       .FAST_ADDERS(1'b0),      // Vivado's CARRY4 chain beats a LUT prefix network
       .DUP_CRITICAL(1'b0),     // instr register lives in the BRAM; Vivado replicates itself
-      .LATCH_RF(1'b0),         // latches map poorly on FPGA
       .LUTRAM_RF(1'b1),        // distributed-RAM register file (RAM32M)
       .IMEM_REG_OUT(1'b1)      // instruction BRAM output register, read a cycle early
   ) u_core (
