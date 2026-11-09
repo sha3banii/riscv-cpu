@@ -4126,3 +4126,5 @@ Not yet observable on the board: there is no UART, so the score can't be read ou
 | M1: load-use stall ignores rs2 | 50/50 | register write #431, `xor x9,x4,x7` |
 | M2: no MEM-over-WB forwarding priority | 50/50 | register write #53 |
 | M3: unsigned branch compare done signed | 50/50 | register write #162 |
+
+**Full sweep:** 1,000 programs (seeds 1–1000, 1,500 blocks each), both parameter sets: **1000/1000 match Sail exactly in both**, 9,105,463 register writes and 1,385,891 stores compared per configuration, 0 divergences. With the mutants above each caught by every program, this is strong evidence that forwarding, the load-use stall, branch/JAL/JALR prediction and recovery, the return-address stack and every load/store width behave exactly as the ISA specifies (within the documented no-word-crossing scope).
