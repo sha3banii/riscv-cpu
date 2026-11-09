@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Generate a random RV32I test program for golden-model co-simulation.
+
+  gen_random.py <seed> <n_blocks> <out.S>
+
+Each program is guaranteed to terminate and to stay inside this
+project's memory map, and is built to stress the pipeline:
+
+  * register pool x3-x15 for all random results -- small, so most
+    instructions depend on a recent one (forwarding, load-use stalls);
+  * loads/stores of every size via x31 (data region middle, 0x80800) into a 4KB
+    region with random initial contents, including within-word
+    misaligned halfword offsets but never the word-crossing case (which
+    this core deliberately doesn't perform; see CLAUDE.md);
+  * forward branches of every kind (they skip random code);
+  * bounded loops (x30 counter; backward branch, so the static predictor
+    and its mispredict path both get exercised);
+  * direct calls (jal x1 -> function -> ret, so the return-address stack
+    is exercised) and indirect calls (auipc/addi into x29, jalr);
+  * lui/auipc with random immediates.
+
+Reserved: x1 (ra), x29 (indirect target), x30 (loop counter), x31 (data
+region pointer). Termination: the halt word 0xC001C0DE at 0x8FFF8, then
+self_loop_pass (Sail stops there; the core's testbench watches the
+halt word).
+"""
+import random
+import sys
+
+seed, n_blocks, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+rng = random.Random(seed)
+POOL = [f"x{i}" for i in range(3, 16)]
+SRC = POOL + ["x0"]
+DATA_BYTES = 4096
+lines = []
+label_id = 0
+
+
+def new_label(prefix="L"):
+    global label_id
+    label_id += 1
+    return f"{prefix}{label_id}"
+
+
+def rd():
+    return rng.choice(POOL)
+
+
+def rs():
+    return rng.choice(SRC)
+
+
+def imm12():
+    return rng.choice([0, 1, -1, 2047, -2048, rng.randint(-2048, 2047), rng.randint(-16, 16)])
+
+
+def mem_offset(size, misaligned_ok):
+    """Offset from x31 inside the data region, never crossing a word.
+    x31 points at the region's middle (0x80800), so the signed 12-bit
+    offsets -2048..2047 cover all 4KB."""
+    base = rng.randrange(0, DATA_BYTES - 4, 4) - DATA_BYTES // 2
+    if size == 1:
+        return base + rng.randrange(4)
+    if size == 2:
+        return base + (rng.choice([0, 1, 2]) if misaligned_ok else rng.choice([0, 2]))
+    return base
+
+
+def straight_op():
+    """One random non-control instruction."""
+    kind = rng.choices(["r", "i", "shift", "u", "load", "store"], [30, 25, 10, 5, 15, 15])[0]
+    if kind == "r":
+        op = rng.choice(["add", "sub", "sll", "slt", "sltu", "xor", "srl", "sra", "or", "and"])
+        return f"{op} {rd()}, {rs()}, {rs()}"
+    if kind == "i":
+        op = rng.choice(["addi", "slti", "sltiu", "xori", "ori", "andi"])
+        return f"{op} {rd()}, {rs()}, {imm12()}"
+    if kind == "shift":
+        op = rng.choice(["slli", "srli", "srai"])
+        return f"{op} {rd()}, {rs()}, {rng.choice([0, 1, 31, rng.randint(0, 31)])}"
+    if kind == "u":
+        op = rng.choice(["lui", "auipc"])
+        return f"{op} {rd()}, {rng.choice([0, 1, 0xFFFFF, rng.randint(0, 0xFFFFF)])}"
+    if kind == "load":
+        op, size = rng.choice([("lb", 1), ("lbu", 1), ("lh", 2), ("lhu", 2), ("lw", 4)])
+        return f"{op} {rd()}, {mem_offset(size, True)}(x31)"
+    op, size = rng.choice([("sb", 1), ("sh", 2), ("sw", 4)])
+    return f"{op} {rs()}, {mem_offset(size, True)}(x31)"
+
+
+def straight(n):
+    return [straight_op() for _ in range(n)]
+
+
+def forward_branch_block():
+    op = rng.choice(["beq", "bne", "blt", "bge", "bltu", "bgeu"])
+    skip = new_label()
+    return [f"{op} {rs()}, {rs()}, {skip}"] + straight(rng.randint(1, 6)) + [f"{skip}:"]
+
+
+def loop_block():
+    top = new_label("loop")
+    body = []
+    for _ in range(rng.randint(2, 8)):
+        body += forward_branch_block() if rng.random() < 0.2 else straight(1)
+    return ([f"li x30, {rng.randint(1, 5)}", f"{top}:"] + body +
+            ["addi x30, x30, -1", f"bnez x30, {top}"])
+
+
+functions = []
+
+
+def call_block():
+    name = new_label("func")
+    functions.append([f"{name}:"] + straight(rng.randint(1, 8)) + ["ret"])
+    if rng.random() < 0.3:      # indirect call: computed target, not RAS-predicted
+        return [f"la x29, {name}", "jalr x1, 0(x29)"]
+    return [f"jal x1, {name}"]
+
+
+body = []
+for _ in range(n_blocks):
+    kind = rng.choices(["straight", "fwd", "loop", "call"], [45, 25, 15, 15])[0]
+    if kind == "straight":
+        body += straight(rng.randint(1, 10))
+    elif kind == "fwd":
+        body += forward_branch_block()
+    elif kind == "loop":
+        body += loop_block()
+    else:
+        body += call_block()
+
+prog = [f"# random RV32I program, seed {seed}", ".section .text", ".globl _start", "_start:",
+        "li x31, 0x80800"]
+# Start from known values (the core's registers reset to 0; Sail's too).
+prog += [f"li {r}, {rng.randint(-2**31, 2**31 - 1)}" for r in POOL]
+prog += body
+prog += ["li x28, 0xC001C0DE", "li x27, 0x8FFF8", "sw x28, 0(x27)",
+         "self_loop_pass:", "j self_loop_pass"]
+for f in functions:
+    prog += f
+prog += [".section .data"] + [f".word {rng.randint(0, 2**32 - 1):#010x}" for _ in range(DATA_BYTES // 4)]
+open(out, "w").write("\n".join(prog) + "\n")

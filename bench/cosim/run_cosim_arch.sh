@@ -5,12 +5,16 @@
 #
 #   bench/cosim/run_cosim_arch.sh [FPGA_CFG] [elfs_dir]
 #
-# Expected by design: the five Misalign-{lh,lhu,lw,sh,sw}-00 tests
+# For programs with other section names (e.g. bench/random's plain .text/
+# .data), set IMEM_SECTIONS=.text DMEM_SECTIONS=.data.
+#
+# Expected by design (arch-test): the five Misalign-{lh,lhu,lw,sh,sw}-00 tests
 # diverge -- this core does not perform word-crossing misaligned
 # accesses (see CLAUDE.md), while Sail's default configuration does.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
+rtl="${RTL_DIR:-$root/rtl}"   # override for mutation testing
 cfg="${1:-0}"
 elfs_dir="${2:-$HOME/tools/riscv-arch-test/work/riscv-cpu-rv32i/elfs}"
 sail="${SAIL:-$HOME/tools/riscv-sail/bin/sail_riscv_sim}"
@@ -22,14 +26,15 @@ python3 "$here/make_sail_config.py" "$sail" "$work/sail.json" > /dev/null
 cd "$here"
 verilator --binary --timing -Wno-fatal -Wno-DECLFILENAME -Wno-PINMISSING --Mdir "$work/obj" \
     -GFPGA_CFG="$cfg" -GIMEM_HEX='""' -GDMEM_HEX='""' \
-    -I"$root/rtl" "$root"/rtl/*.sv "$here/tb_cosim_core.sv" --top-module tb_cosim_core \
+    -I"$rtl" "$rtl"/*.sv "$here/tb_cosim_core.sv" --top-module tb_cosim_core \
     > "$work/build.log" 2>&1 || { tail -20 "$work/build.log"; exit 2; }
 
 match=0; diverge=0
 : > "$work/summary.txt"
 for elf in $(find "$elfs_dir" -iname "*.elf" | sort); do
   name=$(basename "$elf" .elf)
-  python3 "$root/sim/../riscv-arch-test-config/elf_to_hex.py" "$elf" "$work/$name.imem.hex" "$work/$name.dmem.hex" > /dev/null
+  python3 "$root/riscv-arch-test-config/elf_to_hex.py" "$elf" "$work/$name.imem.hex" "$work/$name.dmem.hex" \
+      ${IMEM_SECTIONS:+"$IMEM_SECTIONS" "$DMEM_SECTIONS"} > /dev/null
   # riscv-arch-test programs have self_loop_pass and self_loop_fail; Sail,
   # the golden model, takes the pass path. Otherwise (CoreMark), the last
   # self-loop in the image.

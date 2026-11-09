@@ -4108,3 +4108,21 @@ Not yet observable on the board: there is no UART, so the score can't be read ou
 - **The checker catches real bugs.** Run on `af66d2b` (before the reset fix), it diverges at register-write #1: Sail `addi x2,x2,0x570` (pc 0x4) → `x2=0x82570`, while the core repeats instruction 0's `x2=0x82000`. That bug had been invisible to every directed test, CoreMark's CRCs and arch-test signatures.
 
 **Limits:** compares register and store streams, not loads, CSRs or timing; no traps/CSRs exist yet. Programs must follow this project's memory map. Next: random instruction streams (e.g. riscv-dv) through the same comparator.
+
+## 2026-11-08 — Random-instruction co-simulation
+
+`bench/random/gen_random.py <seed> <n_blocks> <out.S>` writes a random RV32I program that is guaranteed to terminate and stay in the memory map; `build_random.sh` assembles a batch (`link.ld`: code at 0x0, data at 0x80000). Each program is built to stress the pipeline:
+- **Hazards:** results go only to x3–x15, so most instructions depend on a recent one (forwarding, load-use stalls).
+- **Memory:** loads/stores of every size into a 4KB randomly initialized region through x31 (= 0x80800, so signed 12-bit offsets cover it). Within-word misaligned halfwords are included; word-crossing accesses never are.
+- **Control:** forward branches of every type; bounded loops (x30 counter, backward branch); direct calls (`jal`/`ret`, return-address stack) and indirect calls (`la`+`jalr`).
+- **Other:** lui/auipc with random immediates; known start values in every pool register.
+- **Termination:** halt word at 0x8FFF8, then `self_loop_pass` (Sail's stop point).
+- **Sweep:** `run_cosim_arch.sh` takes the directory with `IMEM_SECTIONS=.text DMEM_SECTIONS=.data`; `RTL_DIR` overrides the RTL for mutation testing.
+
+**Does it catch real pipeline bugs?** Three injected bugs (scratch RTL copies), each against 50 random programs (600 blocks, ~3,400 register writes each):
+
+| Mutant | Programs diverging | First divergence (rand_1000) |
+|---|---|---|
+| M1: load-use stall ignores rs2 | 50/50 | register write #431, `xor x9,x4,x7` |
+| M2: no MEM-over-WB forwarding priority | 50/50 | register write #53 |
+| M3: unsigned branch compare done signed | 50/50 | register write #162 |
