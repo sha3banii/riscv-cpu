@@ -273,3 +273,11 @@ Reading it:
 - **Against PicoRV32:** ≈2.5–2.8×.
 - **IPC:** branch prediction is where VexRiscv MaxPerf wins per clock. A dynamic predictor is the obvious IPC lever if we ever want it.
 - **Conclusion:** the pipeline is competitive with the best-known open-source RV32 core of this class on identical terms. The gaps are features (CSRs/traps/interrupts, M extension, debug), not microarchitecture quality.
+
+## Milestone: ASIC signoff of the refactored core — 2026-11-09
+Correctness:    unchanged and re-verified after the stage-module refactor: riscv-arch-test 39/44 (by design), CoreMark CRCs, Sail co-simulation (CoreMark, arch-test, 1,000 random programs) in both parameter sets.
+Fmax (ASIC):    **guaranteed ≈95MHz** (10.5ns, setup met at the slow corner SS 100°C 1.60V, hold met at all corners); **typical 200MHz** target (TT, 5ns, within ±0.25ns placement noise). SRAM macro timing is TT-characterized only.
+Signoff:        LVS clean; KLayout DRC 0; route DRC 0; Magic DRC 0 outside the SRAM macro (checked on GDS; all 2.83M reports are inside the OpenRAM macro); slew/cap/fanout 0 standard-cell violations vs library limits at TT/SS/FF; **3 antenna nets open** (1.07–1.77×).
+Area:           0.61mm² die (780×780µm); 169.8k µm² standard cells (incl. 11,191 antenna diodes) + 190.7k µm² SRAM.
+Power:          19.1mW (TT, 95MHz).
+Notes:          OpenLane's own slew/cap targets (0.75ns / 0.2pF, half the library's 1.5ns) still show SS slew 1131 / cap 136, on register-file read-select nets; those are margins, not library violations. Full detail: design-notes 2026-11-08/09.

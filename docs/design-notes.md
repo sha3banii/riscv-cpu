@@ -4161,3 +4161,37 @@ Not yet observable on the board: there is no UART, so the score can't be read ou
 | 5ns exploration | 185.3MHz, 1266 LUT / 556 FF | 177.4MHz (−0.674), 1251 LUT / 565 FF |
 
 The board build still closes 180MHz. The exploration number dropped by 8MHz on a netlist that is logically the same; that is in line with the placement swings recorded on 2026-11-07, and it is not the shipping configuration.
+
+## 2026-11-08/09 — ASIC signoff of the refactored core (step 4)
+
+**Frequency policy (decided with the user, 2026-11-09).** Datasheet practice: the *guaranteed* frequency is the one that closes setup at the slow corner (SS 100°C 1.60V), with hold clean at every corner; the typical-corner (TT) frequency is reported separately and labelled "typical". 200MHz stays the TT design target (`config_typ200.json`); `config.json` is now the all-corner signoff configuration.
+
+**Signoff config** (`asic/core_pipelined/config.json`): the 780² multi-corner/all-corner-repair setup of `config_fp780_mc_erep40.json`, plus:
+- CLOCK_PERIOD 10.5ns;
+- `RUN_HEURISTIC_DIODE_INSERTION`;
+- Magic and KLayout DRC switched back on;
+- the new stage-module file list.
+
+Run `runs/sweep_hdi`:
+
+| Check | Result |
+|---|---|
+| Setup | SS **+0.153**, TT +2.885, FF +3.67 (ns) |
+| Hold | TT +0.21, SS +0.70, FF **+0.060** |
+| LVS | clean (0 device / 0 net differences) |
+| KLayout DRC / route DRC | 0 / 0 |
+| Magic DRC (on the real GDS) | 0 outside the SRAM macro; 2,832,939 inside it |
+| Slew/cap/fanout vs library limits | 0 on standard cells at all three corners; 12/17/17 on SRAM pins |
+| Antenna | **3 nets** (1.07×, 1.37×, 1.77× the 400 ratio, all met1) |
+| Area | 0.61mm² die; 169.8k µm² std cells (11,191 of them antenna diodes) + 190.7k µm² SRAM |
+| Power (TT, 95MHz) | 19.1mW |
+
+**Guaranteed: ≈95MHz (10.5ns, SS). Typical: 200MHz target** — TT closes at 5ns within run-to-run noise (+0.078 pre-refactor, −0.19/−0.24 on two post-refactor layouts whose worst paths differ).
+
+Findings along the way:
+1. **The nwell.4 "real DRC" items are not real.** The 424 (now; 488 on 2026-10-25) nwell.4 errors outside the macro appear only with `MAGIC_DRC_USE_GDS=false`, which checks the DEF-derived view. Tap cells are present every 25.76µm in every row, yet every n-well stripe in each check tile was flagged. Re-running only `Magic.DRC` on the streamed GDS (`python3 -m openlane.steps run --id Magic.DRC` with `MAGIC_DRC_USE_GDS=true`, on the run's own state) gives **0 violations outside the macro** on both the 5ns layout and the signoff layout. Magic reports errors while reading the macro GDS (the cell-overlap and unknown-layer warnings from 2026-10-25) but completes the check. Every remaining violation is inside the OpenRAM macro: the standard compiler-qualified-macro waiver.
+2. **Slew/cap: library limits versus OpenLane's targets.** OpenLane checks against MAX_TRANSITION_CONSTRAINT 0.75ns and MAX_CAPACITANCE_CONSTRAINT 0.2pF. These are margins: the sky130_fd_sc_hd libraries' own `default_max_transition` is 1.5ns at every corner, and pin max_capacitance is per cell. `asic/core_pipelined/lib_limits_sta.sh <run>` re-runs OpenSTA on the routed netlist and parasitics with only the library limits. The signoff layout has **zero** standard-cell violations at TT, SS and FF. Against OpenLane's targets it still shows SS slew 1131, cap 92/136/45 (TT/SS/FF). These are the register-file read-select nets: `buf_8` drivers over ~1mm with 6–8 diodes each, all inside the library limits. Both numbers are recorded; the library one is the electrical signoff.
+3. **Antenna: heuristic diode insertion is the lever, with a load cost.** Pre-route diode insertion on nets longer than 90µm: 33 → 3 antenna nets. 60µm: 3 nets, SS −0.149. 45µm: 0 nets but SS −0.248 at 10.5ns. At 11ns the same config came out *worse* (SS −0.395, FF hold −0.018, 1 net), because placement noise with ~11k diodes exceeds the 0.5ns of extra period. The 3 remaining nets are the one open signoff item; the fix needs post-route antenna repair with ECO rerouting, which the Classic flow lacks.
+4. **Tested and reverted:** registering the RAS top (`top_q`, exact, verified by Sail on 1,000 programs) to take the 8:1 stack read out of the fetch path. At 5ns TT it went −0.194 → −0.242: the worst path just moved to EX forwarding → ALU → `result_mem`. Higher placement density (0.60 and 0.70 at 780²) didn't help slew/cap; 0.70 broke SS setup.
+
+Still open: the 3 antenna nets; SS liberty for the SRAM macro (TT-only, so SS numbers on SRAM paths are TT-derived); the MACROS-variable migration (would black-box the macro properly in Magic).
