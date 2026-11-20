@@ -16,6 +16,8 @@
 // sweep many programs.
 module tb_cosim_core #(
     parameter int    FPGA_CFG    = 0,
+    // 1: load formatting in WB (core LOAD_FMT_WB), the ASIC SRAM read fix.
+    parameter int    LOAD_FMT_WB = 0,
     parameter        IMEM_HEX    = "../../sw/coremark/coremark.imem.hex",
     parameter        DMEM_HEX    = "../../sw/coremark/coremark.dmem.hex",
     parameter string REG_TRACE   = "core_reg_trace.txt",
@@ -41,7 +43,8 @@ module tb_cosim_core #(
       .FAST_ADDERS     (FPGA_CFG == 0),
       .DUP_CRITICAL    (FPGA_CFG == 0),
       .LUTRAM_RF       (FPGA_CFG != 0),
-      .IMEM_REG_OUT    (FPGA_CFG != 0)
+      .IMEM_REG_OUT    (FPGA_CFG != 0),
+      .LOAD_FMT_WB     (LOAD_FMT_WB != 0)
   ) DUT (
       .clk_i (clk),
       .rst_ni(rst_n)

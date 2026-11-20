@@ -22,7 +22,8 @@
 //   * a mispredicted branch or an unpredicted / mispredicted JALR
 //     redirects from EX (flush), registered once before reaching the PC,
 //     losing three cycles;
-//   * a load's immediate consumer stalls one cycle (load_use_stall).
+//   * a load's immediate consumer stalls one cycle (load_use_stall), or
+//     two with LOAD_FMT_WB.
 // Everything else forwards: EX/MEM and MEM/WB bypasses into EX, and a
 // write-through bypass in the register file for WB.
 //
@@ -37,6 +38,14 @@
 //   LUTRAM_RF     distributed-RAM register file (FPGA)
 //   IMEM_REG_OUT  instruction BRAM output register, read a cycle early
 //                 (FPGA)
+//   LOAD_FMT_WB   (ASIC SRAM) register the data memory's raw word at the
+//                 end of MEM and format loads in WB. The SRAM macro's data
+//                 output is timed from the clock's falling edge, so with
+//                 formatting in MEM, clock-to-out plus the format AND-OR
+//                 had half a cycle and limited every corner (design-notes
+//                 2026-11-19); here dout0 goes straight into a flop. Cost:
+//                 a load's value exists only in WB, so its consumers stall
+//                 one cycle longer (see cp_decode).
 //
 // Design history (stages 1-3v, every measurement and rejected
 // alternative): docs/design-notes.md and docs/core_pipelined_history.md.
@@ -49,7 +58,8 @@ module core_pipelined #(
     parameter bit FAST_ADDERS = 1'b1,
     parameter bit DUP_CRITICAL = 1'b1,
     parameter bit LUTRAM_RF = 1'b0,
-    parameter bit IMEM_REG_OUT = 1'b0
+    parameter bit IMEM_REG_OUT = 1'b0,
+    parameter bit LOAD_FMT_WB = 1'b0
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -123,9 +133,11 @@ module core_pipelined #(
   logic        br_eq_ex, br_lt_ex, br_invert_ex;
   logic        reg_we_mem, reg_we_wb;
   logic [4:0]  rd_mem, rd_wb;
-  logic [31:0] wdata_wb;
+  logic [31:0] wdata_wb;   // register-file write value
+  logic [31:0] fwd_wb;     // MEM/WB bypass value into EX (see the MEM/WB register)
+  logic        ld_res_mem;
 
-  cp_decode u_decode (
+  cp_decode #(.LOAD_FMT_WB(LOAD_FMT_WB)) u_decode (
       .clk_i                  (clk_i),
       .rst_ni                 (rst_ni),
       .instr_id_i             (instr_id),
@@ -137,6 +149,7 @@ module core_pipelined #(
       .rdata2_id_i            (rdata2_id),
       .reg_we_mem_i           (reg_we_mem),
       .rd_mem_i               (rd_mem),
+      .load_mem_i             (!ld_res_mem),
       .flush_i                (flush),
       .flush_d_i              (flush_d),
       .flush_d2_i             (flush_d2),
@@ -208,7 +221,7 @@ module core_pipelined #(
   /* verilator lint_off UNUSEDSIGNAL */   // observed by testbenches
   logic        mispredict_ex, ras_target_mismatch_ex;
   /* verilator lint_on UNUSEDSIGNAL */
-  logic        ld_res_mem, ld_hi_mem;
+  logic        ld_hi_mem;
   logic [3:0]  ld_b0_mem, ld_sgn_b_mem;
   logic [2:0]  ld_b1_mem, ld_sgn_h_mem;
 
@@ -246,7 +259,7 @@ module core_pipelined #(
       .fwd1_wbo_id_i           (fwd1_wbo_id),
       .fwd2a_mem_id_i          (fwd2a_mem_id),
       .fwd2a_wbo_id_i          (fwd2a_wbo_id),
-      .wdata_wb_i              (wdata_wb),
+      .wdata_wb_i              (fwd_wb),
       .predict_redirect_id_i   (predict_redirect_id),
       .agu_sum_ex_o            (agu_sum_ex),
       .rdata2_ex_fwd_o         (rdata2_ex_fwd),
@@ -302,32 +315,81 @@ module core_pipelined #(
     end
   endgenerate
 
-  // Load formatting, data half: one flat AND-OR from the raw word (or
-  // result_mem for a non-load) under the selects decoded in EX. On the
-  // SRAM, dout launches on the falling edge, so this has half a cycle.
-  logic [31:0] wdata_mem;
-  load_fmt u_ld_fmt (
-      .word_i    (dmem_word_mem),
-      .res_i     (result_mem),
-      .b0_lane_i (ld_b0_mem),
-      .b1_lane_i (ld_b1_mem),
-      .hi_word_i (ld_hi_mem),
-      .sgn_b_i   (ld_sgn_b_mem),
-      .sgn_h_i   (ld_sgn_h_mem),
-      .sel_res_i (ld_res_mem),
-      .data_o    (wdata_mem)
-  );
-
-  // MEM/WB register: wdata_wb is the final writeback value, so the
-  // register-file write and the MEM/WB bypass both read it off a flop.
+  // MEM/WB register. reg_we_wb/rd_wb as always; the data half depends on
+  // where loads are formatted (load_fmt: one flat AND-OR from the raw
+  // word, or result for a non-load, under the selects decoded in EX).
   always_ff @(posedge clk_i) begin
     if (!rst_ni) reg_we_wb <= 1'b0;
     else         reg_we_wb <= reg_we_mem;
   end
 
   always_ff @(posedge clk_i) begin
-    wdata_wb <= wdata_mem;
-    rd_wb    <= rd_mem;
+    rd_wb <= rd_mem;
+  end
+
+  if (!LOAD_FMT_WB) begin : g_fmt_mem
+    // Format in MEM and register the final value: the register-file write
+    // and the MEM/WB bypass both read it off a flop. On the SRAM, dout0 is
+    // timed from the falling edge, so this has half a cycle.
+    logic [31:0] wdata_mem;
+    load_fmt u_ld_fmt (
+        .word_i    (dmem_word_mem),
+        .res_i     (result_mem),
+        .b0_lane_i (ld_b0_mem),
+        .b1_lane_i (ld_b1_mem),
+        .hi_word_i (ld_hi_mem),
+        .sgn_b_i   (ld_sgn_b_mem),
+        .sgn_h_i   (ld_sgn_h_mem),
+        .sel_res_i (ld_res_mem),
+        .data_o    (wdata_mem)
+    );
+    always_ff @(posedge clk_i) wdata_wb <= wdata_mem;
+    assign fwd_wb = wdata_wb;
+  end else begin : g_fmt_wb
+    // Register the raw word (nothing between dout0 and this flop), the
+    // non-load result and the selects; format in WB, which has a full
+    // cycle before the register-file write. The MEM/WB bypass into EX uses
+    // the registered non-load result: loads are never forwarded from WB
+    // (cp_decode's stall holds their consumers until the register file
+    // has the value), so it never needs the formatted word.
+    logic [31:0] word_wb, result_wb;
+    logic        ld_res_wb, ld_hi_wb;
+    logic [3:0]  ld_b0_wb, ld_sgn_b_wb;
+    logic [2:0]  ld_b1_wb, ld_sgn_h_wb;
+    always_ff @(posedge clk_i) begin
+      word_wb     <= dmem_word_mem;
+      result_wb   <= result_mem;
+      ld_res_wb   <= ld_res_mem;
+      ld_b0_wb    <= ld_b0_mem;
+      ld_b1_wb    <= ld_b1_mem;
+      ld_hi_wb    <= ld_hi_mem;
+      ld_sgn_b_wb <= ld_sgn_b_mem;
+      ld_sgn_h_wb <= ld_sgn_h_mem;
+    end
+    load_fmt u_ld_fmt (
+        .word_i    (word_wb),
+        .res_i     (result_wb),
+        .b0_lane_i (ld_b0_wb),
+        .b1_lane_i (ld_b1_wb),
+        .hi_word_i (ld_hi_wb),
+        .sgn_b_i   (ld_sgn_b_wb),
+        .sgn_h_i   (ld_sgn_h_wb),
+        .sel_res_i (ld_res_wb),
+        .data_o    (wdata_wb)
+    );
+    assign fwd_wb = result_wb;
+
+`ifndef SYNTHESIS
+    // The invariant that makes fwd_wb = result_wb correct. A bubble in EX
+    // still carries its (unused) forwarding selects, so only a real
+    // instruction -- any control bit set -- counts.
+    logic ex_valid;
+    assign ex_valid = reg_we_ex || mem_read_ex || mem_write_ex || jal_ex || jalr_ex || branch_ex;
+    always @(posedge clk_i) begin
+      if (rst_ni && ex_valid && reg_we_wb && !ld_res_wb && (fwd1_wb_ex || fwd2_wb_ex || fwd2a_wb_ex))
+        $error("core_pipelined: load forwarded from WB (LOAD_FMT_WB invariant broken)");
+    end
+`endif
   end
 
   // ---- Writeback ----

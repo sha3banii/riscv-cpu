@@ -3,6 +3,7 @@
 # model) and on core_pipelined, and compare their architectural traces.
 #
 #   bench/cosim/run_cosim.sh [FPGA_CFG] [elf] [imem.hex] [dmem.hex]
+#   (env LOAD_FMT_WB=1 builds the core with load formatting in WB)
 #
 # Defaults: FPGA_CFG=0 (ASIC parameter set), CoreMark. Sail stops at the
 # program's last self-loop (`j <self>`) in address order, found in the
@@ -39,7 +40,7 @@ echo "halt loop at 0x$halt_pc"
 cd "$here"
 rm -rf "$work/obj"
 verilator --binary --timing -Wno-fatal -Wno-DECLFILENAME -Wno-PINMISSING --Mdir "$work/obj" \
-    -GFPGA_CFG="$cfg" -GIMEM_HEX="\"$imem\"" -GDMEM_HEX="\"$dmem\"" \
+    -GFPGA_CFG="$cfg" -GLOAD_FMT_WB="${LOAD_FMT_WB:-0}" -GIMEM_HEX="\"$imem\"" -GDMEM_HEX="\"$dmem\"" \
     -GREG_TRACE="\"$work/core_reg_trace.txt\"" -GSTORE_TRACE="\"$work/core_store_trace.txt\"" \
     -I"$root/rtl" "$root"/rtl/*.sv "$here/tb_cosim_core.sv" --top-module tb_cosim_core \
     > "$work/build.log" 2>&1 || { tail -20 "$work/build.log"; exit 2; }

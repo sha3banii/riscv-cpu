@@ -18,7 +18,11 @@
 //     now in EX. It is held in ID one cycle (a bubble enters EX) and then
 //     forwards the loaded value from WB -- there is no MEM-stage load
 //     bypass, which would put the data memory's read delay in series with
-//     the ALU.
+//     the ALU. With LOAD_FMT_WB a load's value only exists (formatted) in
+//     WB, so the stall also covers a matching load in MEM: the consumer
+//     waits in ID until the load is in WB and reads the value through the
+//     register file's write-through bypass (2 cycles right after a load,
+//     1 cycle one instruction later).
 //   * Bubbles (control fields forced to 0) on reset, in the first cycle
 //     after reset (id_stale: ID holds no real instruction), for the
 //     wrong-path instructions behind an EX redirect (flush_d, flush_d2)
@@ -31,7 +35,9 @@
 // because their effects are always gated by a control field.
 //
 // Design history and measurements: docs/design-notes.md (stages 3c-3s).
-module cp_decode (
+module cp_decode #(
+    parameter bit LOAD_FMT_WB = 1'b0   // see core_pipelined.sv
+) (
     input  logic        clk_i,
     input  logic        rst_ni,
     input  logic [31:0] instr_id_i,
@@ -44,6 +50,9 @@ module cp_decode (
     // The instruction now in MEM, for the MEM/WB forwarding compare.
     input  logic        reg_we_mem_i,
     input  logic [4:0]  rd_mem_i,
+    /* verilator lint_off UNUSEDSIGNAL */   // LOAD_FMT_WB only
+    input  logic        load_mem_i,       // the instruction in MEM is a load
+    /* verilator lint_on UNUSEDSIGNAL */
     // Squash controls (see header).
     input  logic        flush_i,
     input  logic        flush_d_i,
@@ -194,9 +203,20 @@ module cp_decode (
   // ---- Load-use stall ----
   // Uses the low-fanout rs copy: the decoder's rs1/rs2 also select the
   // whole register-file read.
-  logic mem_read_ex;
-  assign load_use_stall_o = mem_read_ex && rd_ex != 5'd0 &&
-                            (rd_ex == rs_hz_id_i[4:0] || rd_ex == rs_hz_id_i[9:5]);
+  logic mem_read_ex, stall_ex, stall_mem;
+  assign stall_ex  = mem_read_ex && rd_ex != 5'd0 &&
+                     (rd_ex == rs_hz_id_i[4:0] || rd_ex == rs_hz_id_i[9:5]);
+  // A load in MEM can sit right behind a redirecting instruction now in
+  // EX, so -- unlike stall_ex, which needs a load in EX -- this can hit an
+  // instruction that is being squashed this cycle (the one-cycle
+  // predict_redirect_id_d window, or flush_d/flush_d2). Stalling it would
+  // hold that wrong-path instruction in ID past its squash and drop the
+  // correct fetch behind it, so it is suppressed: a squashed instruction
+  // needs no operands.
+  assign stall_mem = LOAD_FMT_WB && load_mem_i && rd_mem_i != 5'd0 &&
+                     (rd_mem_i == rs_hz_id_i[4:0] || rd_mem_i == rs_hz_id_i[9:5]) &&
+                     !(predict_redirect_id_d_i || flush_d_i || flush_d2_i || id_stale_i);
+  assign load_use_stall_o = stall_ex || stall_mem;
 
   // ---- ID/EX register: control fields ----
   logic reg_we_ex_q, mem_write_ex_q, jal_ex_q, jalr_ex_q;

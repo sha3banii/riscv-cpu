@@ -39,7 +39,10 @@ module asic_core_pipelined_top (
 
   core_pipelined #(
       .INIT_FILE     ("/home/faisal/projects/riscv-cpu/sim/progs/diverse_opcodes.hex"),
-      .USE_SRAM_DMEM (1)
+      .USE_SRAM_DMEM (1),
+      // The SRAM's dout0 is timed from the falling clock edge: register it
+      // raw and format loads in WB (see core_pipelined.sv).
+      .LOAD_FMT_WB   (1'b1)
   ) u_core (
       .clk_i     (clk_i),
       .rst_ni    (rst_sync_n),

@@ -8,8 +8,9 @@ module tb_coremark_pipelined #(
     // 1 = the FPGA build's core parameters (fpga_top_pipelined.sv):
     // behavioral adders, no keep_hierarchy duplication, distributed-RAM
     // register file. 0 = the defaults (ASIC). Run with -GFPGA_CFG=1.
-    parameter int FPGA_CFG = 0
-);
+    parameter int FPGA_CFG = 0,
+    // 1: load formatting in WB (core LOAD_FMT_WB), the ASIC SRAM read fix.
+    parameter int    LOAD_FMT_WB = 0);
 
   // FPGA_CFG uses fpga_top_pipelined's right-sized memories (16KB each:
   // CoreMark is 11.8KB of code, and its data + 8KB stack end ~9.6KB into
@@ -31,7 +32,8 @@ module tb_coremark_pipelined #(
       .FAST_ADDERS     (FPGA_CFG == 0),
       .DUP_CRITICAL    (FPGA_CFG == 0),
       .LUTRAM_RF       (FPGA_CFG != 0),
-      .IMEM_REG_OUT    (FPGA_CFG != 0)
+      .IMEM_REG_OUT    (FPGA_CFG != 0),
+      .LOAD_FMT_WB     (LOAD_FMT_WB != 0)
   ) DUT (
       .clk_i (clk),
       .rst_ni(rst_n)
@@ -128,10 +130,17 @@ module tb_coremark_pipelined #(
       $display("  crc=0x%04h crclist=0x%04h crcmatrix=0x%04h crcstate=0x%04h",
                 report_word(0), report_word(1), report_word(2), report_word(3));
       $display("  iterations=%0d err=%0d", iterations, err);
-      if (err == 0) begin
-        $display("ALL TESTS PASSED (CRCs match CoreMark's own known-good reference)");
-      end else begin
+      // CoreMark's own err only covers the seed sets it recognizes: a wrong
+      // load that corrupts the seeds gives an unknown configuration and
+      // err = 0 with different CRCs (seen 2026-11-19). So the exact CRCs of
+      // this build's one-iteration performance run are required too.
+      if (err != 0) begin
         $display("%0d TEST(S) FAILED (CRC mismatch against known-good reference)", err);
+      end else if (report_word(1) != 32'he714 || report_word(2) != 32'h1fd7 ||
+                   report_word(3) != 32'h8e3a || iterations != 1) begin
+        $display("1 TEST(S) FAILED (CRCs differ from the performance run's known values)");
+      end else begin
+        $display("ALL TESTS PASSED (CRCs match CoreMark's own known-good reference)");
       end
       $display("CoreMark/MHz = %0f", (iterations * 1_000_000.0) / cycles);
       $display("retired=%0d IPC=%0f", retired_count, real'(retired_count) / real'(cycles));

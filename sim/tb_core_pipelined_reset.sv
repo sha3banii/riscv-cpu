@@ -11,8 +11,9 @@
 //   B (reset_first_insn_b.hex): jal x0,+8 ; addi x1,x1,100 ; addi x2,x2,1 ; loop
 //       -> x1 never written; x2 written exactly once, with 1.
 module tb_core_pipelined_reset #(
-    parameter int FPGA_CFG = 0
-);
+    parameter int FPGA_CFG = 0,
+    // 1: load formatting in WB (core LOAD_FMT_WB), the ASIC SRAM read fix.
+    parameter int    LOAD_FMT_WB = 0);
 
   logic clk, rst_n;
   initial clk = 0;
@@ -24,12 +25,14 @@ module tb_core_pipelined_reset #(
   core_pipelined #(
       .INIT_FILE   ("progs/reset_first_insn_a.hex"),
       .FAST_ADDERS (FPGA_CFG == 0), .DUP_CRITICAL(FPGA_CFG == 0),
-      .LUTRAM_RF   (FPGA_CFG != 0), .IMEM_REG_OUT(FPGA_CFG != 0)
+      .LUTRAM_RF   (FPGA_CFG != 0), .IMEM_REG_OUT(FPGA_CFG != 0),
+      .LOAD_FMT_WB     (LOAD_FMT_WB != 0)
   ) DUT_A (.clk_i(clk), .rst_ni(rst_a));
   core_pipelined #(
       .INIT_FILE   ("progs/reset_first_insn_b.hex"),
       .FAST_ADDERS (FPGA_CFG == 0), .DUP_CRITICAL(FPGA_CFG == 0),
-      .LUTRAM_RF   (FPGA_CFG != 0), .IMEM_REG_OUT(FPGA_CFG != 0)
+      .LUTRAM_RF   (FPGA_CFG != 0), .IMEM_REG_OUT(FPGA_CFG != 0),
+      .LOAD_FMT_WB     (LOAD_FMT_WB != 0)
   ) DUT_B (.clk_i(clk), .rst_ni(rst_b));
   assign rst_a = rst_n;
   assign rst_b = rst_n;

@@ -4,6 +4,7 @@
 # their architectural traces are compared.
 #
 #   bench/cosim/run_cosim_arch.sh [FPGA_CFG] [elfs_dir]
+#   (env LOAD_FMT_WB=1 builds the core with load formatting in WB)
 #
 # For programs with other section names (e.g. bench/random's plain .text/
 # .data), set IMEM_SECTIONS=.text DMEM_SECTIONS=.data.
@@ -25,7 +26,7 @@ mkdir -p "$work"
 python3 "$here/make_sail_config.py" "$sail" "$work/sail.json" > /dev/null
 cd "$here"
 verilator --binary --timing -Wno-fatal -Wno-DECLFILENAME -Wno-PINMISSING --Mdir "$work/obj" \
-    -GFPGA_CFG="$cfg" -GIMEM_HEX='""' -GDMEM_HEX='""' \
+    -GFPGA_CFG="$cfg" -GLOAD_FMT_WB="${LOAD_FMT_WB:-0}" -GIMEM_HEX='""' -GDMEM_HEX='""' \
     -I"$rtl" "$rtl"/*.sv "$here/tb_cosim_core.sv" --top-module tb_cosim_core \
     > "$work/build.log" 2>&1 || { tail -20 "$work/build.log"; exit 2; }
 

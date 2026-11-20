@@ -20,8 +20,9 @@ module tb_riscv_arch_test_pipelined #(
     // 1 = the FPGA build's core parameters (fpga_top_pipelined.sv):
     // behavioral adders, no keep_hierarchy duplication, distributed-RAM
     // register file. 0 = the defaults (ASIC). Run with -GFPGA_CFG=1.
-    parameter int FPGA_CFG = 0
-);
+    parameter int FPGA_CFG = 0,
+    // 1: load formatting in WB (core LOAD_FMT_WB), the ASIC SRAM read fix.
+    parameter int    LOAD_FMT_WB = 0);
 
   localparam int IMEM_WORDS = 'h10000;
   localparam int DMEM_BYTES = 'h10000;
@@ -38,7 +39,8 @@ module tb_riscv_arch_test_pipelined #(
       .FAST_ADDERS     (FPGA_CFG == 0),
       .DUP_CRITICAL    (FPGA_CFG == 0),
       .LUTRAM_RF       (FPGA_CFG != 0),
-      .IMEM_REG_OUT    (FPGA_CFG != 0)
+      .IMEM_REG_OUT    (FPGA_CFG != 0),
+      .LOAD_FMT_WB     (LOAD_FMT_WB != 0)
   ) DUT (
       .clk_i  (clk),
       .rst_ni (rst_n)
