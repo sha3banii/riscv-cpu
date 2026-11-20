@@ -8,28 +8,29 @@
 # per-pin max_capacitance). This re-runs OpenSTA on a finished run's
 # routed netlist and extracted parasitics with those design targets
 # removed from the SDC, so only the libraries' limits apply, at all three
-# corners. The SRAM macro uses its original (signoff) liberty, not the
-# flow-only .flow.lib, so its table-edge pin limits stay visible.
+# corners. The SRAM macro uses its SPICE-characterized liberty for each
+# corner (asic/dmem_sram/char, 2026-11-19), not the flow-only .flow.lib,
+# so its table-edge pin limits stay visible.
 #
 # Usage: ./lib_limits_sta.sh <run dir>    e.g. runs/sweep_hdi
 # Writes <run dir>/lib_limits/{tt,ss,ff}.rpt and prints a summary.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 run="$(cd "$1" && pwd)"
-fin="$run/final"
+fin="${FINAL_DIR:-$run/final}"
 out="$run/lib_limits"
 mkdir -p "$out"
 pdk=$(ls -d ~/.volare/volare/sky130/versions/*/sky130A | head -1)
 lib="$pdk/libs.ref/sky130_fd_sc_hd/lib"
-sram="$here/../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib"
+sram="$here/../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8"
 
 grep -vE "set_max_(transition|capacitance|fanout)" "$fin"/sdc/*.sdc > "$out/libonly.sdc"
 
 cat > "$out/sta.tcl" <<EOF
 define_corners tt ss ff
-foreach {corner l} {tt tt_025C_1v80 ss ss_100C_1v60 ff ff_n40C_1v95} {
+foreach {corner l m} {tt tt_025C_1v80 TT_1p8V_25C ss ss_100C_1v60 SS_1p6V_100C ff ff_n40C_1v95 FF_1p95V_n40C} {
   read_liberty -corner \$corner $lib/sky130_fd_sc_hd__\$l.lib
-  read_liberty -corner \$corner $sram
+  read_liberty -corner \$corner ${sram}_\$m.spice.lib
 }
 read_verilog [glob $fin/pnl/*.pnl.v]
 link_design asic_core_pipelined_top

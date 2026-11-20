@@ -4245,3 +4245,42 @@ At every corner and period the worst path starts at `u_dmem_macro/dout0[31]`, an
 - buffer `dout0` at the macro, which is cheap and behavior-neutral;
 - give the read a full cycle (rising-edge SRAM clock, capture next cycle; load-use penalty 1 → 2 cycles), the standard fix; the SRAM's own minimum period then becomes the limit: ≈178MHz TT, ≈70MHz SS;
 - a different memory.
+
+## 2026-11-19 — SRAM read path fixed: LOAD_FMT_WB (task #12)
+
+**Change** (`core_pipelined` parameter `LOAD_FMT_WB`, enabled in `asic_core_pipelined_top`; default 0 elsewhere, cycle-identical to before):
+- **MEM:** the data memory's raw word goes straight into a flop at the end of MEM (`g_fmt_wb.word_wb`), with nothing between the SRAM's `dout0` and it. That half-cycle path now holds only the SRAM's clock-to-out.
+- **WB:** `load_fmt` (lane select, sign/zero extension) moves to WB, which has a full cycle before the register-file write.
+- **Forwarding:** the MEM/WB bypass into EX uses a registered copy of the non-load result (`result_wb`), so the moved AND-OR is not on EX's critical path. Loads are never forwarded from WB; a simulation assertion checks this, counting only real (non-bubble) instructions in EX.
+- **Stall:** `cp_decode`'s load-use stall also covers a matching load in MEM (`stall_mem`). A load's immediate consumer stalls 2 cycles, one instruction later 1, and the value arrives through the register file's write-through bypass.
+
+**Bug found in bring-up.** The Sail random co-simulation diverged after `lw x14; jal …`. A trace showed that `stall_mem` (load now in MEM, JAL in EX) held a wrong-path instruction in ID during the one-cycle `predict_redirect_id_d` squash window. The hold dropped the correct fetch behind it, the wrong-path `bgeu` escaped into EX, and it "mispredicted" the core away from the call. In the old design a stall needed a load in EX, which can never coincide with that window, because EX then holds the redirecting instruction. Fix: `stall_mem` is suppressed when ID's instruction is being squashed (`predict_redirect_id_d`, `flush_d`, `flush_d2`, `id_stale`).
+
+**Test gap found and closed.** That buggy build "passed" `tb_coremark_pipelined`: the bad load corrupted CoreMark's seeds, so it ran an unrecognized configuration, reported `err = 0`, and gave different CRCs (0xdbf8…). The testbench now also requires the exact performance-run CRCs (crclist 0xe714, crcmatrix 0x1fd7, crcstate 0x8e3a, 1 iteration). Checked by rebuilding with the fix removed: it now FAILS.
+
+**Verification** (both FPGA_CFG parameter sets):
+- `LOAD_FMT_WB=0`: unit/core regression passes, arch-test identical to golden (results and cycles), CoreMark 1,059,945 cycles.
+- `LOAD_FMT_WB=1`:
+  - arch-test 39/44, the same pass/fail set;
+  - Sail co-simulation: CoreMark (527,033 register writes and 16,184 stores) and arch-test (39 match + the 5 by-design Misalign) both match, and all 1,000 random programs match;
+  - the SRAM-model load/store and misalign tests pass;
+  - the WB-forwarding assertion never fired.
+- Cost: CoreMark **1,088,374 cycles, 0.919 CoreMark/MHz** (was 0.943, −2.6%).
+
+**ASIC** (`runs/lfw_6ns_ss`, `config.json`: 6ns implementation, 780², multi-corner, heuristic diodes):
+- **Which SRAM liberty the flow uses.** OpenLane can give the macro only one liberty (`EXTRA_LIBS`). Putting the per-corner files in `LIB` instead makes Yosys pass the SRAM to ABC, which segfaults. With the TT file in the flow (run `lfw_6ns`), 19 standard-cell pins at SS exceeded 1.5ns. All were on `dout0` nets, which the SRAM drives with a 1–3.6ns slew at SS, and repair never saw it. The flow now uses the **SS** SPICE liberty (`*.spice.flow.lib`, pin limits relaxed as before). Electrical repair then buffers those nets, at the price of pessimistic in-flow TT timing on SRAM paths. That only means OpenLane exits on deferred TT setup errors; real per-corner timing comes from `period_sweep.sh`.
+- **Signoff (real per-corner SRAM liberties, `period_sweep.sh` / `lib_limits_sta.sh`):**
+
+| Corner | Layout setup met from | SRAM minimum period | Limit |
+|---|---|---|---|
+| TT | ~5.55ns (+0.046 at 5.6) | 5.605ns | **5.605ns ≈ 178MHz** |
+| SS | ~11.3ns (+2.95 at 14.375) | 14.375ns | **14.375ns ≈ 69.6MHz (guaranteed)** |
+| FF | < 4.5ns | 3.491ns | ≥ 222MHz |
+
+  - Hold is met at all corners (FF +0.080).
+  - LVS clean; KLayout and route DRC 0; 3 antenna nets.
+  - **0 standard-cell slew/cap/fanout violations against library limits at TT/SS/FF.**
+  - The remaining SRAM-pin entries are the macro liberty's own 0.5ns pin `max_transition` (OpenRAM's default) against its own characterized output slew (1.04ns minimum at SS): a self-inconsistent limit inside the macro file, waived.
+- **Before/after**, with the same real SRAM liberties: typical **≈95 → ≈178MHz**, guaranteed **≈46 → ≈69.6MHz**. CoreMark/s ≈ 0.919 × f: **≈164 typical, ≈64 guaranteed** (was ≈90 / ≈43).
+- At SS and TT the SRAM's own minimum period is now the limit. At SS the next limiter would be the EX ALU path (`result_mem[31]`, ≈11.3ns).
+- Next: the 3 antenna nets; Magic DRC on the new GDS (expected clean outside the macro, as before); a faster or different memory if more speed is wanted.

@@ -287,3 +287,10 @@ Supersedes the 2026-11-09 Fmax figures, which used the macro's analytical (estim
 SRAM (port 0, SPICE): min period TT 5.605ns / SS 14.375ns / FF 3.491ns; clk→dout TT 1.81–2.64ns (old file: 0.34–0.48ns).
 Fmax (ASIC):    **≈46MHz guaranteed (SS)**, **≈95MHz typical (TT)**, ≈170MHz FF — committed signoff layout, real SRAM libs, OpenSTA period sweep. Limited at every corner by the half-cycle SRAM read path (dout0 → load format → wdata_wb), not by the core logic.
 Notes:          The SRAM read path is now the top ASIC item (task #12). A full-cycle read would make the SRAM's own minimum period the limit: ≈178MHz TT / ≈70MHz SS, at the cost of a 2-cycle load-use penalty. Details: design-notes 2026-11-10 → 19.
+
+## Milestone: SRAM read path fixed (LOAD_FMT_WB) — 2026-11-19
+Correctness:    LOAD_FMT_WB=1 (ASIC): arch-test 39/44 (same set); Sail co-simulation CoreMark, arch-test and 1,000 random programs match; CoreMark exact CRCs. LOAD_FMT_WB=0 unchanged (arch-test identical to golden).
+CoreMark/MHz:   **0.919** (ASIC config; 1,088,374 cycles; load-use penalty 2 cycles). FPGA config unchanged at 0.943.
+Fmax (ASIC):    **≈178MHz typical (TT)**, **≈69.6MHz guaranteed (SS)**, ≥222MHz FF. Both TT and SS are set by the SRAM macro's own SPICE minimum period (5.605 / 14.375ns); the layout itself meets 5.6ns at TT and ≈11.3ns at SS. Was ≈95 / ≈46MHz.
+CoreMark/s:     ≈164 typical, ≈64 guaranteed (was ≈90 / ≈43).
+Signoff:        LVS clean, KLayout/route DRC 0, 0 standard-cell slew/cap/fanout violations vs library limits at all corners, hold met (FF +0.080). Open: 3 antenna nets. SRAM-pin entries are the macro liberty's own self-inconsistent 0.5ns limit (waived).

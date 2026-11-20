@@ -22,7 +22,7 @@
         "dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8_blackbox.v"
     ],
     "CLOCK_PORT": "clk_i",
-    "CLOCK_PERIOD": 10.5,
+    "CLOCK_PERIOD": 6.0,
     "STA_CORNERS": [
         "nom_tt_025C_1v80",
         "max_ss_100C_1v60",
@@ -30,9 +30,6 @@
     ],
     "EXTRA_LEFS": [
         "dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8.lef"
-    ],
-    "EXTRA_LIBS": [
-        "dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.flow.lib"
     ],
     "EXTRA_GDS_FILES": [
         "dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8.gds"
@@ -85,5 +82,8 @@
     "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 40,
     "DESIGN_REPAIR_MAX_CAP_PCT": 30,
     "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 30,
-    "RUN_HEURISTIC_DIODE_INSERTION": true
+    "RUN_HEURISTIC_DIODE_INSERTION": true,
+    "EXTRA_LIBS": [
+        "dir::../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8_SS_1p6V_100C.spice.flow.lib"
+    ]
 }
