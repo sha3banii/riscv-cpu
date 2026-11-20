@@ -1,0 +1,47 @@
+diff --git a/compiler/characterizer/fake_sram.py b/compiler/characterizer/fake_sram.py
+index 33b1af5..07ed7e7 100644
+--- a/compiler/characterizer/fake_sram.py
++++ b/compiler/characterizer/fake_sram.py
+@@ -19,6 +19,14 @@ class fake_sram(sram_config):
+                              num_banks, words_per_row, num_spare_rows,
+                              num_spare_cols)
+         self.name = name
++        # The lib/datasheet writers read these from a real sram object; a
++        # fake one has no layout or verification results of its own. Take
++        # the macro size from the config (macro_width/macro_height, um,
++        # from its LEF) so the .lib area matches; 0 if not given.
++        self.width = getattr(OPTS, "macro_width", 0)
++        self.height = getattr(OPTS, "macro_height", 0)
++        self.drc_errors = "skipped"
++        self.lvs_errors = "skipped"
+         if write_size and self.write_size != self.word_size:
+             self.num_wmasks = int(ceil(self.word_size / self.write_size))
+         else:
+diff --git a/sram_char.py b/sram_char.py
+index 0c9738b..a0f1f86 100755
+--- a/sram_char.py
++++ b/sram_char.py
+@@ -67,6 +67,7 @@ OPTS.trim_netlist = False
+ # Characterize the design
+ start_time = datetime.datetime.now()
+ from openram.characterizer import lib
++from openram.globals import print_time
+ debug.print_raw("LIB: Characterizing... ")
+ lib(out_dir=OPTS.output_path, sram=s, sp_file=sp_file, use_model=False)
+ print_time("Characterization", datetime.datetime.now(), start_time)
+diff --git a/technology/sky130/tech/tech_configs/tech_cypress_cell.py b/technology/sky130/tech/tech_configs/tech_cypress_cell.py
+index f02f4a4..39d28f4 100644
+--- a/technology/sky130/tech/tech_configs/tech_cypress_cell.py
++++ b/technology/sky130/tech/tech_configs/tech_cypress_cell.py
+@@ -742,7 +742,10 @@ spice["fet_libraries"] = { "TT": [[os.environ.get("SPICE_MODEL_DIR") + "/sky130.
+                            "FS": [[os.environ.get("SPICE_MODEL_DIR") + "/sky130.lib.spice", "fs"]] }
+ 
+ # spice stimulus related variables
+-spice["feasible_period"] = 10        # estimated feasible period in ns
++# Starting guess for the feasible-period search, in ns. Overridable per run
++# (OPENRAM_FEASIBLE_PERIOD) to step around delay.find_feasible_period's
++# multi-port restart loop when one port needs a longer period than this.
++spice["feasible_period"] = float(os.environ.get("OPENRAM_FEASIBLE_PERIOD", 10))
+ spice["supply_voltages"] = [1.7, 1.8, 1.9] # Supply voltage corners in [Volts]
+ spice["nom_supply_voltage"] = 1.8    # Nominal supply voltage in [Volts]
+ spice["rise_time"] = 0.005           # rise time in [Nano-seconds]

@@ -281,3 +281,9 @@ Signoff:        LVS clean; KLayout DRC 0; route DRC 0; Magic DRC 0 outside the S
 Area:           0.61mm² die (780×780µm); 169.8k µm² standard cells (incl. 11,191 antenna diodes) + 190.7k µm² SRAM.
 Power:          19.1mW (TT, 95MHz).
 Notes:          OpenLane's own slew/cap targets (0.75ns / 0.2pF, half the library's 1.5ns) still show SS slew 1131 / cap 136, on register-file read-select nets; those are margins, not library violations. Full detail: design-notes 2026-11-08/09.
+
+## Correction: real SRAM timing (SPICE characterization) — 2026-11-19
+Supersedes the 2026-11-09 Fmax figures, which used the macro's analytical (estimated) TT liberty file.
+SRAM (port 0, SPICE): min period TT 5.605ns / SS 14.375ns / FF 3.491ns; clk→dout TT 1.81–2.64ns (old file: 0.34–0.48ns).
+Fmax (ASIC):    **≈46MHz guaranteed (SS)**, **≈95MHz typical (TT)**, ≈170MHz FF — committed signoff layout, real SRAM libs, OpenSTA period sweep. Limited at every corner by the half-cycle SRAM read path (dout0 → load format → wdata_wb), not by the core logic.
+Notes:          The SRAM read path is now the top ASIC item (task #12). A full-cycle read would make the SRAM's own minimum period the limit: ≈178MHz TT / ≈70MHz SS, at the cost of a 2-cycle load-use penalty. Details: design-notes 2026-11-10 → 19.
