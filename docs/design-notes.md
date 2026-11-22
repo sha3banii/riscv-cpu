@@ -4284,3 +4284,19 @@ At every corner and period the worst path starts at `u_dmem_macro/dout0[31]`, an
 - **Before/after**, with the same real SRAM liberties: typical **≈95 → ≈178MHz**, guaranteed **≈46 → ≈69.6MHz**. CoreMark/s ≈ 0.919 × f: **≈164 typical, ≈64 guaranteed** (was ≈90 / ≈43).
 - At SS and TT the SRAM's own minimum period is now the limit. At SS the next limiter would be the EX ALU path (`result_mem[31]`, ≈11.3ns).
 - Next: the 3 antenna nets; Magic DRC on the new GDS (expected clean outside the macro, as before); a faster or different memory if more speed is wanted.
+
+## 2026-11-21 — Signoff loose ends on the LOAD_FMT_WB layout
+
+- **Magic DRC on the real GDS** (`Magic.DRC`, `MAGIC_DRC_USE_GDS=true`, rerun on `runs/lfw_6ns_ss`'s own state): 2,832,939 violations, **all inside the OpenRAM macro**, **0 outside**. Same as the earlier layouts: the compiler-qualified macro is waived, and our logic is DRC-clean in Magic as well as KLayout.
+- **Antenna** (3 nets on the committed layout, ratios 2.99× / 1.71× / 1.41× of 400):
+
+  | Run | Heuristic diode threshold | Antenna nets | TT setup at 5.6ns | SS setup at 14.375ns | FF hold |
+  |---|---|---|---|---|---|
+  | `lfw_6ns_ss` (committed) | 90µm | **3** | **+0.046** | +2.951 | +0.080 |
+  | `lfw_ant60` | 60µm | 2 | −0.128 | +2.704 | +0.082 |
+  | `lfw_ant45` | 45µm | 2 | −0.116 | +2.742 | +0.081 |
+
+  One fewer net costs ≈0.13ns at TT, ≈2% of the typical frequency (TT is already at the SRAM's own 5.605ns limit). That is not worth it, so the committed layout stays.
+
+  **Open:** the remaining fix is post-route antenna repair on just those nets (OpenROAD `repair_antennas` with ECO rerouting, or explicit diodes on the three nets), which the Classic flow doesn't do. It has to be done before any tapeout.
+- **Tooling note:** two of this session's wait loops hung because `pgrep -f <pattern>` matched the loop's own command line (the same pitfall as `pkill -f` earlier). Use `pgrep -x <name>` or PIDs.

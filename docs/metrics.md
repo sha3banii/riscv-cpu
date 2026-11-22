@@ -293,4 +293,4 @@ Correctness:    LOAD_FMT_WB=1 (ASIC): arch-test 39/44 (same set); Sail co-simula
 CoreMark/MHz:   **0.919** (ASIC config; 1,088,374 cycles; load-use penalty 2 cycles). FPGA config unchanged at 0.943.
 Fmax (ASIC):    **≈178MHz typical (TT)**, **≈69.6MHz guaranteed (SS)**, ≥222MHz FF. Both TT and SS are set by the SRAM macro's own SPICE minimum period (5.605 / 14.375ns); the layout itself meets 5.6ns at TT and ≈11.3ns at SS. Was ≈95 / ≈46MHz.
 CoreMark/s:     ≈164 typical, ≈64 guaranteed (was ≈90 / ≈43).
-Signoff:        LVS clean, KLayout/route DRC 0, 0 standard-cell slew/cap/fanout violations vs library limits at all corners, hold met (FF +0.080). Open: 3 antenna nets. SRAM-pin entries are the macro liberty's own self-inconsistent 0.5ns limit (waived).
+Signoff:        LVS clean, KLayout/route DRC 0, Magic DRC (GDS) 0 outside the SRAM macro, 0 standard-cell slew/cap/fanout violations vs library limits at all corners, hold met (FF +0.080). Open: 3 antenna nets (2.99×/1.71×/1.41×; lower diode thresholds reach 2 nets but cost ≈2% TT). SRAM-pin entries are the macro liberty's own self-inconsistent 0.5ns limit (waived).

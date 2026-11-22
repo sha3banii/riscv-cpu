@@ -166,13 +166,29 @@ remaining item (2 antenna violations, understood but not yet resolved).
 
 **Shuttle choice is no longer hypothetical**: Tiny Tapeout's tiles
 (~0.016mm²) are far too small for anything built so far — not viable.
-**efabless ChipIgnite** is the real target: sky130, ~$9,750/submission,
-10mm² project area, built on the pre-designed **Caravel** harness chip
+**chipIgnite is the real target**, now run by **ChipFoundry**
+(chipfoundry.io; founded by ex-Efabless staff after Efabless shut down in
+early 2025, and it bought Efabless's IP). Checked 2026-11-21 on
+ChipFoundry's own pages: **$14,950/project** (was $9,750 under Efabless)
+for 100 QFN parts plus one Caravel eval board; sky130; **~10mm²** user
+area on Caravel (also Caravel Mini ~2mm², OpenFrame ~15mm²); submission
+is the user-area GDS only, checked with mpw_precheck. Payment: a $500
+reservation, 50% at the commit deadline (60 days before submission),
+the rest 14 days before. Listed shuttle: CI2612 (Dec 2026, deadlines
+not published; "three shuttles in 2026" otherwise TBD). Unconfirmed on
+their pages: user-area dimensions, and whether timing signoff is
+checked. Alternatives: Cadence's SKY130 MPW service (aimed at academia;
+latest round found closed Jan 2026) and wafer.space (GF180MCU, ~$7–8k
+per ~20mm² slot — a different process, so the sky130 work and SRAM
+macro wouldn't carry over). The chipIgnite target is built on the
+pre-designed **Caravel** harness chip
 (which already provides the IO pad ring, ESD, power distribution,
 management core, and clocking — we don't design any of that). Our job
 would be a `user_project_wrapper` module wrapping our own design to
 Caravel's fixed port template, plus our own floorplan/PDN/P&R for just
-that ~2.8mm×2.8mm user area — the same skill already proven on
+that user area (2.920×3.520mm in the Caravel user-project template,
+≈10.3mm²; confirm against ChipFoundry's current template before
+committing) — the same skill already proven on
 dmem_sram, just scoped to a bigger slice. Full detail, including what
 comes back (packaged QFN64 chips + eval boards), the real bring-up
 sequence, and PCB responsibility, is in docs/design-notes.md's
