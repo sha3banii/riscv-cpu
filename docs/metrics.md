@@ -304,3 +304,13 @@ CoreMark/s:     FPGA ≈372 (was ≈170). ASIC ≈379 typical / ≈149 guarantee
 Area:           FPGA 1,314 LUTs / 551 FFs / 4 DSP48 / 8 BRAM (was 1,214 / 527 / 0 / 8). ASIC die 860×860µm = 0.740mm² (was 0.608); standard cells 269,840µm² (was 176,912).
 Signoff:        LVS clean; KLayout and route DRC 0; 2 antenna nets (was 3); 0 standard-cell slew/cap/fanout violations vs library limits at TT/SS/FF. Magic DRC: in-flow DEF view only (467 nwell.4 outside the macro, the known DEF-view artifact); GDS re-check not rerun.
 Notes:          Details and the sequence of timing fixes: design-notes.md 2026-12-20, docs/m_extension_design.md ("as built").
+
+## Milestone: M extension complete (divider) — FPGA runs the ASIC pipeline — 2026-12-20
+Correctness:    riscv-arch-test M 8/8 + RV32I 39/44 (by design); Sail co-sim of full rv32im CoreMark (hardware divide) and 450 random programs in all four configurations; rv32i CoreMark cycle-identical.
+CoreMark/MHz:   **2.141** (rv32im, hardware multiply and divide; both FPGA and ASIC builds now use LOAD_FMT_WB=1 and are cycle-identical).
+Fmax (FPGA):    160MHz board build, WNS +0.007 / WHS +0.085.
+Fmax (ASIC):    **≈165MHz typical (TT, layout-limited: multiplier operand fan-out)**; **≈69.6MHz guaranteed (SS, SRAM-limited, +2.62ns)**.
+CoreMark/s:     FPGA ≈343. ASIC ≈353 typical / ≈149 guaranteed (RV32I baseline: ≈164 / ≈64).
+Area:           FPGA 1,587 LUTs / 821 FFs / 4 DSP48 / 8 BRAM. ASIC die 900×900µm = 0.810mm²; standard cells 294,689µm².
+Signoff:        LVS clean; KLayout/route DRC 0; 0 standard-cell slew violations; open: 8 antenna nets, 1 SS max-cap net, GDS-mode Magic DRC re-check.
+Notes:          design-notes.md 2026-12-20 (step 3).

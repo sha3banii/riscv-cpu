@@ -88,7 +88,7 @@ the ASIC version. The routed TT path got worse (6.06 vs 5.64ns). The EX
 half's real limit is operand fan-out (each operand bit drives ~33 gates,
 ≈1.2ns of buffer tree), not the layer count.
 
-## Divide: iterative, holding EX
+## Divide: original plan (superseded by "as built" below)
 
 A radix-2 divider: one quotient bit per cycle, 32 cycles plus a cycle to
 start and finish. The spec's special cases give fixed results, never
@@ -125,6 +125,41 @@ Why this is safe:
 - **The hold must take priority over the load-use stall for the ID/EX
   register:** keep the divide, don't insert a bubble. That interaction is
   the main thing the directed tests target.
+
+## Divide: as built (step 3, 2026-12-20)
+
+The hold-in-EX plan above was replaced by a simpler scheme that reuses
+the load-use stall. Holding the divide in EX would have needed an enable
+on every ID/EX data flop (~200), i.e. a mux on the decode→execute paths.
+
+```
+cycle:   S (start)      S+1 .. D-1          D (done)            D+1        D+2
+EX:      DIV            bubbles             bubble              next instr
+divider: capture a,b,rd  PREP, 32 x ITER, FIX  result register valid
+front:   stalled ───────────────────────────── stalled          released
+EX/MEM:  bubble (DIV writes nothing)            ← result + DIV's rd injected
+```
+
+- **Start (S):** the divide's one cycle in EX. `div_unit` captures the
+  forwarded operands (the multiplier's operand copies), and `cp_execute`
+  keeps its rd. The divide itself continues into MEM as a bubble
+  (`reg_we_mem` masked).
+- **Hold:** `cp_decode`'s `stall` = load-use stall OR `div_hold`
+  (`div_ex || div_busy || div_done`). That is the load-use stall's own
+  mechanism: PC, instruction register and IF/ID held, bubbles into EX,
+  predictions in ID gated. Older instructions in MEM and WB drain.
+- **Done (D):** the EX/MEM register takes `rd = div_rd`, `reg_we = 1` instead
+  of EX's bubble; in MEM the divider's result register replaces
+  `result_mem` (`result_late_mem`). The stall drops, the next instruction
+  enters EX at D+1, when the divide is in WB, and takes the value from the
+  WB bypass.
+
+A divide costs 37 cycles (36 in the divider, plus the one before the next
+instruction can use the result), whether or not the next instruction
+needs it. No new forwarding logic; nothing is added to the ALU path.
+
+Assertions: no instruction in EX while the divider works or presents its
+result; a divide's result is never forwarded from MEM.
 
 ## Verification
 

@@ -40,13 +40,13 @@
     "DIE_AREA": [
         0,
         0,
-        860,
-        860
+        900,
+        900
     ],
     "PL_TARGET_DENSITY": 0.5,
     "PL_TIME_DRIVEN": true,
     "PL_ROUTABILITY_DRIVEN": true,
-    "MACRO_PLACEMENT_CFG": "dir::macro_placement_fp860.cfg",
+    "MACRO_PLACEMENT_CFG": "dir::macro_placement_fp900.cfg",
     "VDD_NETS": [
         "vccd1"
     ],

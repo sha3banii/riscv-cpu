@@ -4372,3 +4372,57 @@ How the timing problems were found and fixed (each from a real routed report):
    - Then 5.64ns, worst path forwarded operand → tiles → 3 CSA layers → `r11_q`. Moving one layer to MEM made it 6.06 (operand fan-out dominates), so it was reverted.
 
 Open: TT is 35ps short of the SRAM limit (operand fan-out in the multiplier's EX half: duplicating the operand copies per tile group is the obvious next step); the 2 antenna nets; the GDS-mode Magic DRC re-check; the divider (step 3, task #22).
+
+## 2026-12-20 — M extension step 3: divider; FPGA runs the ASIC pipeline (task #22)
+
+Design: docs/m_extension_design.md, "Divide: as built". `div_unit` does radix-2 long division on magnitudes: 36 cycles, signs applied at the end. One special case is needed (a zero divisor keeps the all-ones quotient positive); −2³¹ ÷ −1 comes out right by itself.
+
+**Integration:**
+- The divide's single cycle in EX starts the divider and continues as a bubble.
+- `stall` (load-use OR `div_hold`) freezes fetch and decode until done.
+- The result and rd are injected into EX/MEM.
+- The next instruction takes the result from the WB bypass.
+- That replaces the planned hold-in-EX, which needed an enable on ~200 ID/EX data flops.
+
+**FPGA build** (decided with the user): `LOAD_FMT_WB=1`, the rv32im CoreMark image. The board is now cycle-exact with the ASIC configuration: CoreMark cycles are identical for FPGA_CFG 0/1 at the same LOAD_FMT_WB. Only leaf blocks differ (BRAM vs SRAM, DSP vs gate multiplier, adder style).
+
+**Verification** (all four FPGA_CFG × LOAD_FMT_WB configurations):
+- riscv-arch-test M 8/8; RV32I 39/44, the same five by-design Misalign failures.
+- Sail co-simulation matches:
+  - full rv32im CoreMark (5 hardware divides; 245,889 register writes, 15,990 stores);
+  - 300 random programs with multiplies and divides (`RANDOM_EXT=mul,div`: divide by zero and by −1, dependent use, fed by a load, killed on the wrong path);
+  - 150 RV32I-only random programs.
+- rv32i CoreMark cycle-identical (1,059,945 / 1,088,374).
+- `tb_div_unit`: 41,024 checks, both adder styles, back-to-back divides.
+- **Mutants:**
+  - hold released at done instead of after it: 10/10 programs diverge;
+  - divide not masked at start: 10/10 diverge (an extra register write).
+
+**CoreMark/MHz:** 2.141 (both builds now; 467,159 cycles). The LOAD_FMT_WB=0 configuration gives 2.328.
+
+**Timing fix found on the way:**
+- With the divider added, ASIC TT went from 5.64 to 6.29ns. Growing the die to 900µm changed nothing (same path, −0.695 vs −0.682), so it was logic, not placement.
+- The path was the branch comparator's behavioral `a < b`: ABC built it as an `or4_1` chain, and at SS the path went from ≈11 to ≈13.5ns.
+- Fix: `a < b` = the borrow out of `a + ~b + 1` on `ks_adder` (log-depth by construction).
+- Then SS +2.62ns at 14.375, TT 6.05ns.
+
+**ASIC** (`runs/mext_div2`, 900×900µm = 0.810mm², standard cells 294,689µm², utilization 62%):
+
+| Corner | Layout setup met from | SRAM min period | Limit |
+|---|---|---|---|
+| TT | ≈6.05ns | 5.605ns | **≈165MHz typical** (layout) |
+| SS | ≈11.75ns (+2.62 at 14.375) | 14.375ns | **≈69.6MHz guaranteed** (SRAM, unchanged) |
+| FF | < 5.6ns | 3.491ns | — |
+
+- Hold met at all corners (FF +0.079).
+- TT violators: 39 `r11_q` endpoints (the multiplier's EX half: forwarding select → operand mux → ≈1.2ns of buffer tree → tiles) and 1 instruction-register endpoint.
+- Signoff checks: LVS clean, KLayout and route DRC 0. Magic DRC (in-flow DEF view) shows 486 outside the macro, all nwell.4, the known artifact.
+- **Regressions vs step 2:** 8 antenna nets (was 2), and 1 standard-cell max-cap violation at SS (was 0).
+- CoreMark/s ≈ 2.141 × f: **≈353 typical, ≈149 guaranteed**.
+
+**FPGA** (Arty A7-35T, 160MHz board build): WNS +0.007 / WHS +0.085ns; 1,587 LUTs / 821 FFs / 8 BRAM tiles, DSPs as step 2. CoreMark/s ≈ 2.141 × 160 ≈ **343**.
+
+**Open:**
+1. **TT back to the SRAM limit:** split the multiplier's operand copies so each drives half the tiles; this needs `mul_unit` ports for the second copy.
+2. The 8 antenna nets and the SS max-cap net.
+3. The GDS-mode Magic DRC re-check.

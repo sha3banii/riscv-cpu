@@ -261,8 +261,20 @@ module cp_execute #(
   // Is the branch's "SUB/SLT/SLTU result" nonzero: a != b, a < b signed,
   // or a < b unsigned. Signed: if the signs differ, a is less iff a is
   // negative; otherwise the unsigned order is the signed order.
+  // Unsigned a < b is the borrow out of a - b: a + ~b + 1 carries out iff
+  // a >= b. Built on ks_adder (log-depth with FAST_ADDERS) rather than a
+  // behavioral `<`, whose structure is left to synthesis: after the
+  // divider was added, ABC built it as a chain of or4 gates and this path
+  // went from ~11ns to ~13.5ns at SS (2026-12-20).
   logic cmp_ltu, cmp_lt, cmp_nz_ex;
-  assign cmp_ltu   = rdata1_ex_fwd < rdata2_ex_fwd;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [31:0] cmp_diff_unused;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic        cmp_cout;
+  ks_adder #(.W(32), .FAST(FAST_ADDERS)) u_cmp_sub (
+      .a_i(rdata1_ex_fwd), .b_i(~rdata2_ex_fwd), .cin_i(1'b1),
+      .sum_o(cmp_diff_unused), .cout_o(cmp_cout));
+  assign cmp_ltu   = !cmp_cout;
   assign cmp_lt    = (rdata1_ex_fwd[31] ^ rdata2_ex_fwd[31]) ? rdata1_ex_fwd[31] : cmp_ltu;
   assign cmp_nz_ex = br_eq_ex_i ? (rdata1_ex_fwd != rdata2_ex_fwd) :
                      br_lt_ex_i ? cmp_lt : cmp_ltu;
