@@ -13,6 +13,7 @@
         "dir::../../rtl/ex_alu_decode.sv",
         "dir::../../rtl/load_fmt.sv",
         "dir::../../rtl/mul_unit.sv",
+        "dir::../../rtl/div_unit.sv",
         "dir::../../rtl/cp_fetch.sv",
         "dir::../../rtl/cp_decode.sv",
         "dir::../../rtl/cp_execute.sv",

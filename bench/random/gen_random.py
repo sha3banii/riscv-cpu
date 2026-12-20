@@ -22,7 +22,12 @@ project's memory map, and is built to stress the pipeline:
     MULHSU/MULHU, and multiply chains whose product the very next
     instruction consumes (ALU op, multiply, store data or branch compare:
     the multiply's one-cycle stall). Without it the output for a given
-    seed is exactly what it always was.
+    seed is exactly what it always was;
+  * with RANDOM_EXT containing "div": DIV/DIVU/REM/REMU, including divide
+    by zero and by -1 (x0 and a register just set to -1 as divisor),
+    divides whose result the next instruction uses, and divides fed by a
+    load just before. Divides in code a taken forward branch skips are
+    killed on the wrong path.
 
 Reserved: x1 (ra), x29 (indirect target), x30 (loop counter), x31 (data
 region pointer). Termination: the halt word 0xC001C0DE at 0x8FFF8, then
@@ -42,6 +47,7 @@ lines = []
 label_id = 0
 EXT = os.environ.get("RANDOM_EXT", "").split(",")
 MUL_OPS = ["mul", "mulh", "mulhsu", "mulhu"]
+DIV_OPS = ["div", "divu", "rem", "remu"]
 
 
 def new_label(prefix="L"):
@@ -88,8 +94,27 @@ def mul_chain():
     return [first, f"{op} {d}, {mem_offset(size, True)}(x31)"]
 
 
+def div_block():
+    """A divide with a special or dependent context."""
+    d, op = rd(), rng.choice(DIV_OPS)
+    kind = rng.choice(["plain", "zero", "minus1", "use", "load"])
+    if kind == "zero":
+        return [f"{op} {d}, {rs()}, x0"]
+    if kind == "minus1":
+        m = rd()
+        return [f"addi {m}, x0, -1", f"{op} {d}, {rs()}, {m}"]
+    if kind == "use":
+        return [f"{op} {d}, {rs()}, {rs()}", f"{rng.choice(['add', 'xor', 'sltu'])} {rd()}, {d}, {rs()}"]
+    if kind == "load":
+        t = rd()
+        return [f"lw {t}, {mem_offset(4, False)}(x31)", f"{op} {d}, {t}, {rs()}"]
+    return [f"{op} {d}, {rs()}, {rs()}"]
+
+
 def straight_op():
     """One random non-control instruction."""
+    if "div" in EXT and rng.random() < 0.06:
+        return "\n    ".join(div_block())
     if "mul" in EXT:
         kind = rng.choices(["r", "i", "shift", "u", "load", "store", "mul", "mulchain"],
                            [30, 25, 10, 5, 15, 15, 12, 6])[0]

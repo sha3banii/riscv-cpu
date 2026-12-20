@@ -65,6 +65,9 @@ module cp_execute #(
     input  logic        mul_a_signed_ex_i,
     input  logic        mul_b_signed_ex_i,
     input  logic        mul_hi_ex_i,
+    input  logic        div_ex_i,          // a divide in EX: its start cycle
+    input  logic        div_signed_ex_i,
+    input  logic        div_rem_ex_i,
     /* verilator lint_on UNUSEDSIGNAL */
     // ID-stage forwarding selects, for the DUP_CRITICAL adder copies.
     /* verilator lint_off UNUSEDSIGNAL */   // unused without DUP_CRITICAL
@@ -104,7 +107,13 @@ module cp_execute #(
     // M extension: a multiply is in MEM, and its product (valid late in
     // MEM; replaces result_mem on the way into MEM/WB).
     output logic        mul_mem_o,
-    output logic [31:0] mul_result_mem_o
+    output logic [31:0] mul_result_mem_o,
+    // Divider: hold controls for cp_decode; the result, injected into
+    // EX/MEM at done (div_mem_o marks it there), is div_result_o.
+    output logic        div_busy_o,
+    output logic        div_done_o,
+    output logic        div_mem_o,
+    output logic [31:0] div_result_o
 );
 
   logic [31:0] result_mem;
@@ -192,6 +201,42 @@ module cp_execute #(
   end else begin : g_no_mul
     assign mul_result_mem_o = 32'b0;
     assign mul_mem_o        = 1'b0;
+  end
+
+  // ---- Divider (M extension): iterative, see cp_decode's divide hold ----
+  // Started by the divide's one cycle in EX, on the multiplier's operand
+  // copies (forwarded values, captured: the forwarding sources move on
+  // while the divider works). The divide's rd is kept here until done,
+  // when the EX/MEM register takes it, with the result, instead of the
+  // bubble in EX.
+  logic [4:0] div_rd_q;
+  logic       div_inject;
+  if (M_EXT) begin : g_div
+    div_unit #(.FAST(FAST_ADDERS)) u_div (
+        .clk_i   (clk_i),
+        .rst_ni  (rst_ni),
+        .start_i (div_ex_i),
+        .a_i     (rdata1_mul_ex),
+        .b_i     (rdata2_mul_ex),
+        .signed_i(div_signed_ex_i),
+        .rem_i   (div_rem_ex_i),
+        .busy_o  (div_busy_o),
+        .done_o  (div_done_o),
+        .result_o(div_result_o)
+    );
+    always_ff @(posedge clk_i) if (div_ex_i) div_rd_q <= rd_ex_i;
+    assign div_inject = div_done_o;
+    always_ff @(posedge clk_i) begin
+      if (!rst_ni) div_mem_o <= 1'b0;
+      else         div_mem_o <= div_inject;
+    end
+  end else begin : g_no_div
+    assign div_busy_o   = 1'b0;
+    assign div_done_o   = 1'b0;
+    assign div_result_o = 32'b0;
+    assign div_mem_o    = 1'b0;
+    assign div_inject   = 1'b0;
+    assign div_rd_q     = 5'd0;
   end
 
   // ---- ALU and the instruction's (non-load) result ----
@@ -294,14 +339,15 @@ module cp_execute #(
 
   // ---- EX/MEM register ----
   always_ff @(posedge clk_i) begin
+    // A divide in EX goes on as a bubble (it writes at done, see g_div).
     if (!rst_ni) reg_we_mem_o <= 1'b0;
-    else         reg_we_mem_o <= reg_we_ex_i;
+    else         reg_we_mem_o <= (reg_we_ex_i && !div_ex_i) || (div_inject && div_rd_q != 5'd0);
   end
 
   // Data fields need no reset: they only matter when reg_we_wb is set.
   always_ff @(posedge clk_i) begin
     result_mem     <= result_ex;
-    rd_mem_o       <= rd_ex_i;
+    rd_mem_o       <= div_inject ? div_rd_q : rd_ex_i;
     ld_res_mem_o   <= ld_res_ex;
     ld_b0_mem_o    <= ld_b0_ex;
     ld_b1_mem_o    <= ld_b1_ex;

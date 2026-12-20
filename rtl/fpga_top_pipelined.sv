@@ -103,14 +103,20 @@ module fpga_top_pipelined #(
       // top). Previously basic_test.hex in a 1KB imem with a 64KB dmem,
       // which was neither CoreMark-capable nor a realistic Fmax
       // measurement (16 RAMB36s of dmem spread across the device).
-      .INIT_FILE("/home/faisal/projects/riscv-cpu/sw/coremark/coremark.imem.hex"),
+      // The rv32im build (sw/coremark/build.sh rv32im), since 2026-12-20.
+      .INIT_FILE("/home/faisal/projects/riscv-cpu/sw/coremark/coremark_rv32im.imem.hex"),
       .IMEM_DEPTH_WORDS(4096),
       .DMEM_DEPTH_BYTES(16384),
-      .DMEM_INIT_FILE("/home/faisal/projects/riscv-cpu/sw/coremark/coremark.dmem.hex"),
+      .DMEM_INIT_FILE("/home/faisal/projects/riscv-cpu/sw/coremark/coremark_rv32im.dmem.hex"),
       .FAST_ADDERS(1'b0),      // Vivado's CARRY4 chain beats a LUT prefix network
       .DUP_CRITICAL(1'b0),     // instr register lives in the BRAM; Vivado replicates itself
       .LUTRAM_RF(1'b1),        // distributed-RAM register file (RAM32M)
-      .IMEM_REG_OUT(1'b1)      // instruction BRAM output register, read a cycle early
+      .IMEM_REG_OUT(1'b1),     // instruction BRAM output register, read a cycle early
+      // The ASIC's pipeline timing (2026-12-20): loads formatted and the
+      // multiply finished in WB, with the same stall cycles. The board is
+      // then a cycle-exact prototype of the chip; only leaf blocks differ
+      // (BRAM vs SRAM macro, DSP vs gate multiplier, adder style).
+      .LOAD_FMT_WB(1'b1)
   ) u_core (
       .clk_i     (clk_core),
       .rst_ni    (rst_sync_n),

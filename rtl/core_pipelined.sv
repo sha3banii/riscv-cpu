@@ -86,7 +86,10 @@ module core_pipelined #(
   logic        predict_redirect_id, predict_redirect_id_d;
   logic        flush, flush_d, flush_d2;
   logic [31:0] pc_redirect_target_d;
-  logic        load_use_stall;
+  /* verilator lint_off UNUSEDSIGNAL */   // read by the testbenches' statistics
+  logic        load_use_stall;  // a load/multiply consumer waits
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic        stall;           // freeze fetch/decode: load_use_stall or the divide hold
 
   cp_fetch #(.FAST_ADDERS(FAST_ADDERS)) u_fetch (
       .clk_i                  (clk_i),
@@ -96,7 +99,7 @@ module core_pipelined #(
       .pc_redirect_target_d_i (pc_redirect_target_d),
       .predict_redirect_id_d_i(predict_redirect_id_d),
       .id_stale_i             (id_stale),
-      .load_use_stall_i       (load_use_stall),
+      .stall_i                (stall),
       .instr_id_i             (instr_id),
       .rs_hz_id_i             (rs_hz_id),
       .pd_id_i                (pd_id),
@@ -115,7 +118,7 @@ module core_pipelined #(
       .REG_OUT(IMEM_REG_OUT)
   ) u_imem (
       .clk_i      (clk_i),
-      .hold_i     (load_use_stall),
+      .hold_i     (stall),
       .addr_i     (pc),
       .addr_next_i(pc_d),
       .instr_o    (instr_id),
@@ -129,6 +132,9 @@ module core_pipelined #(
   logic        fwd1_mem_id, fwd1_wbo_id, fwd2a_mem_id, fwd2a_wbo_id, fwd2_mem_id, fwd2_wbo_id;
   logic        reg_we_ex, mem_read_ex, mem_write_ex, jal_ex, jalr_ex, branch_ex, ras_predict_ex;
   logic        mul_ex, mul_a_signed_ex, mul_b_signed_ex, mul_hi_ex;
+  logic        div_ex, div_signed_ex, div_rem_ex;
+  logic        div_busy, div_done, div_mem;
+  logic [31:0] div_result;
   logic [31:0] rdata1_ex, rdata2_ex, alu_b_base_ex, imm_ex, pc_ex, pc_plus_4_ex, ras_target_ex;
   logic [4:0]  rd_ex, rs1_ex;
   logic [11:0] alu_sel_ex;
@@ -166,9 +172,12 @@ module core_pipelined #(
       .flush_d2_i             (flush_d2),
       .predict_redirect_id_d_i(predict_redirect_id_d),
       .id_stale_i             (id_stale),
+      .div_busy_i             (div_busy),
+      .div_done_i             (div_done),
       .rs1_o                  (rs1),
       .rs2_o                  (rs2),
       .load_use_stall_o       (load_use_stall),
+      .stall_o                (stall),
       .fwd1_mem_id_o          (fwd1_mem_id),
       .fwd1_wbo_id_o          (fwd1_wbo_id),
       .fwd2a_mem_id_o         (fwd2a_mem_id),
@@ -208,7 +217,10 @@ module core_pipelined #(
       .br_invert_ex_o         (br_invert_ex),
       .mul_a_signed_ex_o      (mul_a_signed_ex),
       .mul_b_signed_ex_o      (mul_b_signed_ex),
-      .mul_hi_ex_o            (mul_hi_ex)
+      .mul_hi_ex_o            (mul_hi_ex),
+      .div_ex_o               (div_ex),
+      .div_signed_ex_o        (div_signed_ex),
+      .div_rem_ex_o           (div_rem_ex)
   );
 
   regfile_pipelined #(.BYPASS_EN(1'b1), .LUTRAM(LUTRAM_RF)) u_regfile (
@@ -277,6 +289,9 @@ module core_pipelined #(
       .mul_a_signed_ex_i       (mul_a_signed_ex),
       .mul_b_signed_ex_i       (mul_b_signed_ex),
       .mul_hi_ex_i             (mul_hi_ex),
+      .div_ex_i                (div_ex),
+      .div_signed_ex_i         (div_signed_ex),
+      .div_rem_ex_i            (div_rem_ex),
       .fwd1_mem_id_i           (fwd1_mem_id),
       .fwd1_wbo_id_i           (fwd1_wbo_id),
       .fwd2a_mem_id_i          (fwd2a_mem_id),
@@ -304,7 +319,11 @@ module core_pipelined #(
       .ld_sgn_b_mem_o          (ld_sgn_b_mem),
       .ld_sgn_h_mem_o          (ld_sgn_h_mem),
       .mul_mem_o               (mul_mem),
-      .mul_result_mem_o        (mul_result_mem)
+      .mul_result_mem_o        (mul_result_mem),
+      .div_busy_o              (div_busy),
+      .div_done_o              (div_done),
+      .div_mem_o               (div_mem),
+      .div_result_o            (div_result)
   );
 
   // ---- Memory ----
@@ -341,15 +360,18 @@ module core_pipelined #(
     end
   endgenerate
 
-  // The instruction's final non-load value: the product for a multiply
-  // (mul_unit's stage 2, late in MEM), otherwise the EX result. Never
-  // forwarded from MEM for a multiply -- cp_decode stalls its immediate
-  // consumer -- so result_mem itself stays the EX/MEM bypass value.
+  // The instruction's final non-load value: a divide's result (the
+  // divider's output register, injected at done -- see cp_decode's divide
+  // hold), the product for a multiply (mul_unit's stage 2, late in MEM),
+  // otherwise the EX result. Neither is ever forwarded from MEM -- for a
+  // multiply cp_decode stalls its immediate consumer, for a divide the
+  // hold keeps it in ID -- so result_mem itself stays the EX/MEM bypass
+  // value.
   logic [31:0] result_late_mem;
   if (LOAD_FMT_WB) begin : g_mul_res_wb
-    assign result_late_mem = result_mem;   // the product joins in WB instead
+    assign result_late_mem = div_mem ? div_result : result_mem;   // the product joins in WB instead
   end else begin : g_mul_res_mem
-    assign result_late_mem = mul_mem ? mul_result_mem : result_mem;
+    assign result_late_mem = div_mem ? div_result : mul_mem ? mul_result_mem : result_mem;
   end
 
   // A real instruction (any control bit set) is in EX: bubbles still carry
@@ -357,7 +379,7 @@ module core_pipelined #(
   /* verilator lint_off UNUSEDSIGNAL */
   logic ex_valid;
   /* verilator lint_on UNUSEDSIGNAL */
-  assign ex_valid = reg_we_ex || mem_read_ex || mem_write_ex || jal_ex || jalr_ex || branch_ex || mul_ex;
+  assign ex_valid = reg_we_ex || mem_read_ex || mem_write_ex || jal_ex || jalr_ex || branch_ex || mul_ex || div_ex;
 
 `ifndef SYNTHESIS
   // The invariant behind result_late_mem: a multiply's product is never
@@ -365,6 +387,12 @@ module core_pipelined #(
   always @(posedge clk_i) begin
     if (rst_ni && ex_valid && reg_we_mem && mul_mem && (fwd1_mem_ex || fwd2_mem_ex || fwd2a_mem_ex))
       $error("core_pipelined: multiply forwarded from MEM (M_EXT stall invariant broken)");
+    if (rst_ni && ex_valid && reg_we_mem && div_mem && (fwd1_mem_ex || fwd2_mem_ex || fwd2a_mem_ex))
+      $error("core_pipelined: divide forwarded from MEM (divide hold invariant broken)");
+    // The divide hold: while the divider works or presents its result, EX
+    // holds only bubbles, and no second divide can start.
+    if (rst_ni && (div_busy || div_done) && ex_valid)
+      $error("core_pipelined: instruction in EX during a divide (divide hold broken)");
   end
 `endif
 

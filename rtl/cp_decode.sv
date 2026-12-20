@@ -67,10 +67,18 @@ module cp_decode #(
     input  logic        flush_d2_i,
     input  logic        predict_redirect_id_d_i,
     input  logic        id_stale_i,
+    // The divider (cp_execute): working, or presenting its result.
+    /* verilator lint_off UNUSEDSIGNAL */   // M_EXT only
+    input  logic        div_busy_i,
+    input  logic        div_done_i,
+    /* verilator lint_on UNUSEDSIGNAL */
 
     output logic [4:0]  rs1_o,
     output logic [4:0]  rs2_o,
     output logic        load_use_stall_o,
+    // Freeze fetch and decode, bubble into EX: a load-use stall, or a
+    // divide in progress (see div_hold).
+    output logic        stall_o,
     // ID-stage forwarding selects, for cp_execute's dedicated adder copies.
     output logic        fwd1_mem_id_o,
     output logic        fwd1_wbo_id_o,
@@ -88,6 +96,7 @@ module cp_decode #(
     output logic        branch_ex_o,
     output logic        ras_predict_ex_o,
     output logic        mul_ex_o,         // a multiply is in EX (M_EXT)
+    output logic        div_ex_o,         // a divide is in EX (M_EXT): its start cycle
     // ID/EX register: data.
     output logic [31:0] rdata1_ex_o,      // zeroed when a bypass applies
     output logic [31:0] rdata2_ex_o,      // zeroed when a bypass applies
@@ -114,7 +123,9 @@ module cp_decode #(
     output logic        br_invert_ex_o,
     output logic        mul_a_signed_ex_o,
     output logic        mul_b_signed_ex_o,
-    output logic        mul_hi_ex_o
+    output logic        mul_hi_ex_o,
+    output logic        div_signed_ex_o,
+    output logic        div_rem_ex_o
 );
 
   // ---- Decode ----
@@ -153,8 +164,14 @@ module cp_decode #(
   // decoder ignores all of funct7 but bit 5, so it already treats these as
   // R-type ALU ops (rs2 operand, writes rd); only the result is replaced,
   // by mul_unit's, in MEM. funct3: 000 MUL, 001 MULH, 010 MULHSU, 011 MULHU
-  // (1xx: DIV/DIVU/REM/REMU, added with the divider).
+  // 1xx: DIV, DIVU, REM, REMU (div_unit; signed = !funct3[0], remainder =
+  // funct3[1]).
   logic mul_id, mul_a_signed_id, mul_b_signed_id, mul_hi_id;
+  logic div_id, div_signed_id, div_rem_id;
+  assign div_id        = M_EXT && instr_id_i[6:0] == 7'b0110011 && instr_id_i[31:25] == 7'b0000001 &&
+                         instr_id_i[14];
+  assign div_signed_id = !instr_id_i[12];
+  assign div_rem_id    = instr_id_i[13];
   assign mul_id = M_EXT && instr_id_i[6:0] == 7'b0110011 && instr_id_i[31:25] == 7'b0000001 &&
                   !instr_id_i[14];
   assign mul_a_signed_id = instr_id_i[13:12] != 2'b11;   // MUL, MULH, MULHSU
@@ -246,13 +263,28 @@ module cp_decode #(
                      !(predict_redirect_id_d_i || flush_d_i || flush_d2_i || id_stale_i);
   assign load_use_stall_o = stall_ex || stall_mem;
 
+  // ---- Divide hold ----
+  // A divide spends 36 cycles in the divider. From the cycle it reaches EX
+  // (div_ex: the divider captures its operands; the divide itself goes on
+  // into MEM as a bubble) until the divider presents the result (done),
+  // fetch and decode are frozen and EX receives bubbles -- the load-use
+  // stall's own mechanism -- while older instructions in MEM and WB drain.
+  // At the done edge cp_execute puts the result into EX/MEM with the
+  // divide's rd, and the stall drops: the next instruction enters EX one
+  // cycle later, when the divide is in WB, and takes the value from the
+  // WB bypass. No redirect can occur in the hold: EX holds only bubbles,
+  // and a prediction in ID is gated by the stall.
+  logic div_ex, div_hold;
+  assign div_hold = div_ex || div_busy_i || div_done_i;
+  assign stall_o  = load_use_stall_o || div_hold;
+
   // ---- ID/EX register: control fields ----
   logic reg_we_ex_q, mem_write_ex_q, jal_ex_q, jalr_ex_q;
-  logic branch_ex_q, ras_predict_ex_q, mem_read_ex_q, mul_ex_q;
+  logic branch_ex_q, ras_predict_ex_q, mem_read_ex_q, mul_ex_q, div_ex_q;
   logic ex_killed;
 
   always_ff @(posedge clk_i) begin
-    if (!rst_ni || id_stale_i || flush_d_i || flush_d2_i || predict_redirect_id_d_i || load_use_stall_o) begin
+    if (!rst_ni || id_stale_i || flush_d_i || flush_d2_i || predict_redirect_id_d_i || stall_o) begin
       reg_we_ex_q      <= 1'b0;
       mem_write_ex_q   <= 1'b0;
       jal_ex_q         <= 1'b0;
@@ -261,6 +293,7 @@ module cp_decode #(
       ras_predict_ex_q <= 1'b0;
       mem_read_ex_q    <= 1'b0;
       mul_ex_q         <= 1'b0;
+      div_ex_q         <= 1'b0;
     end else begin
       reg_we_ex_q      <= reg_we_id;
       jal_ex_q         <= jal_id;
@@ -270,6 +303,7 @@ module cp_decode #(
       mem_read_ex_q    <= mem_read_id;
       mem_write_ex_q   <= mem_write_id;
       mul_ex_q         <= mul_id;
+      div_ex_q         <= div_id;
     end
   end
 
@@ -284,6 +318,8 @@ module cp_decode #(
   assign mem_read_ex = mem_read_ex_q && !ex_killed;
   assign mul_ex      = mul_ex_q      && !ex_killed;
   assign mul_ex_o    = mul_ex;
+  assign div_ex      = div_ex_q      && !ex_killed;
+  assign div_ex_o    = div_ex;
   assign reg_we_ex_o      = reg_we_ex;
   assign mem_read_ex_o    = mem_read_ex;
   assign mem_write_ex_o   = mem_write_ex_q   && !ex_killed;
@@ -320,6 +356,8 @@ module cp_decode #(
     mul_a_signed_ex_o      <= mul_a_signed_id;
     mul_b_signed_ex_o      <= mul_b_signed_id;
     mul_hi_ex_o            <= mul_hi_id;
+    div_signed_ex_o        <= div_signed_id;
+    div_rem_ex_o           <= div_rem_id;
   end
   assign rd_ex_o = rd_ex;
 

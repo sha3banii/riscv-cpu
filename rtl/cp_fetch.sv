@@ -33,7 +33,7 @@ module cp_fetch #(
     input  logic [31:0] pc_redirect_target_d_i,
     input  logic        predict_redirect_id_d_i,
     input  logic        id_stale_i,
-    input  logic        load_use_stall_i,
+    input  logic        stall_i,            // load-use stall or divide hold (cp_decode)
     // From the instruction register (imem_pipelined).
     /* verilator lint_off UNUSEDSIGNAL */   // [24:15] come from rs_hz_id_i
     input  logic [31:0] instr_id_i,
@@ -84,8 +84,8 @@ module cp_fetch #(
   assign predict_redirect_raw  = pd_id_i[2] && !(flush_d_i || flush_d2_i || predict_redirect_id_d_i || id_stale_i);
   // The stall-gated copy feeds predict_redirect_id_d (in cp_execute): a
   // stalled instruction's prediction must not be recorded as taken yet.
-  assign predict_redirect_id_o = predict_redirect_raw && !load_use_stall_i;
-  assign pc_we   = flush_d_i || !load_use_stall_i;
+  assign predict_redirect_id_o = predict_redirect_raw && !stall_i;
+  assign pc_we   = flush_d_i || !stall_i;
   assign pc_next = flush_d_i ? pc_redirect_target_d_i :
                    predict_redirect_raw ? (pd_id_i[1] ? ras_target_id_i :
                                            pd_id_i[0] ? jal_target_id : br_target_id) :
@@ -95,7 +95,7 @@ module cp_fetch #(
   // so the stalled instruction keeps its own PC for its pc-relative work.
   always_ff @(posedge clk_i) begin
     if (!rst_ni)                pc_id_o <= 32'b0;
-    else if (!load_use_stall_i) pc_id_o <= pc;
+    else if (!stall_i) pc_id_o <= pc;
   end
 
   assign pc_o = pc;
