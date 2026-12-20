@@ -25,10 +25,11 @@ module fpga_top_pipelined #(
     // Core clock from the Arty's 100MHz oscillator through an MMCM:
     // f_core = 100MHz * CLK_MULT / CLK_DIV, with the VCO (100MHz *
     // CLK_MULT) kept inside Artix-7 -1's 600-1200MHz range. Default
-    // 9/5 = 180MHz, just under the ~185MHz this core reaches post-route
-    // (2026-11-07), so it closes with margin.
+    // 8/5 = 160MHz. RV32I alone closed 9/5 = 180MHz (2026-11-07); with the
+    // M extension the forwarded operands into the DSP multipliers limit it
+    // to ~164MHz post-route (2026-12-20), and 160 is the nearest ratio.
     /* verilator lint_off UNUSEDPARAM */  // MMCM-only (synthesis branch)
-    parameter int CLK_MULT = 9,
+    parameter int CLK_MULT = 8,
     parameter int CLK_DIV  = 5,
     // 0: no MMCM, core clocked straight from clk_i. Used by Fmax-
     // exploration builds (vivado_synth.tcl with a target period), whose

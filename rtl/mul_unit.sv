@@ -10,6 +10,12 @@
 //     (MUL: either; MULH: both 1; MULHSU: a 1, b 0; MULHU: both 0).
 //   hi_i: return product[63:32] (MULH*) instead of product[31:0] (MUL).
 //
+// FINAL_LATE=1 adds a third stage: the final carry-propagate add (and the
+// hi/lo select) moves to WB, so result_o is ready one cycle later. The
+// ASIC core uses this with LOAD_FMT_WB: in the routed layout, stage 2 plus
+// the result mux into the MEM/WB register took 6.2ns at TT against the
+// 5.6ns cycle (2026-12-20).
+//
 // TILED=1 (ASIC): long multiplication with bytes as digits. Each operand
 // is split into four bytes, and the product is the sum of the sixteen
 // byte-by-byte products, each shifted left by (i + j) bytes:
@@ -34,10 +40,11 @@
 // i == j are the terms of a 4-way INT8 dot product, which a later dot4
 // instruction can reuse (docs/gemm_accelerator_scope.md).
 //
-// TILED=0 (FPGA): a plain 33x33 signed `*`, which Vivado maps to DSP48
-// blocks, registered at the stage boundary.
+// TILED=0 (FPGA): four 17x17 signed DSP48 multiplies in stage 1, their
+// shifted sum in stage 2 (see g_dsp).
 module mul_unit #(
-    parameter bit TILED = 1'b1
+    parameter bit TILED      = 1'b1,
+    parameter bit FINAL_LATE = 1'b0
 ) (
     input  logic        clk_i,
     // Stage 1 (EX)
@@ -46,14 +53,21 @@ module mul_unit #(
     input  logic        a_signed_i,
     input  logic        b_signed_i,
     input  logic        hi_i,
-    // Stage 2 (MEM)
+    // Stage 2 (MEM), or stage 3 (WB) with FINAL_LATE
     output logic [31:0] result_o
 );
 
-  logic        hi_q;
+  logic        hi_q, hi_out;
   logic [63:0] product;
 
   always_ff @(posedge clk_i) hi_q <= hi_i;
+  if (FINAL_LATE) begin : g_hi_late
+    logic hi_q2;
+    always_ff @(posedge clk_i) hi_q2 <= hi_q;
+    assign hi_out = hi_q2;
+  end else begin : g_hi
+    assign hi_out = hi_q;
+  end
 
   if (TILED) begin : g_tiled
     // Unsigned byte digits: product of the unsigned 32-bit values is the
@@ -83,7 +97,7 @@ module mul_unit #(
 
     // 35 terms -> 11 in stage 1 (three carry-save layers: 35 -> 24 -> 16
     // -> 11), registered; 11 -> 2 in stage 2 (five layers), then one
-    // Kogge-Stone add. The split balances the stages: stage 1 also has
+    // Kogge-Stone add (in stage 3 with FINAL_LATE). The split balances the stages: stage 1 also has
     // the core's operand forwarding in front of it.
     logic [35*64-1:0] terms_s1;
     assign terms_s1 = {64'd2, ~corr_b, ~corr_a, terms1};
@@ -94,7 +108,10 @@ module mul_unit #(
     csa_layer #(.N(24)) u_l2 (.in_i(r24), .out_o(r16));
     csa_layer #(.N(16)) u_l3 (.in_i(r16), .out_o(r11));
 
-    // EX/MEM boundary: eleven partial sums.
+    // EX/MEM boundary: eleven partial sums. (Moving layer 3 into MEM for
+    // FINAL_LATE was tried on 2026-12-20: the routed TT path got worse,
+    // 6.06ns vs 5.64ns -- the stage-1 limit is the operand fan-out, not
+    // the layer count -- so it was reverted.)
     always_ff @(posedge clk_i) r11_q <= r11;
 
     logic [8*64-1:0] r8;
@@ -107,19 +124,60 @@ module mul_unit #(
     csa_layer #(.N(6)) u_l6 (.in_i(r6), .out_o(r4));
     csa_layer #(.N(4)) u_l7 (.in_i(r4), .out_o(r3));
     csa_layer #(.N(3)) u_l8 (.in_i(r3), .out_o(r2));
+    // FINAL_LATE: MEM/WB boundary, the last sum/carry pair.
+    logic [2*64-1:0] r2_add;
+    if (FINAL_LATE) begin : g_r2_q
+      logic [2*64-1:0] r2_q;
+      always_ff @(posedge clk_i) r2_q <= r2;
+      assign r2_add = r2_q;
+    end else begin : g_r2
+      assign r2_add = r2;
+    end
     logic sum_unused_cout;
     ks_adder #(.W(64), .FAST(1'b1)) u_final (
-        .a_i(r2[63:0]), .b_i(r2[127:64]), .cin_i(1'b0), .sum_o(product), .cout_o(sum_unused_cout));
+        .a_i(r2_add[63:0]), .b_i(r2_add[127:64]), .cin_i(1'b0), .sum_o(product), .cout_o(sum_unused_cout));
   end else begin : g_dsp
-    logic signed [32:0] a33, b33;
-    logic [63:0] p_q;   // a 32x32 product (with signs) always fits in 64 bits
-    assign a33 = {a_signed_i & a_i[31], a_i};
-    assign b33 = {b_signed_i & b_i[31], b_i};
-    always_ff @(posedge clk_i) p_q <= 64'(a33 * b33);
-    assign product = p_q;
+    // Split into four 17x17 signed multiplies, one DSP48 each (no DSP
+    // cascade inside a cycle): with an operand as hi * 2^16 + lo (hi the
+    // top 16 bits plus the sign or zero extension bit, 17 bits signed; lo
+    // the bottom 16 bits, zero-extended to 17),
+    //   a * b = ah*bh * 2^32 + (ah*bl + al*bh) * 2^16 + al*bl.
+    // The four products are registered at the EX/MEM boundary (Vivado
+    // puts them in the DSPs' M registers) and added in fabric in MEM. A
+    // single 33x33 `*` became four chained DSPs in one cycle: 6.2ns
+    // against the 5.56ns 180MHz cycle (Vivado, 2026-12-20).
+    logic signed [16:0] ah, al, bh, bl;
+    assign ah = {a_signed_i & a_i[31], a_i[31:16]};
+    assign al = {1'b0, a_i[15:0]};
+    assign bh = {b_signed_i & b_i[31], b_i[31:16]};
+    assign bl = {1'b0, b_i[15:0]};
+    // p_hh only matters mod 2^32 (it is shifted up 32), and p_ll < 2^32.
+    logic signed [33:0] p_hl, p_lh;
+    logic        [31:0] p_hh, p_ll;
+    always_ff @(posedge clk_i) begin
+      p_hh <= 32'(ah * bh);
+      p_hl <= ah * bl;
+      p_lh <= al * bh;
+      p_ll <= 32'(al * bl);
+    end
+    // al*bl is non-negative and below 2^32, so ah*bh * 2^32 + al*bl is a
+    // concatenation, and the low 16 bits need no add: two chained adds
+    // (35 then 48 bits) instead of three 64-bit ones -- at 170MHz the
+    // three-add version missed by 0.29ns (Vivado, 2026-12-20).
+    logic [34:0] p_mid;
+    logic [47:0] sum_hi;
+    logic [63:0] sum_dsp;
+    assign p_mid   = 35'(p_hl) + 35'(p_lh);
+    assign sum_hi  = {p_hh, p_ll[31:16]} + 48'(signed'(p_mid));
+    assign sum_dsp = {sum_hi, p_ll[15:0]};
+    if (FINAL_LATE) begin : g_sum_q
+      always_ff @(posedge clk_i) product <= sum_dsp;
+    end else begin : g_sum
+      assign product = sum_dsp;
+    end
   end
 
-  assign result_o = hi_q ? product[63:32] : product[31:0];
+  assign result_o = hi_out ? product[63:32] : product[31:0];
 
 endmodule
 

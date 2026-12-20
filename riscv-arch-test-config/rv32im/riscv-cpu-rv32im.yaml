@@ -1,0 +1,134 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/riscv/riscv-unified-db/main/spec/schemas/config_schema.json
+
+# UDB architecture configuration for this project's RV32I core
+# (rtl/core.sv + rtl/decoder.sv + rtl/alu.sv + rtl/regfile.sv), as of
+# commit bb66051 (LUI/AUIPC added, closing the RV32I base-ISA gap).
+#
+# Modeled on config/cores/picorv32/picorv32-rv32imc/picorv32-rv32imc.yaml
+# (also an unprivileged-only, CSR-less DUT), but NOT a copy: several
+# parameters are genuinely different because this core's behavior
+# differs from PicoRV32's. See the inline comments below for each.
+---
+$schema: config_schema.json#
+kind: architecture configuration
+type: fully configured
+name: riscv-cpu-rv32im
+description: This project's pipelined core with the M extension (RV32IM) -- unprivileged only, no CSRs, no C extension
+implemented_extensions:
+  # RV32I only. decoder.sv implements R-type, I-type ALU, B-type
+  # branches, JAL/JALR, LOAD/STORE, and LUI/AUIPC -- exactly base RV32I,
+  # nothing more. No M (no MUL/DIV in alu.sv), no C (imem.sv fetches
+  # fixed 32-bit words, no compressed-instruction support), no Zicsr
+  # (opcode 1110011/SYSTEM is entirely unimplemented -- falls into
+  # decoder.sv's default case, a safe no-op).
+  - { name: I, version: "= 2.1" }
+  # M (multiply/divide): core_pipelined M_EXT (mul_unit, div_unit).
+  - { name: M, version: "= 2.0" }
+  # Zmmul (the multiply-only subset) is implied by M; UDB requires it listed.
+  - { name: Zmmul, version: "= 1.0" }
+  # Sm: declared only so MXLEN is expressible, same reasoning and same
+  # version choice as picorv32-rv32imc.yaml -- this core has no CSRs at
+  # all, so every Sm-gated parameter below describes a CSR that does
+  # not exist, same as PicoRV32's situation.
+  - { name: Sm, version: "= 1.11.0" }
+
+params:
+  MXLEN: 32
+  PHYS_ADDR_WIDTH: 32
+  M_MODE_ENDIANNESS: little
+
+  MISA_CSR_IMPLEMENTED: false
+  # M is declared, so UDB requires this; there is no misa CSR at all.
+  MUTABLE_MISA_M: false
+  # MUTABLE_MISA_M/MUTABLE_MISA_C deliberately omitted, not set to
+  # false: UDB only defines these when M/C are actually declared in
+  # implemented_extensions (M>=0 / C>=0), and neither is here -- this
+  # core has no M or C extension at all, not just an immutable one.
+  NON_STANDARD_EXTENSION_IMPLEMENTED: false
+
+  # PRECISE_SYNCHRONOUS_EXCEPTIONS: false. This core delivers no
+  # exceptions of any kind -- there is no trap mechanism at all.
+  PRECISE_SYNCHRONOUS_EXCEPTIONS: false
+
+  # Real difference from PicoRV32: PicoRV32 traps (parks in
+  # cpu_state_trap) on ecall/ebreak/illegal/unimplemented/reserved
+  # encodings via CATCH_ILLINSN. This core does not -- decoder.sv's
+  # default case (rtl/decoder.sv, the final `default:` arm) sets every
+  # control signal to its safe-no-op value and the core simply
+  # continues to pc+4, exactly as if a bubble had been fetched. There
+  # is no trap, no halt, no observable effect at all.
+  TRAP_ON_ECALL_FROM_M: false
+  TRAP_ON_EBREAK: false
+  TRAP_ON_UNIMPLEMENTED_INSTRUCTION: false
+  TRAP_ON_RESERVED_INSTRUCTION: false
+  TRAP_ON_UNIMPLEMENTED_CSR: false
+  TRAP_ON_ILLEGAL_WLRL: false
+
+  WFI_FINITE: false
+  WFI_U_MODE: false
+
+  REPORT_VA_IN_MTVAL_ON_BREAKPOINT: false
+  REPORT_VA_IN_MTVAL_ON_LOAD_MISALIGNED: false
+  REPORT_VA_IN_MTVAL_ON_STORE_AMO_MISALIGNED: false
+  REPORT_VA_IN_MTVAL_ON_INSTRUCTION_MISALIGNED: false
+  REPORT_VA_IN_MTVAL_ON_LOAD_ACCESS_FAULT: false
+  REPORT_VA_IN_MTVAL_ON_STORE_AMO_ACCESS_FAULT: false
+  REPORT_VA_IN_MTVAL_ON_INSTRUCTION_ACCESS_FAULT: false
+  REPORT_ENCODING_IN_MTVAL_ON_ILLEGAL_INSTRUCTION: false
+  MTVAL_WIDTH: 32
+
+  # Real difference from PicoRV32: PicoRV32 catches and traps on
+  # misaligned load/store (CATCH_MISALIGN=1). This core's dmem.sv is a
+  # plain byte-addressable array with no alignment check at all -- any
+  # byte address works correctly for LB/LH/LW/SB/SH/SW regardless of
+  # alignment, confirmed by dmem.sv's own case statement indexing
+  # individual bytes directly off addr_i, with no restriction. So
+  # misaligned accesses are not trapped -- they are silently, correctly
+  # emulated, same as if they were aligned.
+  # (dmem_sram.sv, the real-SRAM-macro ASIC version, is the one
+  # exception -- it DOES require natural alignment -- but that module
+  # is not what simulation uses here; core.sv's default USE_SRAM_DMEM=0
+  # path, which this DUT config targets, always uses dmem.sv.)
+  MISALIGNED_LDST: true
+  # New, required once MISALIGNED_LDST is true (PicoRV32 never needed
+  # these -- it sets MISALIGNED_LDST false). dmem.sv handles a
+  # misaligned access as a single indivisible read/write of exactly
+  # the bytes requested, up to a full word (4 bytes) -- it never
+  # splits one access into several smaller ones.
+  # MISALIGNED_MAX_ATOMICITY_GRANULE_SIZE is a direct byte count (not
+  # an exponent) from a fixed enum -- 4 means "up to a full word
+  # atomically", matching dmem.sv exactly.
+  MISALIGNED_MAX_ATOMICITY_GRANULE_SIZE: 4
+  # UDB enforces: granule size > 1 requires EXCEPTION_PRIORITY "low",
+  # not "high" (the atomicity of an access can't be determined before
+  # address translation otherwise) -- a real constraint caught by the
+  # validator, not a guess.
+  MISALIGNED_LDST_EXCEPTION_PRIORITY: low
+  MISALIGNED_SPLIT_STRATEGY: sequential_bytes
+
+  MARCHID_IMPLEMENTED: false
+  MIMPID_IMPLEMENTED: false
+  VENDOR_ID_BANK: 0x0
+  VENDOR_ID_OFFSET: 0x0
+
+  # dmem.sv accesses one byte, 2 bytes, or 4 bytes at a time with no
+  # particular alignment grouping enforced. 0 and 1 are both rejected
+  # by UDB's schema (some minimum is enforced); 2 (4-byte) is the
+  # smallest value that validates, and matches PicoRV32's own choice.
+  PMA_GRANULARITY: 2
+
+  MTVEC_ACCESS: ro
+  MTVEC_MODES: [0]
+  MTVEC_ILLEGAL_WRITE_BEHAVIOR: custom
+
+  MCOUNTINHIBIT_IMPLEMENTED: false
+  HPM_COUNTER_EN: [false, false, false, false, false, false, false, false,
+                   false, false, false, false, false, false, false, false,
+                   false, false, false, false, false, false, false, false,
+                   false, false, false, false, false, false, false, false]
+  MCOUNTENABLE_EN: [false, false, false, false, false, false, false, false,
+                     false, false, false, false, false, false, false, false,
+                     false, false, false, false, false, false, false, false,
+                     false, false, false, false, false, false, false, false]
+
+  NUM_PMP_ENTRIES: 0

@@ -12,6 +12,7 @@
         "dir::../../rtl/ex_alu.sv",
         "dir::../../rtl/ex_alu_decode.sv",
         "dir::../../rtl/load_fmt.sv",
+        "dir::../../rtl/mul_unit.sv",
         "dir::../../rtl/cp_fetch.sv",
         "dir::../../rtl/cp_decode.sv",
         "dir::../../rtl/cp_execute.sv",
@@ -38,13 +39,13 @@
     "DIE_AREA": [
         0,
         0,
-        780,
-        780
+        860,
+        860
     ],
     "PL_TARGET_DENSITY": 0.5,
     "PL_TIME_DRIVEN": true,
     "PL_ROUTABILITY_DRIVEN": true,
-    "MACRO_PLACEMENT_CFG": "dir::macro_placement_fp780.cfg",
+    "MACRO_PLACEMENT_CFG": "dir::macro_placement_fp860.cfg",
     "VDD_NETS": [
         "vccd1"
     ],

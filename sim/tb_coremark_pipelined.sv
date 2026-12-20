@@ -10,7 +10,10 @@ module tb_coremark_pipelined #(
     // register file. 0 = the defaults (ASIC). Run with -GFPGA_CFG=1.
     parameter int FPGA_CFG = 0,
     // 1: load formatting in WB (core LOAD_FMT_WB), the ASIC SRAM read fix.
-    parameter int    LOAD_FMT_WB = 0);
+    parameter int    LOAD_FMT_WB = 0,
+    // The CoreMark build to run (sw/coremark/build.sh makes rv32im images).
+    parameter        IMEM_HEX = "../sw/coremark/coremark.imem.hex",
+    parameter        DMEM_HEX = "../sw/coremark/coremark.dmem.hex");
 
   // FPGA_CFG uses fpga_top_pipelined's right-sized memories (16KB each:
   // CoreMark is 11.8KB of code, and its data + 8KB stack end ~9.6KB into
@@ -25,10 +28,10 @@ module tb_coremark_pipelined #(
   logic rst_n;
 
   core_pipelined #(
-      .INIT_FILE       ("../sw/coremark/coremark.imem.hex"),
+      .INIT_FILE       (IMEM_HEX),
       .IMEM_DEPTH_WORDS(IMEM_WORDS),
       .DMEM_DEPTH_BYTES(DMEM_BYTES),
-      .DMEM_INIT_FILE  ("../sw/coremark/coremark.dmem.hex"),
+      .DMEM_INIT_FILE  (DMEM_HEX),
       .FAST_ADDERS     (FPGA_CFG == 0),
       .DUP_CRITICAL    (FPGA_CFG == 0),
       .LUTRAM_RF       (FPGA_CFG != 0),

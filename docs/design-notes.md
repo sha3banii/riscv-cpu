@@ -4300,3 +4300,75 @@ At every corner and period the worst path starts at `u_dmem_macro/dout0[31]`, an
 
   **Open:** the remaining fix is post-route antenna repair on just those nets (OpenROAD `repair_antennas` with ECO rerouting, or explicit diodes on the three nets), which the Classic flow doesn't do. It has to be done before any tapeout.
 - **Tooling note:** two of this session's wait loops hung because `pgrep -f <pattern>` matched the loop's own command line (the same pitfall as `pkill -f` earlier). Use `pgrep -x <name>` or PIDs.
+
+## 2026-12-20 — M extension step 2: hardware multiply in the pipeline (task #21)
+
+What was built (design: docs/m_extension_design.md, including its "as built" section):
+
+- **Decode:** `cp_decode` recognizes MUL/MULH/MULHSU/MULHU (funct7 `0000001`, funct3[2] = 0) and derives a_signed, b_signed and hi. `mul_ex` is bubbled and killed like `mem_read_ex`. The load-use stall covers "multiply in EX" too.
+- **Execute:** `mul_unit` stage 1 takes its own copy of the forwarded operands (`keep_fwd`/`keep_reg` copies 4/5, in both configurations).
+- **Result:**
+  - FPGA (`LOAD_FMT_WB=0`): the product replaces `result_mem` on the way into MEM/WB.
+  - ASIC (`LOAD_FMT_WB=1`): the final add is in WB (`FINAL_LATE`), and the product enters the formatter's non-load input there.
+- **New simulation assertions:** a multiply is never forwarded from MEM; with `LOAD_FMT_WB`, neither a load nor a multiply is forwarded from WB.
+- **Tooling:**
+  - `sw/coremark/build.sh` (reproduces the committed rv32i image byte for byte; builds rv32im);
+  - `tb_coremark_pipelined` takes `IMEM_HEX`/`DMEM_HEX`;
+  - `riscv-arch-test-config/rv32im/` (the UDB config needed Zmmul declared; Sail's config needed M enabled);
+  - `RANDOM_EXT=mul` / `MARCH=rv32im` for the random generator (multiply chains whose product the next ALU op, multiply, store or branch uses; default output unchanged per seed);
+  - `tb_mul_unit -GLATE=1`.
+
+Verification (all four FPGA_CFG × LOAD_FMT_WB configurations unless noted):
+
+- **Nothing changes without multiplies:**
+  - rv32i CoreMark cycle-identical (1,059,945 / 1,088,374);
+  - arch-test identical to golden;
+  - unit/core regression passes.
+- **riscv-arch-test M:** mul, mulh, mulhsu, mulhu PASS. div/divu/rem/remu fail as expected (no divider yet).
+- **Sail co-simulation:**
+  - CoreMark rv32im (built `-mno-div`: hardware multiply, library divide) matches exactly: 245,961 register writes, 15,990 stores;
+  - 300 multiply-heavy random programs, 0 divergences.
+- **Mutation:**
+  - multiply removed from the EX stall: the MEM-forward assertion fires, and with assertions compiled out the Sail comparison diverges at a `mul` that consumes the previous `mul`'s product;
+  - multiply removed from the second stall cycle (`LOAD_FMT_WB`): the WB-forward assertion fires.
+- **`tb_mul_unit`:** 200,784 checks pass, `LATE` = 0 and 1.
+
+Results:
+
+| | RV32I before | rv32im (library divide) |
+|---|---|---|
+| FPGA config CoreMark/MHz | 0.943 | **2.328** (429,513 cycles) |
+| ASIC config CoreMark/MHz | 0.919 | **2.140** (467,192 cycles; multiply consumer waits 2) |
+
+- **ASIC layout** (`runs/mext_mul2`, period_sweep with the per-corner SRAM libs):
+  - Die grown to 860×860µm (0.740mm², was 0.608); the SRAM stays top-left (`macro_placement_fp860.cfg`).
+  - Standard cells 269,840µm² (was 176,912; +93k for the multiplier, its operand copies and buffering — more than double the doc's ≈40k estimate).
+  - **TT:** setup met from ≈5.64ns, so **≈177MHz typical**, 35ps short of the SRAM's own 5.605ns (178.4MHz).
+  - **SS:** +3.32ns at 14.375ns, so **≈69.6MHz guaranteed, unchanged** (SRAM-limited).
+  - FF hold +0.089.
+  - CoreMark/s ≈ 2.140 × f: **≈379 typical (was ≈164), ≈149 guaranteed (was ≈64).**
+- **ASIC signoff checks:**
+  - LVS clean; KLayout DRC 0; route DRC 0.
+  - 2 antenna nets (was 3).
+  - 0 standard-cell slew/cap/fanout violations against library limits at TT/SS/FF (the 72 SS entries are the SRAM liberty's own self-inconsistent pin limit, as before).
+  - Magic DRC (the in-flow DEF view): 467 outside the macro, all nwell.4 — the known DEF-view artifact (424–488 on earlier layouts, 0 when re-checked on GDS). The GDS-mode re-check has not been rerun on this layout.
+- **Routing:**
+  - At 780µm placement failed at density 0.50 (59.6% needed).
+  - At density 0.62 global routing failed on congestion.
+  - So the die grew and density stays 0.50.
+- **FPGA** (Arty A7-35T, -1, Vivado post-route, full board build): **160MHz** (MMCM 8/5, was 9/5 = 180), WNS +0.002ns / WHS +0.061ns; 1,314 LUTs / 551 flops / 4 DSP48 / 8 BRAM tiles (was 1,214 / 527 / 0 / 8). CoreMark/s ≈ 2.328 × 160 ≈ **372** (was ≈170).
+
+How the timing problems were found and fixed (each from a real routed report):
+
+1. **FPGA:**
+   - One 33×33 `*` became four DSPs chained in a cycle (−2.0ns at 180MHz). Fix: four independent 17×17 products.
+   - Then forwarding LUTs 2.2ns of routing from the DSP column (−0.85). Fix: a multiplier-only forwarding copy on the FPGA too.
+   - The miss then moved to the unchanged ALU path (−0.82, 64% routing). Synthesis retiming made it worse (−1.85).
+   - At 170MHz the fabric sum was the limit (−0.29). Fix: 2 adds instead of 3.
+   - Finally the forwarded operand into the DSP inputs: ≈164MHz.
+2. **ASIC:**
+   - The die and density changes above.
+   - Then TT 6.48ns, worst path `r11_q` → stage 2 + KS + result mux → `fwd_wb`. Fix: final add in WB (`FINAL_LATE`).
+   - Then 5.64ns, worst path forwarded operand → tiles → 3 CSA layers → `r11_q`. Moving one layer to MEM made it 6.06 (operand fan-out dominates), so it was reverted.
+
+Open: TT is 35ps short of the SRAM limit (operand fan-out in the multiplier's EX half: duplicating the operand copies per tile group is the obvious next step); the 2 antenna nets; the GDS-mode Magic DRC re-check; the divider (step 3, task #22).

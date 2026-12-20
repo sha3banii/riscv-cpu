@@ -25,7 +25,9 @@
 // Design history and measurements: docs/design-notes.md (stages 3d-3o).
 module cp_execute #(
     parameter bit FAST_ADDERS  = 1'b1,
-    parameter bit DUP_CRITICAL = 1'b1
+    parameter bit DUP_CRITICAL = 1'b1,
+    parameter bit M_EXT        = 1'b1,  // multiplier (see core_pipelined.sv)
+    parameter bit MUL_LATE     = 1'b0   // product ready in WB, not MEM (LOAD_FMT_WB)
 ) (
     input  logic        clk_i,
     input  logic        rst_ni,
@@ -57,12 +59,21 @@ module cp_execute #(
     input  logic        br_eq_ex_i,
     input  logic        br_lt_ex_i,
     input  logic        br_invert_ex_i,
+    // M extension: a multiply in EX and its decoded selects (cp_decode).
+    /* verilator lint_off UNUSEDSIGNAL */   // unused without M_EXT
+    input  logic        mul_ex_i,
+    input  logic        mul_a_signed_ex_i,
+    input  logic        mul_b_signed_ex_i,
+    input  logic        mul_hi_ex_i,
+    /* verilator lint_on UNUSEDSIGNAL */
     // ID-stage forwarding selects, for the DUP_CRITICAL adder copies.
     /* verilator lint_off UNUSEDSIGNAL */   // unused without DUP_CRITICAL
     input  logic        fwd1_mem_id_i,
     input  logic        fwd1_wbo_id_i,
     input  logic        fwd2a_mem_id_i,
     input  logic        fwd2a_wbo_id_i,
+    input  logic        fwd2_mem_id_i,    // rs2 selects, for the multiplier's copy
+    input  logic        fwd2_wbo_id_i,
     /* verilator lint_on UNUSEDSIGNAL */
     // MEM/WB value, for the MEM/WB bypass.
     input  logic [31:0] wdata_wb_i,
@@ -89,7 +100,11 @@ module cp_execute #(
     output logic [2:0]  ld_b1_mem_o,
     output logic        ld_hi_mem_o,
     output logic [3:0]  ld_sgn_b_mem_o,
-    output logic [2:0]  ld_sgn_h_mem_o
+    output logic [2:0]  ld_sgn_h_mem_o,
+    // M extension: a multiply is in MEM, and its product (valid late in
+    // MEM; replaces result_mem on the way into MEM/WB).
+    output logic        mul_mem_o,
+    output logic [31:0] mul_result_mem_o
 );
 
   logic [31:0] result_mem;
@@ -107,6 +122,11 @@ module cp_execute #(
   // Dedicated operand copies for the ALU adder and the AGU (DUP_CRITICAL);
   // identical values to rdata1_ex_fwd / alu_b_ex.
   logic [31:0] rdata1_add_ex, alu_b_add_ex, rdata1_agu_ex;
+  // The multiplier's operands (rs1, rs2: M ops are R-type); see
+  // g_mul_copy below.
+  /* verilator lint_off UNUSEDSIGNAL */   // unused without M_EXT
+  logic [31:0] rdata1_mul_ex, rdata2_mul_ex;
+  /* verilator lint_on UNUSEDSIGNAL */
   if (DUP_CRITICAL) begin : g_fwd_dup
     logic [1:0] fsel_a_add, fsel_b_add, fsel_a_agu;
     keep_reg #(.W(2), .COPY(1)) u_fsel_a_add (
@@ -128,6 +148,50 @@ module cp_execute #(
     assign rdata1_add_ex = rdata1_ex_fwd;
     assign alu_b_add_ex  = alu_b_ex;
     assign rdata1_agu_ex = rdata1_ex_fwd;
+  end
+
+  // The multiplier's own operand copies, in both configurations: on the
+  // ASIC each operand bit would otherwise add ~64 gate loads to the shared
+  // nets; on the FPGA a copy (with its own select flops) can sit by the
+  // DSP column, where the shared forwarding LUTs were 2.2ns of routing
+  // away (Vivado, 2026-12-20).
+  if (M_EXT) begin : g_mul_copy
+    logic [1:0] fsel_a_mul, fsel_b_mul;
+    keep_reg #(.W(2), .COPY(4)) u_fsel_a_mul (
+        .clk_i(clk_i), .en_i(1'b1), .d_i({fwd1_mem_id_i, fwd1_wbo_id_i}), .q_o(fsel_a_mul));
+    keep_reg #(.W(2), .COPY(5)) u_fsel_b_mul (
+        .clk_i(clk_i), .en_i(1'b1), .d_i({fwd2_mem_id_i, fwd2_wbo_id_i}), .q_o(fsel_b_mul));
+    keep_fwd #(.COPY(4)) u_fwd_a_mul (
+        .sel_a_i(fsel_a_mul[1]), .a_i(result_mem), .sel_b_i(fsel_a_mul[0]), .b_i(wdata_wb_i),
+        .c_i(rdata1_ex_i), .y_o(rdata1_mul_ex));
+    keep_fwd #(.COPY(5)) u_fwd_b_mul (
+        .sel_a_i(fsel_b_mul[1]), .a_i(result_mem), .sel_b_i(fsel_b_mul[0]), .b_i(wdata_wb_i),
+        .c_i(rdata2_ex_i), .y_o(rdata2_mul_ex));
+  end else begin : g_no_mul_copy
+    assign rdata1_mul_ex = rdata1_ex_fwd;
+    assign rdata2_mul_ex = rdata2_ex_fwd;
+  end
+
+  // ---- Multiplier (M extension): stage 1 here in EX, stage 2 in MEM ----
+  // (and with MUL_LATE the final add in WB: mul_result_mem_o is then a WB
+  // value, despite its name).
+  if (M_EXT) begin : g_mul
+    mul_unit #(.TILED(FAST_ADDERS), .FINAL_LATE(MUL_LATE)) u_mul (
+        .clk_i     (clk_i),
+        .a_i       (rdata1_mul_ex),
+        .b_i       (rdata2_mul_ex),
+        .a_signed_i(mul_a_signed_ex_i),
+        .b_signed_i(mul_b_signed_ex_i),
+        .hi_i      (mul_hi_ex_i),
+        .result_o  (mul_result_mem_o)
+    );
+    always_ff @(posedge clk_i) begin
+      if (!rst_ni) mul_mem_o <= 1'b0;
+      else         mul_mem_o <= mul_ex_i;
+    end
+  end else begin : g_no_mul
+    assign mul_result_mem_o = 32'b0;
+    assign mul_mem_o        = 1'b0;
   end
 
   // ---- ALU and the instruction's (non-load) result ----

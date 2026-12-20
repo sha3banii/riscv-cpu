@@ -294,3 +294,13 @@ CoreMark/MHz:   **0.919** (ASIC config; 1,088,374 cycles; load-use penalty 2 cyc
 Fmax (ASIC):    **≈178MHz typical (TT)**, **≈69.6MHz guaranteed (SS)**, ≥222MHz FF. Both TT and SS are set by the SRAM macro's own SPICE minimum period (5.605 / 14.375ns); the layout itself meets 5.6ns at TT and ≈11.3ns at SS. Was ≈95 / ≈46MHz.
 CoreMark/s:     ≈164 typical, ≈64 guaranteed (was ≈90 / ≈43).
 Signoff:        LVS clean, KLayout/route DRC 0, Magic DRC (GDS) 0 outside the SRAM macro, 0 standard-cell slew/cap/fanout violations vs library limits at all corners, hold met (FF +0.080). Open: 3 antenna nets (2.99×/1.71×/1.41×; lower diode thresholds reach 2 nets but cost ≈2% TT). SRAM-pin entries are the macro liberty's own self-inconsistent 0.5ns limit (waived).
+
+## Milestone: M extension step 2 — hardware multiply (MUL/MULH/MULHSU/MULHU) — 2026-12-20
+Correctness:    riscv-arch-test M multiply tests 4/4 PASS (RV32I set unchanged: 39/44 by design); Sail co-simulation of CoreMark rv32im and 300 multiply-heavy random programs match in all four configurations; rv32i CoreMark cycle-identical to before. Divide not implemented yet (CoreMark built -mno-div: library divide).
+CoreMark/MHz:   **2.328** FPGA config (was 0.943), **2.140** ASIC config (was 0.919; the multiply's consumer waits 2 cycles there, like a load's).
+Fmax (FPGA):    **160MHz** on the board (MMCM 8/5; was 180 for RV32I), WNS +0.002 / WHS +0.061ns. Limit: forwarded operand into the DSP multiplier inputs (≈164MHz).
+Fmax (ASIC):    **≈177MHz typical (TT)**, 35ps short of the SRAM's 5.605ns; **≈69.6MHz guaranteed (SS), unchanged** (SRAM-limited, +3.32ns slack).
+CoreMark/s:     FPGA ≈372 (was ≈170). ASIC ≈379 typical / ≈149 guaranteed (was ≈164 / ≈64).
+Area:           FPGA 1,314 LUTs / 551 FFs / 4 DSP48 / 8 BRAM (was 1,214 / 527 / 0 / 8). ASIC die 860×860µm = 0.740mm² (was 0.608); standard cells 269,840µm² (was 176,912).
+Signoff:        LVS clean; KLayout and route DRC 0; 2 antenna nets (was 3); 0 standard-cell slew/cap/fanout violations vs library limits at TT/SS/FF. Magic DRC: in-flow DEF view only (467 nwell.4 outside the macro, the known DEF-view artifact); GDS re-check not rerun.
+Notes:          Details and the sequence of timing fixes: design-notes.md 2026-12-20, docs/m_extension_design.md ("as built").

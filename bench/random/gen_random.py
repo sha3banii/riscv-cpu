@@ -17,13 +17,19 @@ project's memory map, and is built to stress the pipeline:
     and its mispredict path both get exercised);
   * direct calls (jal x1 -> function -> ret, so the return-address stack
     is exercised) and indirect calls (auipc/addi into x29, jalr);
-  * lui/auipc with random immediates.
+  * lui/auipc with random immediates;
+  * with RANDOM_EXT containing "mul" (needs -march=rv32im): MUL/MULH/
+    MULHSU/MULHU, and multiply chains whose product the very next
+    instruction consumes (ALU op, multiply, store data or branch compare:
+    the multiply's one-cycle stall). Without it the output for a given
+    seed is exactly what it always was.
 
 Reserved: x1 (ra), x29 (indirect target), x30 (loop counter), x31 (data
 region pointer). Termination: the halt word 0xC001C0DE at 0x8FFF8, then
 self_loop_pass (Sail stops there; the core's testbench watches the
 halt word).
 """
+import os
 import random
 import sys
 
@@ -34,6 +40,8 @@ SRC = POOL + ["x0"]
 DATA_BYTES = 4096
 lines = []
 label_id = 0
+EXT = os.environ.get("RANDOM_EXT", "").split(",")
+MUL_OPS = ["mul", "mulh", "mulhsu", "mulhu"]
 
 
 def new_label(prefix="L"):
@@ -66,9 +74,31 @@ def mem_offset(size, misaligned_ok):
     return base
 
 
+def mul_chain():
+    """A multiply whose product the very next instruction consumes."""
+    d = rd()
+    first = f"{rng.choice(MUL_OPS)} {d}, {rs()}, {rs()}"
+    use = rng.choice(["alu", "mul", "store"])
+    if use == "alu":
+        op = rng.choice(["add", "sub", "xor", "sltu", "sra"])
+        return [first, f"{op} {rd()}, {d}, {rs()}"]
+    if use == "mul":
+        return [first, f"{rng.choice(MUL_OPS)} {rd()}, {rs()}, {d}"]
+    op, size = rng.choice([("sb", 1), ("sh", 2), ("sw", 4)])
+    return [first, f"{op} {d}, {mem_offset(size, True)}(x31)"]
+
+
 def straight_op():
     """One random non-control instruction."""
-    kind = rng.choices(["r", "i", "shift", "u", "load", "store"], [30, 25, 10, 5, 15, 15])[0]
+    if "mul" in EXT:
+        kind = rng.choices(["r", "i", "shift", "u", "load", "store", "mul", "mulchain"],
+                           [30, 25, 10, 5, 15, 15, 12, 6])[0]
+        if kind == "mul":
+            return f"{rng.choice(MUL_OPS)} {rd()}, {rs()}, {rs()}"
+        if kind == "mulchain":
+            return "\n    ".join(mul_chain())
+    else:
+        kind = rng.choices(["r", "i", "shift", "u", "load", "store"], [30, 25, 10, 5, 15, 15])[0]
     if kind == "r":
         op = rng.choice(["add", "sub", "sll", "slt", "sltu", "xor", "srl", "sra", "or", "and"])
         return f"{op} {rd()}, {rs()}, {rs()}"
@@ -95,6 +125,11 @@ def straight(n):
 def forward_branch_block():
     op = rng.choice(["beq", "bne", "blt", "bge", "bltu", "bgeu"])
     skip = new_label()
+    if "mul" in EXT and rng.random() < 0.3:
+        # The branch compares a product made by the instruction before it.
+        d = rd()
+        return ([f"{rng.choice(MUL_OPS)} {d}, {rs()}, {rs()}", f"{op} {d}, {rs()}, {skip}"] +
+                straight(rng.randint(1, 6)) + [f"{skip}:"])
     return [f"{op} {rs()}, {rs()}, {skip}"] + straight(rng.randint(1, 6)) + [f"{skip}:"]
 
 

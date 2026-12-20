@@ -46,6 +46,11 @@
 //                 2026-11-19); here dout0 goes straight into a flop. Cost:
 //                 a load's value exists only in WB, so its consumers stall
 //                 one cycle longer (see cp_decode).
+//   M_EXT         RV32M multiply (mul_unit, stages EX/MEM; its product
+//                 replaces result_mem into MEM/WB, and an immediate
+//                 consumer stalls one cycle). With LOAD_FMT_WB the final
+//                 add moves to WB and the product is a late result like a
+//                 load's (2 cycles). docs/m_extension_design.md.
 //
 // Design history (stages 1-3v, every measurement and rejected
 // alternative): docs/design-notes.md and docs/core_pipelined_history.md.
@@ -59,7 +64,8 @@ module core_pipelined #(
     parameter bit DUP_CRITICAL = 1'b1,
     parameter bit LUTRAM_RF = 1'b0,
     parameter bit IMEM_REG_OUT = 1'b0,
-    parameter bit LOAD_FMT_WB = 1'b0
+    parameter bit LOAD_FMT_WB = 1'b0,
+    parameter bit M_EXT = 1'b1
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -120,8 +126,9 @@ module core_pipelined #(
   // ---- Decode ----
   logic [4:0]  rs1, rs2;
   logic [31:0] rdata1_id, rdata2_id;
-  logic        fwd1_mem_id, fwd1_wbo_id, fwd2a_mem_id, fwd2a_wbo_id;
+  logic        fwd1_mem_id, fwd1_wbo_id, fwd2a_mem_id, fwd2a_wbo_id, fwd2_mem_id, fwd2_wbo_id;
   logic        reg_we_ex, mem_read_ex, mem_write_ex, jal_ex, jalr_ex, branch_ex, ras_predict_ex;
+  logic        mul_ex, mul_a_signed_ex, mul_b_signed_ex, mul_hi_ex;
   logic [31:0] rdata1_ex, rdata2_ex, alu_b_base_ex, imm_ex, pc_ex, pc_plus_4_ex, ras_target_ex;
   logic [4:0]  rd_ex, rs1_ex;
   logic [11:0] alu_sel_ex;
@@ -135,9 +142,11 @@ module core_pipelined #(
   logic [4:0]  rd_mem, rd_wb;
   logic [31:0] wdata_wb;   // register-file write value
   logic [31:0] fwd_wb;     // MEM/WB bypass value into EX (see the MEM/WB register)
+  logic        mul_mem;        // a multiply is in MEM
+  logic [31:0] mul_result_mem; // its product (a WB value with LOAD_FMT_WB)
   logic        ld_res_mem;
 
-  cp_decode #(.LOAD_FMT_WB(LOAD_FMT_WB)) u_decode (
+  cp_decode #(.LOAD_FMT_WB(LOAD_FMT_WB), .M_EXT(M_EXT)) u_decode (
       .clk_i                  (clk_i),
       .rst_ni                 (rst_ni),
       .instr_id_i             (instr_id),
@@ -149,7 +158,9 @@ module core_pipelined #(
       .rdata2_id_i            (rdata2_id),
       .reg_we_mem_i           (reg_we_mem),
       .rd_mem_i               (rd_mem),
-      .load_mem_i             (!ld_res_mem),
+      // A "late" result in MEM: a load, or with LOAD_FMT_WB a multiply too
+      // (its final add is in WB), so the same two-cycle stall covers both.
+      .load_mem_i             (!ld_res_mem || (LOAD_FMT_WB && mul_mem)),
       .flush_i                (flush),
       .flush_d_i              (flush_d),
       .flush_d2_i             (flush_d2),
@@ -162,6 +173,8 @@ module core_pipelined #(
       .fwd1_wbo_id_o          (fwd1_wbo_id),
       .fwd2a_mem_id_o         (fwd2a_mem_id),
       .fwd2a_wbo_id_o         (fwd2a_wbo_id),
+      .fwd2_mem_id_o          (fwd2_mem_id),
+      .fwd2_wbo_id_o          (fwd2_wbo_id),
       .reg_we_ex_o            (reg_we_ex),
       .mem_read_ex_o          (mem_read_ex),
       .mem_write_ex_o         (mem_write_ex),
@@ -169,6 +182,7 @@ module core_pipelined #(
       .jalr_ex_o              (jalr_ex),
       .branch_ex_o            (branch_ex),
       .ras_predict_ex_o       (ras_predict_ex),
+      .mul_ex_o               (mul_ex),
       .rdata1_ex_o            (rdata1_ex),
       .rdata2_ex_o            (rdata2_ex),
       .alu_b_base_ex_o        (alu_b_base_ex),
@@ -191,7 +205,10 @@ module core_pipelined #(
       .mem_load_unsigned_ex_o (mem_load_unsigned_ex),
       .br_eq_ex_o             (br_eq_ex),
       .br_lt_ex_o             (br_lt_ex),
-      .br_invert_ex_o         (br_invert_ex)
+      .br_invert_ex_o         (br_invert_ex),
+      .mul_a_signed_ex_o      (mul_a_signed_ex),
+      .mul_b_signed_ex_o      (mul_b_signed_ex),
+      .mul_hi_ex_o            (mul_hi_ex)
   );
 
   regfile_pipelined #(.BYPASS_EN(1'b1), .LUTRAM(LUTRAM_RF)) u_regfile (
@@ -225,7 +242,8 @@ module core_pipelined #(
   logic [3:0]  ld_b0_mem, ld_sgn_b_mem;
   logic [2:0]  ld_b1_mem, ld_sgn_h_mem;
 
-  cp_execute #(.FAST_ADDERS(FAST_ADDERS), .DUP_CRITICAL(DUP_CRITICAL)) u_execute (
+  cp_execute #(.FAST_ADDERS(FAST_ADDERS), .DUP_CRITICAL(DUP_CRITICAL), .M_EXT(M_EXT),
+               .MUL_LATE(LOAD_FMT_WB)) u_execute (
       .clk_i                   (clk_i),
       .rst_ni                  (rst_ni),
       .reg_we_ex_i             (reg_we_ex),
@@ -255,10 +273,16 @@ module core_pipelined #(
       .br_eq_ex_i              (br_eq_ex),
       .br_lt_ex_i              (br_lt_ex),
       .br_invert_ex_i          (br_invert_ex),
+      .mul_ex_i                (mul_ex),
+      .mul_a_signed_ex_i       (mul_a_signed_ex),
+      .mul_b_signed_ex_i       (mul_b_signed_ex),
+      .mul_hi_ex_i             (mul_hi_ex),
       .fwd1_mem_id_i           (fwd1_mem_id),
       .fwd1_wbo_id_i           (fwd1_wbo_id),
       .fwd2a_mem_id_i          (fwd2a_mem_id),
       .fwd2a_wbo_id_i          (fwd2a_wbo_id),
+      .fwd2_mem_id_i           (fwd2_mem_id),
+      .fwd2_wbo_id_i           (fwd2_wbo_id),
       .wdata_wb_i              (fwd_wb),
       .predict_redirect_id_i   (predict_redirect_id),
       .agu_sum_ex_o            (agu_sum_ex),
@@ -278,7 +302,9 @@ module core_pipelined #(
       .ld_b1_mem_o             (ld_b1_mem),
       .ld_hi_mem_o             (ld_hi_mem),
       .ld_sgn_b_mem_o          (ld_sgn_b_mem),
-      .ld_sgn_h_mem_o          (ld_sgn_h_mem)
+      .ld_sgn_h_mem_o          (ld_sgn_h_mem),
+      .mul_mem_o               (mul_mem),
+      .mul_result_mem_o        (mul_result_mem)
   );
 
   // ---- Memory ----
@@ -315,6 +341,33 @@ module core_pipelined #(
     end
   endgenerate
 
+  // The instruction's final non-load value: the product for a multiply
+  // (mul_unit's stage 2, late in MEM), otherwise the EX result. Never
+  // forwarded from MEM for a multiply -- cp_decode stalls its immediate
+  // consumer -- so result_mem itself stays the EX/MEM bypass value.
+  logic [31:0] result_late_mem;
+  if (LOAD_FMT_WB) begin : g_mul_res_wb
+    assign result_late_mem = result_mem;   // the product joins in WB instead
+  end else begin : g_mul_res_mem
+    assign result_late_mem = mul_mem ? mul_result_mem : result_mem;
+  end
+
+  // A real instruction (any control bit set) is in EX: bubbles still carry
+  // their unused forwarding selects, which the assertions must ignore.
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic ex_valid;
+  /* verilator lint_on UNUSEDSIGNAL */
+  assign ex_valid = reg_we_ex || mem_read_ex || mem_write_ex || jal_ex || jalr_ex || branch_ex || mul_ex;
+
+`ifndef SYNTHESIS
+  // The invariant behind result_late_mem: a multiply's product is never
+  // taken from the EX/MEM bypass.
+  always @(posedge clk_i) begin
+    if (rst_ni && ex_valid && reg_we_mem && mul_mem && (fwd1_mem_ex || fwd2_mem_ex || fwd2a_mem_ex))
+      $error("core_pipelined: multiply forwarded from MEM (M_EXT stall invariant broken)");
+  end
+`endif
+
   // MEM/WB register. reg_we_wb/rd_wb as always; the data half depends on
   // where loads are formatted (load_fmt: one flat AND-OR from the raw
   // word, or result for a non-load, under the selects decoded in EX).
@@ -334,7 +387,7 @@ module core_pipelined #(
     logic [31:0] wdata_mem;
     load_fmt u_ld_fmt (
         .word_i    (dmem_word_mem),
-        .res_i     (result_mem),
+        .res_i     (result_late_mem),
         .b0_lane_i (ld_b0_mem),
         .b1_lane_i (ld_b1_mem),
         .hi_word_i (ld_hi_mem),
@@ -352,13 +405,14 @@ module core_pipelined #(
     // the registered non-load result: loads are never forwarded from WB
     // (cp_decode's stall holds their consumers until the register file
     // has the value), so it never needs the formatted word.
-    logic [31:0] word_wb, result_wb;
-    logic        ld_res_wb, ld_hi_wb;
+    logic [31:0] word_wb, result_wb, res_fmt_wb;
+    logic        ld_res_wb, ld_hi_wb, mul_wb;
     logic [3:0]  ld_b0_wb, ld_sgn_b_wb;
     logic [2:0]  ld_b1_wb, ld_sgn_h_wb;
     always_ff @(posedge clk_i) begin
       word_wb     <= dmem_word_mem;
-      result_wb   <= result_mem;
+      result_wb   <= result_late_mem;
+      mul_wb      <= mul_mem;
       ld_res_wb   <= ld_res_mem;
       ld_b0_wb    <= ld_b0_mem;
       ld_b1_wb    <= ld_b1_mem;
@@ -368,7 +422,7 @@ module core_pipelined #(
     end
     load_fmt u_ld_fmt (
         .word_i    (word_wb),
-        .res_i     (result_wb),
+        .res_i     (res_fmt_wb),
         .b0_lane_i (ld_b0_wb),
         .b1_lane_i (ld_b1_wb),
         .hi_word_i (ld_hi_wb),
@@ -377,17 +431,17 @@ module core_pipelined #(
         .sel_res_i (ld_res_wb),
         .data_o    (wdata_wb)
     );
+    // A multiply's product arrives here from mul_unit's WB stage (the
+    // final add): it takes the non-load input of the formatter.
+    assign res_fmt_wb = mul_wb ? mul_result_mem : result_wb;
     assign fwd_wb = result_wb;
 
 `ifndef SYNTHESIS
-    // The invariant that makes fwd_wb = result_wb correct. A bubble in EX
-    // still carries its (unused) forwarding selects, so only a real
-    // instruction -- any control bit set -- counts.
-    logic ex_valid;
-    assign ex_valid = reg_we_ex || mem_read_ex || mem_write_ex || jal_ex || jalr_ex || branch_ex;
+    // The invariant that makes fwd_wb = result_wb correct (ex_valid: a
+    // real instruction is in EX, see above).
     always @(posedge clk_i) begin
-      if (rst_ni && ex_valid && reg_we_wb && !ld_res_wb && (fwd1_wb_ex || fwd2_wb_ex || fwd2a_wb_ex))
-        $error("core_pipelined: load forwarded from WB (LOAD_FMT_WB invariant broken)");
+      if (rst_ni && ex_valid && reg_we_wb && (!ld_res_wb || mul_wb) && (fwd1_wb_ex || fwd2_wb_ex || fwd2a_wb_ex))
+        $error("core_pipelined: load or multiply forwarded from WB (LOAD_FMT_WB invariant broken)");
     end
 `endif
   end

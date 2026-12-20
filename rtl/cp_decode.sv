@@ -12,6 +12,7 @@
 //   * the one-hot ALU result select (ex_alu_decode) and branch-compare
 //     type, and ALU operand B's imm-or-rs2 choice;
 //   * the static branch prediction: backward branches predicted taken.
+//   * M extension (M_EXT): the multiply's sign/high-half selects.
 //
 // Hazards:
 //   * load_use_stall: the instruction in ID needs the result of a load
@@ -22,7 +23,13 @@
 //     WB, so the stall also covers a matching load in MEM: the consumer
 //     waits in ID until the load is in WB and reads the value through the
 //     register file's write-through bypass (2 cycles right after a load,
-//     1 cycle one instruction later).
+//     1 cycle one instruction later). A multiply's product likewise only
+//     exists at the end of MEM (mul_unit), so a multiply in EX stalls its
+//     immediate consumer one cycle too; the product is a registered value
+//     in WB, so it then forwards normally. With LOAD_FMT_WB the product
+//     is finished in WB instead, and the core flags a multiply in MEM as
+//     a load (load_mem_i), so it gets a load's second stall cycle too
+//     (docs/m_extension_design.md).
 //   * Bubbles (control fields forced to 0) on reset, in the first cycle
 //     after reset (id_stale: ID holds no real instruction), for the
 //     wrong-path instructions behind an EX redirect (flush_d, flush_d2)
@@ -36,7 +43,8 @@
 //
 // Design history and measurements: docs/design-notes.md (stages 3c-3s).
 module cp_decode #(
-    parameter bit LOAD_FMT_WB = 1'b0   // see core_pipelined.sv
+    parameter bit LOAD_FMT_WB = 1'b0,  // see core_pipelined.sv
+    parameter bit M_EXT       = 1'b1   // see core_pipelined.sv
 ) (
     input  logic        clk_i,
     input  logic        rst_ni,
@@ -68,6 +76,8 @@ module cp_decode #(
     output logic        fwd1_wbo_id_o,
     output logic        fwd2a_mem_id_o,
     output logic        fwd2a_wbo_id_o,
+    output logic        fwd2_mem_id_o,    // rs2 selects, for the multiplier's operand copy
+    output logic        fwd2_wbo_id_o,
 
     // ID/EX register: control (bubbled; effective, ex_killed-masked values).
     output logic        reg_we_ex_o,
@@ -77,6 +87,7 @@ module cp_decode #(
     output logic        jalr_ex_o,
     output logic        branch_ex_o,
     output logic        ras_predict_ex_o,
+    output logic        mul_ex_o,         // a multiply is in EX (M_EXT)
     // ID/EX register: data.
     output logic [31:0] rdata1_ex_o,      // zeroed when a bypass applies
     output logic [31:0] rdata2_ex_o,      // zeroed when a bypass applies
@@ -100,7 +111,10 @@ module cp_decode #(
     output logic        mem_load_unsigned_ex_o,
     output logic        br_eq_ex_o,
     output logic        br_lt_ex_o,
-    output logic        br_invert_ex_o
+    output logic        br_invert_ex_o,
+    output logic        mul_a_signed_ex_o,
+    output logic        mul_b_signed_ex_o,
+    output logic        mul_hi_ex_o
 );
 
   // ---- Decode ----
@@ -134,6 +148,18 @@ module cp_decode #(
   );
   assign rs1_o = rs1;
   assign rs2_o = rs2;
+
+  // M extension: opcode OP (0110011) with funct7 = 0000001. The base
+  // decoder ignores all of funct7 but bit 5, so it already treats these as
+  // R-type ALU ops (rs2 operand, writes rd); only the result is replaced,
+  // by mul_unit's, in MEM. funct3: 000 MUL, 001 MULH, 010 MULHSU, 011 MULHU
+  // (1xx: DIV/DIVU/REM/REMU, added with the divider).
+  logic mul_id, mul_a_signed_id, mul_b_signed_id, mul_hi_id;
+  assign mul_id = M_EXT && instr_id_i[6:0] == 7'b0110011 && instr_id_i[31:25] == 7'b0000001 &&
+                  !instr_id_i[14];
+  assign mul_a_signed_id = instr_id_i[13:12] != 2'b11;   // MUL, MULH, MULHSU
+  assign mul_b_signed_id = instr_id_i[13:12] == 2'b01 || instr_id_i[13:12] == 2'b00;  // MUL, MULH
+  assign mul_hi_id       = instr_id_i[13:12] != 2'b00;   // MULH*
 
   logic [31:0] pc_plus_4_id;
   assign pc_plus_4_id = pc_id_i + 32'd4;
@@ -199,12 +225,14 @@ module cp_decode #(
   assign fwd1_wbo_id_o  = fwd1_wbo_id;
   assign fwd2a_mem_id_o = fwd2a_mem_id;
   assign fwd2a_wbo_id_o = fwd2a_wbo_id;
+  assign fwd2_mem_id_o  = fwd2_mem_id;
+  assign fwd2_wbo_id_o  = fwd2_wbo_id;
 
   // ---- Load-use stall ----
   // Uses the low-fanout rs copy: the decoder's rs1/rs2 also select the
   // whole register-file read.
-  logic mem_read_ex, stall_ex, stall_mem;
-  assign stall_ex  = mem_read_ex && rd_ex != 5'd0 &&
+  logic mem_read_ex, mul_ex, stall_ex, stall_mem;
+  assign stall_ex  = (mem_read_ex || mul_ex) && rd_ex != 5'd0 &&
                      (rd_ex == rs_hz_id_i[4:0] || rd_ex == rs_hz_id_i[9:5]);
   // A load in MEM can sit right behind a redirecting instruction now in
   // EX, so -- unlike stall_ex, which needs a load in EX -- this can hit an
@@ -220,7 +248,7 @@ module cp_decode #(
 
   // ---- ID/EX register: control fields ----
   logic reg_we_ex_q, mem_write_ex_q, jal_ex_q, jalr_ex_q;
-  logic branch_ex_q, ras_predict_ex_q, mem_read_ex_q;
+  logic branch_ex_q, ras_predict_ex_q, mem_read_ex_q, mul_ex_q;
   logic ex_killed;
 
   always_ff @(posedge clk_i) begin
@@ -232,6 +260,7 @@ module cp_decode #(
       branch_ex_q      <= 1'b0;
       ras_predict_ex_q <= 1'b0;
       mem_read_ex_q    <= 1'b0;
+      mul_ex_q         <= 1'b0;
     end else begin
       reg_we_ex_q      <= reg_we_id;
       jal_ex_q         <= jal_id;
@@ -240,6 +269,7 @@ module cp_decode #(
       ras_predict_ex_q <= ras_predict_id_i;
       mem_read_ex_q    <= mem_read_id;
       mem_write_ex_q   <= mem_write_id;
+      mul_ex_q         <= mul_id;
     end
   end
 
@@ -252,6 +282,8 @@ module cp_decode #(
 
   assign reg_we_ex = reg_we_ex_q && !ex_killed;
   assign mem_read_ex = mem_read_ex_q && !ex_killed;
+  assign mul_ex      = mul_ex_q      && !ex_killed;
+  assign mul_ex_o    = mul_ex;
   assign reg_we_ex_o      = reg_we_ex;
   assign mem_read_ex_o    = mem_read_ex;
   assign mem_write_ex_o   = mem_write_ex_q   && !ex_killed;
@@ -285,6 +317,9 @@ module cp_decode #(
     br_eq_ex_o             <= br_eq_id;
     br_lt_ex_o             <= br_lt_id;
     br_invert_ex_o         <= br_invert_id;
+    mul_a_signed_ex_o      <= mul_a_signed_id;
+    mul_b_signed_ex_o      <= mul_b_signed_id;
+    mul_hi_ex_o            <= mul_hi_id;
   end
   assign rd_ex_o = rd_ex;
 
