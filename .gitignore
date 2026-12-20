@@ -37,3 +37,4 @@ sw/coremark/*.map
 .DS_Store
 Thumbs.db
 __pycache__/
+asic/unit_timing/out_*/
