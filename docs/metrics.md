@@ -322,3 +322,9 @@ Area:           die 900×900µm = 0.810mm²; standard cells 296,715µm².
 Signoff:        LVS clean; KLayout/route DRC 0; Magic DRC (GDS) 0 outside the SRAM macro; 0 standard-cell slew/cap/fanout violations vs library limits at all corners; hold met. Open: 5 antenna nets (1.12–1.61× of 400).
 Verification:   + gate-level simulation of the synthesized netlist in lockstep with the RTL (bench/gls): all 8 M ops incl. special cases, 0 mismatches.
 Notes:          design-notes.md 2026-12-20 ("typical frequency back to the SRAM limit").
+
+## Milestone: ASIC signoff clean (post-route antenna repair) — 2026-12-20
+Fmax (ASIC):    ≈178MHz typical (TT), ≈69.6MHz guaranteed (SS); both SRAM-limited. Layout runs/mext_ant.
+Signoff:        **LVS clean; KLayout DRC 0; route DRC 0; Magic DRC (GDS) 0 outside the SRAM macro; antenna 0; 0 standard-cell slew/cap/fanout violations vs library limits at TT/SS/FF; hold met at all corners.**
+Area:           die 900×900µm = 0.810mm²; standard cells 296,727µm².
+Notes:          RiscvCpu.DetailedRoutingAntennaRepair (asic/flow plugin). design-notes.md 2026-12-20 ("post-route antenna repair").

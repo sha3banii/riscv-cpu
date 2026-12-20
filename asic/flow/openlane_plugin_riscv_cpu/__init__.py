@@ -4,7 +4,7 @@
 # meta.substituting_steps.
 import os
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from openlane.steps import Step
 from openlane.steps.openroad import CTS
@@ -76,3 +76,30 @@ class AllCornerRepairDesignPostGRT(RepairDesignPostGRT):
         else:
             kwargs["corners_key"] = "DESIGN_REPAIR_CORNERS"
         return super().run(state_in, **kwargs)
+
+
+# --- Post-route antenna repair -------------------------------------------
+from openlane.steps.openroad import DetailedRouting
+
+_drt_antenna_iters = Variable(
+    "DRT_ANTENNA_REPAIR_ITERS",
+    int,
+    "Maximum rounds of post-route antenna repair (diodes on the nets that "
+    "still violate after detailed routing, then incremental re-routing).",
+    default=5,
+)
+
+
+@Step.factory.register()
+class DetailedRoutingAntennaRepair(DetailedRouting):
+    """
+    OpenLane's OpenROAD.DetailedRouting followed by post-route antenna
+    repair (drt_antenna.tcl). Same inputs and outputs.
+    """
+
+    id = "RiscvCpu.DetailedRoutingAntennaRepair"
+    name = "Detailed Routing (with post-route antenna repair)"
+    config_vars = DetailedRouting.config_vars + [_drt_antenna_iters]
+
+    def get_script_path(self):
+        return os.path.join(os.path.dirname(__file__), "drt_antenna.tcl")

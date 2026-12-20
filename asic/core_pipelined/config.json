@@ -77,7 +77,8 @@
         "flow": "Classic",
         "substituting_steps": {
             "OpenROAD.RepairDesignPostGPL": "RiscvCpu.AllCornerRepairDesignPostGPL",
-            "OpenROAD.RepairDesignPostGRT": "RiscvCpu.AllCornerRepairDesignPostGRT"
+            "OpenROAD.RepairDesignPostGRT": "RiscvCpu.AllCornerRepairDesignPostGRT",
+            "OpenROAD.DetailedRouting": "RiscvCpu.DetailedRoutingAntennaRepair"
         }
     },
     "DESIGN_REPAIR_MAX_SLEW_PCT": 40,

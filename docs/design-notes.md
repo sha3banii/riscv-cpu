@@ -4456,3 +4456,23 @@ Results:
 - The post-layout netlist (`mext_cp2`, built-in 39-instruction program) also matched for 400 cycles. That needs the fill/tap/decap/diode cells stripped first; the pre-layout synthesized netlist is what the script uses.
 
 **Found on the way — a tapeout gap:** `asic_core_pipelined_top` hard-codes a test program (`diverse_opcodes.hex`, 256-word ROM) and exposes only `pc_o`/`retired_o`. That's fine for sizing the layout, but a real chip needs a loadable instruction memory (for example, written through Caravel's management bus) and some data I/O.
+
+## 2026-12-20 — Post-route antenna repair: electrical signoff clean (task #13)
+
+OpenLane's Classic flow repairs antennas only on the global routes (`OpenROAD.RepairAntennas`). A few nets come out of detailed routing with longer metal than estimated and stay in violation (5 marginal nets on `mext_bsel`; 2–8 on earlier layouts). A larger `GRT_ANTENNA_MARGIN` made it worse (see the previous entry).
+
+**Fix:** `RiscvCpu.DetailedRoutingAntennaRepair` (plugin 0.4.0, `drt_antenna.tcl`), substituted for `OpenROAD.DetailedRouting`. It runs OpenLane's detailed routing, then loops up to `DRT_ANTENNA_REPAIR_ITERS` (5) times:
+- `check_antennas`;
+- `repair_antennas` (diodes on the remaining nets, using the detailed routes);
+- an incremental `detailed_route`.
+
+That's the loop OpenROAD-flow-scripts runs after detailed routing. Prototyped first on `mext_bsel`'s routed database: 5 diodes, re-route converged 275 → 0 DRC violations, 0 antenna nets.
+
+**`runs/mext_ant`** (same RTL as `mext_bsel`), the signoff layout:
+- Antenna 5 → **0** in one round (+12µm² of diodes; standard cells 296,727µm²).
+- Timing unchanged: TT +0.011ns at 5.605 → **≈178MHz typical**; SS +3.136ns at 14.375 → **≈69.6MHz guaranteed** (both SRAM-limited); hold met at all corners (FF +0.028).
+- **LVS clean; KLayout DRC 0; route DRC 0; illegal overlap 0.**
+- **Magic DRC on the GDS: 0 outside the SRAM macro** (2,832,675 inside, the waived compiler macro).
+- **0 standard-cell slew/cap/fanout violations against library limits at TT/SS/FF.** The 71 SS slew entries are the SRAM liberty's own self-inconsistent pin limit, as on every layout.
+
+The layout now has no known physical or electrical signoff violations outside the compiler macro. What a tapeout still needs is architectural: a loadable instruction memory and I/O for `asic_core_pipelined_top`, then the Caravel `user_project_wrapper`.
