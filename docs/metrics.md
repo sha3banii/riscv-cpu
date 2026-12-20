@@ -314,3 +314,11 @@ CoreMark/s:     FPGA ≈343. ASIC ≈353 typical / ≈149 guaranteed (RV32I base
 Area:           FPGA 1,587 LUTs / 821 FFs / 4 DSP48 / 8 BRAM. ASIC die 900×900µm = 0.810mm²; standard cells 294,689µm².
 Signoff:        LVS clean; KLayout/route DRC 0; 0 standard-cell slew violations; open: 8 antenna nets, 1 SS max-cap net, GDS-mode Magic DRC re-check.
 Notes:          design-notes.md 2026-12-20 (step 3).
+
+## Update: ASIC typical frequency restored; gate-level simulation — 2026-12-20
+Fmax (ASIC):    **≈178MHz typical (TT, SRAM-limited again; layout +0.011ns at 5.605)**, **≈69.6MHz guaranteed (SS, SRAM-limited, +3.14ns)**. Layout runs/mext_bsel.
+CoreMark/s:     ≈381 typical / ≈149 guaranteed (CoreMark/MHz 2.141).
+Area:           die 900×900µm = 0.810mm²; standard cells 296,715µm².
+Signoff:        LVS clean; KLayout/route DRC 0; Magic DRC (GDS) 0 outside the SRAM macro; 0 standard-cell slew/cap/fanout violations vs library limits at all corners; hold met. Open: 5 antenna nets (1.12–1.61× of 400).
+Verification:   + gate-level simulation of the synthesized netlist in lockstep with the RTL (bench/gls): all 8 M ops incl. special cases, 0 mismatches.
+Notes:          design-notes.md 2026-12-20 ("typical frequency back to the SRAM limit").

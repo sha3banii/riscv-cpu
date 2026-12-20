@@ -50,6 +50,15 @@ module mul_unit #(
     // Stage 1 (EX)
     input  logic [31:0] a_i,
     input  logic [31:0] b_i,
+    // Second copies of the same operands (TILED only; tie to a_i/b_i if
+    // there are none): tiles with j >= 2 take a from a2_i, tiles with
+    // i >= 2 take b from b2_i, so each copy's bits drive half the tiles.
+    // Measured 2026-12-20: with one copy, each operand bit fanned out to
+    // ~33 gates and its buffer tree cost ~1.2ns of the TT stage-1 path.
+    /* verilator lint_off UNUSEDSIGNAL */   // TILED only
+    input  logic [31:0] a2_i,
+    input  logic [31:0] b2_i,
+    /* verilator lint_on UNUSEDSIGNAL */
     input  logic        a_signed_i,
     input  logic        b_signed_i,
     input  logic        hi_i,
@@ -79,7 +88,10 @@ module mul_unit #(
     for (genvar i = 0; i < 4; i++) begin : g_ti
       for (genvar j = 0; j < 4; j++) begin : g_tj
         logic [15:0] ts, tc;
-        mul8x8_cs u_tile (.a_i(a_i[8*i +: 8]), .b_i(b_i[8*j +: 8]), .sum_o(ts), .carry_o(tc));
+        logic [7:0] a_byte, b_byte;
+        assign a_byte = (j < 2) ? a_i[8*i +: 8] : a2_i[8*i +: 8];
+        assign b_byte = (i < 2) ? b_i[8*j +: 8] : b2_i[8*j +: 8];
+        mul8x8_cs u_tile (.a_i(a_byte), .b_i(b_byte), .sum_o(ts), .carry_o(tc));
         assign terms1[64*(2*(4*i + j))     +: 64] = 64'(ts) << (8 * (i + j));
         assign terms1[64*(2*(4*i + j) + 1) +: 64] = 64'(tc) << (8 * (i + j));
       end
@@ -92,8 +104,8 @@ module mul_unit #(
     // correction 0 that is ~0 + 1 = 0, so both terms are always added and
     // the two "+1"s become the constant term 2.
     logic [63:0] corr_a, corr_b;
-    assign corr_a = (a_signed_i & a_i[31]) ? {b_i, 32'b0} : 64'b0;
-    assign corr_b = (b_signed_i & b_i[31]) ? {a_i, 32'b0} : 64'b0;
+    assign corr_a = (a_signed_i & a_i[31]) ? {b2_i, 32'b0} : 64'b0;
+    assign corr_b = (b_signed_i & b_i[31]) ? {a2_i, 32'b0} : 64'b0;
 
     // 35 terms -> 11 in stage 1 (three carry-save layers: 35 -> 24 -> 16
     // -> 11), registered; 11 -> 2 in stage 2 (five layers), then one

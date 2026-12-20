@@ -39,18 +39,26 @@ endmodule
 
 // The core's one-hot forwarding select (see core_pipelined.sv, stage
 // 3m): y = (a & sel_a) | (b & sel_b) | c, with at most one term nonzero.
+// NSEL > 1 splits the 32 bits into NSEL slices, each with its own copy of
+// the selects (all copies carry the same value), so no select drives more
+// than 32/NSEL bits.
 (* keep_hierarchy *)
 module keep_fwd #(
     /* verilator lint_off UNUSEDPARAM */
-    parameter int COPY = 0
+    parameter int COPY = 0,
     /* verilator lint_on UNUSEDPARAM */
+    parameter int NSEL = 1
 ) (
-    input  logic        sel_a_i,
-    input  logic [31:0] a_i,
-    input  logic        sel_b_i,
-    input  logic [31:0] b_i,
-    input  logic [31:0] c_i,
-    output logic [31:0] y_o
+    input  logic [NSEL-1:0] sel_a_i,
+    input  logic [31:0]     a_i,
+    input  logic [NSEL-1:0] sel_b_i,
+    input  logic [31:0]     b_i,
+    input  logic [31:0]     c_i,
+    output logic [31:0]     y_o
 );
-  assign y_o = ({32{sel_a_i}} & a_i) | ({32{sel_b_i}} & b_i) | c_i;
+  localparam int SW = 32 / NSEL;
+  for (genvar k = 0; k < NSEL; k++) begin : g_slice
+    assign y_o[SW*k +: SW] = ({SW{sel_a_i[k]}} & a_i[SW*k +: SW]) |
+                             ({SW{sel_b_i[k]}} & b_i[SW*k +: SW]) | c_i[SW*k +: SW];
+  end
 endmodule

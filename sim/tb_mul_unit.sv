@@ -16,9 +16,9 @@ module tb_mul_unit #(parameter int LATE = 0);
   logic        as, bs, hi;
   logic [31:0] r_tiled, r_dsp;
 
-  mul_unit #(.TILED(1'b1), .FINAL_LATE(LATE != 0)) u_tiled (.clk_i(clk), .a_i(a), .b_i(b), .a_signed_i(as),
+  mul_unit #(.TILED(1'b1), .FINAL_LATE(LATE != 0)) u_tiled (.clk_i(clk), .a_i(a), .b_i(b), .a2_i(a), .b2_i(b), .a_signed_i(as),
                                     .b_signed_i(bs), .hi_i(hi), .result_o(r_tiled));
-  mul_unit #(.TILED(1'b0), .FINAL_LATE(LATE != 0)) u_dsp   (.clk_i(clk), .a_i(a), .b_i(b), .a_signed_i(as),
+  mul_unit #(.TILED(1'b0), .FINAL_LATE(LATE != 0)) u_dsp   (.clk_i(clk), .a_i(a), .b_i(b), .a2_i(a), .b2_i(b), .a_signed_i(as),
                                     .b_signed_i(bs), .hi_i(hi), .result_o(r_dsp));
 
   function automatic logic [31:0] ref_mul(logic [31:0] x, logic [31:0] y,

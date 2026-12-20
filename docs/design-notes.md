@@ -4426,3 +4426,33 @@ Design: docs/m_extension_design.md, "Divide: as built". `div_unit` does radix-2 
 1. **TT back to the SRAM limit:** split the multiplier's operand copies so each drives half the tiles; this needs `mul_unit` ports for the second copy.
 2. The 8 antenna nets and the SS max-cap net.
 3. The GDS-mode Magic DRC re-check.
+
+## 2026-12-20 — ASIC typical frequency back to the SRAM limit; gate-level simulation
+
+**Multiplier operand fan-out.** The TT limit after the divider (6.05ns, ≈165MHz) was the multiplier's EX half. A forwarding-select flop drove the mux for all 32 bits of an operand copy, and each operand bit drove ~33 gates. Two fixes, each measured on a full layout:
+
+| Layout | Change | TT slack at 5.605ns | SS slack at 14.375ns | Antenna nets | Std cells (µm²) |
+|---|---|---|---|---|---|
+| `mext_div2` | (baseline: divider) | −0.442 | +2.62 | 8 | 294,689 |
+| `mext_cp2` | second operand copies: each copy feeds half the tiles (`mul_unit` `a2_i`/`b2_i`; the divider takes the second copies) | −0.155 | +3.08 | 3 | 295,224 |
+| `mext_bsel` | forwarding selects registered once per byte (`keep_fwd` `NSEL=4`; 16 `keep_reg` instances, `COPY` 8..23, so synthesis can't merge them) | **+0.011** | **+3.14** | 5 | 296,715 |
+
+- `mext_bsel`: **typical ≈178MHz again** (the SRAM's 5.605ns is the limit, the layout meets it) and **guaranteed ≈69.6MHz** (SRAM-limited). Hold met at all corners (FF +0.028). **0 standard-cell slew/cap/fanout violations against library limits at TT/SS/FF** (`mext_cp2` had one net 5% over at SS). LVS clean, KLayout and route DRC 0.
+- CoreMark/s ≈ 2.141 × f: **≈381 typical, ≈149 guaranteed** (RV32I baseline ≈164 / ≈64).
+- Verification rerun on this RTL (all four configurations): arch-test M 8/8 + RV32I 39/44, Sail co-simulation of CoreMark rv32im and 450 random programs, rv32i CoreMark cycle-identical, both divider mutants caught. The FPGA build is unaffected (`DUP_CRITICAL=0`: no copies).
+- **Antenna:** 5 nets, all marginal (ratio 1.12–1.61× of 400). An experiment with `GRT_ANTENNA_MARGIN` 100 (on `mext_cp2`'s RTL) made it worse: the repair inserted 0 diodes and left 8 nets. The margin stays at 50. The remaining fix is post-route diodes on the specific nets (task #13).
+- **Magic DRC on the GDS** (`mext_cp2`, `MAGIC_DRC_USE_GDS=true`): **0 outside the SRAM macro** (2,832,675 inside, the waived compiler macro). Magic's "fatal error" at the end is its usual complaint about reading the macro's GDS cells; the check completes.
+
+**Gate-level simulation** (`bench/gls/run_gls.sh <run> [prog.S] [cycles]`):
+1. Re-runs OpenLane's own `Yosys.Synthesis` step (the run's config and input state) with the program as the ASIC top's instruction ROM.
+2. Turns the sky130 cells into plain logic from their liberty functions (`read_liberty`, flatten). Verilator can't simulate the PDK's UDP cell models, and Icarus isn't installed.
+3. Runs the netlist in lockstep with the RTL: `pc_o` and `retired_o` every cycle, and both data memories word by word at the end.
+
+Results:
+- **`m_ext_check.S`:** 200 iterations of all 8 M ops on xorshift operands; every 8th iteration uses a divisor of 0, −1 with −2³¹, or a small negative. Every result is stored and folded into a branch-tested checksum. 80,000 cycles, 27,043 register writes, 196 data words: **0 mismatches**; both copies end in the final loop.
+- **The checks catch errors:**
+  - a planted divider bug on the RTL side (remainder sign from the divisor) mismatches at cycle 212;
+  - `GLS_SELFTEST=1` (netlist reset two cycles late) mismatches at cycle 3.
+- The post-layout netlist (`mext_cp2`, built-in 39-instruction program) also matched for 400 cycles. That needs the fill/tap/decap/diode cells stripped first; the pre-layout synthesized netlist is what the script uses.
+
+**Found on the way — a tapeout gap:** `asic_core_pipelined_top` hard-codes a test program (`diverse_opcodes.hex`, 256-word ROM) and exposes only `pc_o`/`retired_o`. That's fine for sizing the layout, but a real chip needs a loadable instruction memory (for example, written through Caravel's management bus) and some data I/O.

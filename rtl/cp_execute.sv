@@ -134,7 +134,7 @@ module cp_execute #(
   // The multiplier's operands (rs1, rs2: M ops are R-type); see
   // g_mul_copy below.
   /* verilator lint_off UNUSEDSIGNAL */   // unused without M_EXT
-  logic [31:0] rdata1_mul_ex, rdata2_mul_ex;
+  logic [31:0] rdata1_mul_ex, rdata2_mul_ex, rdata1_mul2_ex, rdata2_mul2_ex;
   /* verilator lint_on UNUSEDSIGNAL */
   if (DUP_CRITICAL) begin : g_fwd_dup
     logic [1:0] fsel_a_add, fsel_b_add, fsel_a_agu;
@@ -165,20 +165,37 @@ module cp_execute #(
   // DSP column, where the shared forwarding LUTs were 2.2ns of routing
   // away (Vivado, 2026-12-20).
   if (M_EXT) begin : g_mul_copy
-    logic [1:0] fsel_a_mul, fsel_b_mul;
-    keep_reg #(.W(2), .COPY(4)) u_fsel_a_mul (
-        .clk_i(clk_i), .en_i(1'b1), .d_i({fwd1_mem_id_i, fwd1_wbo_id_i}), .q_o(fsel_a_mul));
-    keep_reg #(.W(2), .COPY(5)) u_fsel_b_mul (
-        .clk_i(clk_i), .en_i(1'b1), .d_i({fwd2_mem_id_i, fwd2_wbo_id_i}), .q_o(fsel_b_mul));
-    keep_fwd #(.COPY(4)) u_fwd_a_mul (
-        .sel_a_i(fsel_a_mul[1]), .a_i(result_mem), .sel_b_i(fsel_a_mul[0]), .b_i(wdata_wb_i),
-        .c_i(rdata1_ex_i), .y_o(rdata1_mul_ex));
-    keep_fwd #(.COPY(5)) u_fwd_b_mul (
-        .sel_a_i(fsel_b_mul[1]), .a_i(result_mem), .sel_b_i(fsel_b_mul[0]), .b_i(wdata_wb_i),
-        .c_i(rdata2_ex_i), .y_o(rdata2_mul_ex));
+    // Four operand copies: rs1 and rs2, twice each (each copy feeds half
+    // the multiplier's tiles; mul_unit's a2_i/b2_i). Each copy's forwarding
+    // selects are registered once per byte (keep_reg COPY 8..23, one
+    // instance each so synthesis cannot merge them), so a select flop
+    // drives 8 mux bits, not 32: with one select pair per copy its buffer
+    // tree was ~0.9ns of the TT stage-1 path (2026-12-20).
+    logic [4*32-1:0] mul_ops;
+    for (genvar k = 0; k < 4; k++) begin : g_op
+      logic [3:0] sel_mem, sel_wbo;
+      for (genvar y = 0; y < 4; y++) begin : g_byte
+        logic [1:0] q;
+        keep_reg #(.W(2), .COPY(8 + 4*k + y)) u_fsel (
+            .clk_i(clk_i), .en_i(1'b1),
+            .d_i((k % 2 == 0) ? {fwd1_mem_id_i, fwd1_wbo_id_i} : {fwd2_mem_id_i, fwd2_wbo_id_i}),
+            .q_o(q));
+        assign sel_mem[y] = q[1];
+        assign sel_wbo[y] = q[0];
+      end
+      keep_fwd #(.COPY(4 + k), .NSEL(4)) u_fwd (
+          .sel_a_i(sel_mem), .a_i(result_mem), .sel_b_i(sel_wbo), .b_i(wdata_wb_i),
+          .c_i((k % 2 == 0) ? rdata1_ex_i : rdata2_ex_i), .y_o(mul_ops[32*k +: 32]));
+    end
+    assign rdata1_mul_ex  = mul_ops[31:0];
+    assign rdata2_mul_ex  = mul_ops[63:32];
+    assign rdata1_mul2_ex = mul_ops[95:64];
+    assign rdata2_mul2_ex = mul_ops[127:96];
   end else begin : g_no_mul_copy
-    assign rdata1_mul_ex = rdata1_ex_fwd;
-    assign rdata2_mul_ex = rdata2_ex_fwd;
+    assign rdata1_mul_ex  = rdata1_ex_fwd;
+    assign rdata2_mul_ex  = rdata2_ex_fwd;
+    assign rdata1_mul2_ex = rdata1_ex_fwd;
+    assign rdata2_mul2_ex = rdata2_ex_fwd;
   end
 
   // ---- Multiplier (M extension): stage 1 here in EX, stage 2 in MEM ----
@@ -189,6 +206,8 @@ module cp_execute #(
         .clk_i     (clk_i),
         .a_i       (rdata1_mul_ex),
         .b_i       (rdata2_mul_ex),
+        .a2_i      (rdata1_mul2_ex),
+        .b2_i      (rdata2_mul2_ex),
         .a_signed_i(mul_a_signed_ex_i),
         .b_signed_i(mul_b_signed_ex_i),
         .hi_i      (mul_hi_ex_i),
@@ -216,8 +235,8 @@ module cp_execute #(
         .clk_i   (clk_i),
         .rst_ni  (rst_ni),
         .start_i (div_ex_i),
-        .a_i     (rdata1_mul_ex),
-        .b_i     (rdata2_mul_ex),
+        .a_i     (rdata1_mul2_ex),
+        .b_i     (rdata2_mul2_ex),
         .signed_i(div_signed_ex_i),
         .rem_i   (div_rem_ex_i),
         .busy_o  (div_busy_o),
