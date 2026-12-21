@@ -22,7 +22,12 @@ module tb_cosim_core #(
     parameter        DMEM_HEX    = "../../sw/coremark/coremark.dmem.hex",
     parameter string REG_TRACE   = "core_reg_trace.txt",
     parameter string STORE_TRACE = "core_store_trace.txt",
-    parameter int    MAX_CYCLES  = 20_000_000
+    parameter int    MAX_CYCLES  = 20_000_000,
+    // 1: the chip's memories (32KB / 64KB of 2KB SRAM macros). The program
+    // is written through the core's loader ports while reset is held --
+    // every word of both memories, so nothing starts uninitialized -- the
+    // way the Caravel wrapper will load it.
+    parameter int    SRAM        = 0
 );
 
   localparam int IMEM_WORDS = 'h10000;
@@ -44,11 +49,35 @@ module tb_cosim_core #(
       .DUP_CRITICAL    (FPGA_CFG == 0),
       .LUTRAM_RF       (FPGA_CFG != 0),
       .IMEM_REG_OUT    (FPGA_CFG != 0),
-      .LOAD_FMT_WB     (LOAD_FMT_WB != 0)
+      .LOAD_FMT_WB     (LOAD_FMT_WB != 0),
+      .USE_SRAM_IMEM   (SRAM != 0),
+      .USE_SRAM_DMEM   (SRAM != 0),
+      .IMEM_BANKS      (16),
+      .DMEM_BANKS      (32)
   ) DUT (
-      .clk_i (clk),
-      .rst_ni(rst_n)
+      .clk_i    (clk),
+      .rst_ni   (rst_n),
+      .ld_en_i  (ld_en),
+      .ld_imem_i(ld_imem),
+      .ld_we_i  (ld_en),
+      .ld_addr_i(ld_addr),
+      .ld_data_i(ld_data),
+      .mclk_i   (1'b0),
+      .m_en_i   (1'b0),
+      .m_imem_i (1'b0),
+      .m_addr_i (32'b0)
   );
+  logic        ld_en = 0, ld_imem = 0;
+  logic [31:0] ld_addr = 0, ld_data = 0;
+  logic [31:0] imem_img [8192], dmem_img [16384];
+
+  // The halt word (byte 0xFFF8): in the SRAM data memory, bank 31, word 0x1FE.
+  logic [31:0] halt_word;
+  if (SRAM != 0) begin : g_halt_sram
+    assign halt_word = DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[31].u_macro.mem['h1FE];
+  end else begin : g_halt_ff
+    assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[('hFFF8 % DMEM_BYTES) / 4];
+  end
 
   integer reg_fd, store_fd;
   string imem_hex, dmem_hex, reg_trace, store_trace;
@@ -59,12 +88,23 @@ module tb_cosim_core #(
     void'($value$plusargs("STORE_TRACE=%s", store_trace));
     reg_fd   = $fopen(reg_trace, "w");
     store_fd = $fopen(store_trace, "w");
-    // Run-time program override, after the memories' own time-zero
-    // $readmemh of the parameter images (initial-block order is
-    // undefined) and before the first clock edge (5ns).
-    #1;
-    if ($value$plusargs("IMEM_HEX=%s", imem_hex)) $readmemh(imem_hex, DUT.u_imem.mem);
-    if ($value$plusargs("DMEM_HEX=%s", dmem_hex)) $readmemh(dmem_hex, DUT.gen_dmem_ff.u_dmem.mem);
+    // Run-time program override (g_load_ff below): after the memories'
+    // own time-zero $readmemh of the parameter images (initial-block
+    // order is undefined) and before the first clock edge (5ns).
+  end
+  if (SRAM == 0) begin : g_load_ff
+    initial begin
+      #1;
+      if ($value$plusargs("IMEM_HEX=%s", imem_hex)) $readmemh(imem_hex, DUT.u_imem.mem);
+      if ($value$plusargs("DMEM_HEX=%s", dmem_hex)) $readmemh(dmem_hex, DUT.gen_dmem_ff.u_dmem.mem);
+    end
+  end else begin : g_load_img
+    initial begin
+      for (int w = 0; w < 8192; w++) imem_img[w] = 32'b0;
+      for (int w = 0; w < 16384; w++) dmem_img[w] = 32'b0;
+      if ($value$plusargs("IMEM_HEX=%s", imem_hex)) $readmemh(imem_hex, imem_img);
+      if ($value$plusargs("DMEM_HEX=%s", dmem_hex)) $readmemh(dmem_hex, dmem_img);
+    end
   end
 
   always @(posedge clk) if (rst_n) begin
@@ -83,9 +123,24 @@ module tb_cosim_core #(
   initial begin
     cycles = 0;
     repeat (2) @(posedge clk);
+    if (SRAM != 0) begin
+      // Load both memories through the loader, one word per cycle.
+      #1 ld_en = 1;
+      ld_imem = 1;
+      for (int w = 0; w < 8192; w++) begin
+        ld_addr = 32'(w * 4); ld_data = imem_img[w];
+        @(posedge clk); #1;
+      end
+      ld_imem = 0;
+      for (int w = 0; w < 16384; w++) begin
+        ld_addr = 32'(w * 4); ld_data = dmem_img[w];
+        @(posedge clk); #1;
+      end
+      ld_en = 0;
+      @(posedge clk);
+    end
     #1 rst_n = 1;
-    while (DUT.gen_dmem_ff.u_dmem.mem[('hFFF8 % DMEM_BYTES) / 4] !== HALT_MAGIC &&
-           DUT.gen_dmem_ff.u_dmem.mem[('hFFF8 % DMEM_BYTES) / 4] !== FAIL_MAGIC && cycles < MAX_CYCLES) begin
+    while (halt_word !== HALT_MAGIC && halt_word !== FAIL_MAGIC && cycles < MAX_CYCLES) begin
       @(posedge clk); #1;
       cycles++;
     end

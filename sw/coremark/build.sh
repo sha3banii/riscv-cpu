@@ -9,7 +9,8 @@
 # (Ubuntu riscv64-unknown-elf), -O2, ITERATIONS=1, -mabi=ilp32. Sources
 # come from the CoreMark checkout in ~/tools/coremark; the port layer
 # (crt0.S, core_portme.*, ee_printf_stub.c, link.ld) is this directory.
-# The file order reproduces the original sw/coremark/coremark.elf exactly.
+# The file order matches the original sw/coremark/coremark.elf (byte-identical
+# until 2026-12-20, when crt0.S started clearing .bss for real SRAM).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 march="${1:-rv32i}"

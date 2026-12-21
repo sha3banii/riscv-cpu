@@ -13,7 +13,11 @@ module tb_coremark_pipelined #(
     parameter int    LOAD_FMT_WB = 0,
     // The CoreMark build to run (sw/coremark/build.sh makes rv32im images).
     parameter        IMEM_HEX = "../sw/coremark/coremark.imem.hex",
-    parameter        DMEM_HEX = "../sw/coremark/coremark.dmem.hex");
+    parameter        DMEM_HEX = "../sw/coremark/coremark.dmem.hex",
+    // 1: the chip's memories -- 32KB instruction and 64KB data memory in
+    // 2KB SRAM macros (USE_SRAM_IMEM/DMEM, preloaded through sram_banks'
+    // simulation INIT_FILE). Needs LOAD_FMT_WB=1 and FPGA_CFG=0.
+    parameter int    SRAM = 0);
 
   // FPGA_CFG uses fpga_top_pipelined's right-sized memories (16KB each:
   // CoreMark is 11.8KB of code, and its data + 8KB stack end ~9.6KB into
@@ -36,7 +40,11 @@ module tb_coremark_pipelined #(
       .DUP_CRITICAL    (FPGA_CFG == 0),
       .LUTRAM_RF       (FPGA_CFG != 0),
       .IMEM_REG_OUT    (FPGA_CFG != 0),
-      .LOAD_FMT_WB     (LOAD_FMT_WB != 0)
+      .LOAD_FMT_WB     (LOAD_FMT_WB != 0),
+      .USE_SRAM_IMEM   (SRAM != 0),
+      .USE_SRAM_DMEM   (SRAM != 0),
+      .IMEM_BANKS      (16),
+      .DMEM_BANKS      (32)
   ) DUT (
       .clk_i (clk),
       .rst_ni(rst_n)
@@ -53,11 +61,26 @@ module tb_coremark_pipelined #(
   // word-aligned, so /4 gives the word index directly.
   logic [31:0] halt_word;
   // The memories decode addresses modulo their size.
-  assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[(HALT_INDEX % DMEM_BYTES)/4];
+  // With SRAM, the 64KB data memory is 32 banks of 512 words: the halt
+  // and report words (word 0x3FFE, 0x3FF0..) are in bank 31.
+  logic [31:0] report_w [6];
+  if (SRAM != 0) begin : g_sram_words
+    assign halt_word = DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[31].u_macro.mem[(HALT_INDEX/4) % 512];
+    for (genvar k = 0; k < 6; k++) begin : g_rw
+      assign report_w[k] = DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[31].u_macro.mem[(REPORT_INDEX/4) % 512 + k];
+    end
+  end else begin : g_ff_words
+    assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[(HALT_INDEX % DMEM_BYTES)/4];
+    for (genvar k = 0; k < 6; k++) begin : g_rw
+      assign report_w[k] = DUT.gen_dmem_ff.u_dmem.mem[(REPORT_INDEX % DMEM_BYTES)/4 + k];
+    end
+  end
 
+  /* verilator lint_off UNUSEDSIGNAL */
   function automatic logic [31:0] report_word(int idx);
-    report_word = DUT.gen_dmem_ff.u_dmem.mem[(REPORT_INDEX % DMEM_BYTES)/4 + idx];
+    report_word = report_w[idx[2:0]];
   endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
 
   int cycles;
   localparam int MAX_CYCLES = 8_000_000;

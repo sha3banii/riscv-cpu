@@ -17,6 +17,8 @@ cfg="${1:-0}"
 elf="${2:-$root/sw/coremark/coremark.elf}"
 imem="${3:-$root/sw/coremark/coremark.imem.hex}"
 dmem="${4:-$root/sw/coremark/coremark.dmem.hex}"
+# Absolute paths: the script changes directory before running.
+elf=$(realpath "$elf"); imem=$(realpath "$imem"); dmem=$(realpath "$dmem")
 sail="${SAIL:-$HOME/tools/riscv-sail/bin/sail_riscv_sim}"
 objdump="${OBJDUMP:-$HOME/tools/riscv32-gcc/bin/riscv32-unknown-elf-objdump}"
 work="${COSIM_WORK:-/tmp/cosim_$USER}"
@@ -40,11 +42,11 @@ echo "halt loop at 0x$halt_pc"
 cd "$here"
 rm -rf "$work/obj"
 verilator --binary --timing -Wno-fatal -Wno-DECLFILENAME -Wno-PINMISSING --Mdir "$work/obj" \
-    -GFPGA_CFG="$cfg" -GLOAD_FMT_WB="${LOAD_FMT_WB:-0}" -GIMEM_HEX="\"$imem\"" -GDMEM_HEX="\"$dmem\"" \
+    -GFPGA_CFG="$cfg" -GLOAD_FMT_WB="${LOAD_FMT_WB:-0}" -GSRAM="${SRAM:-0}" -GIMEM_HEX="\"$imem\"" -GDMEM_HEX="\"$dmem\"" \
     -GREG_TRACE="\"$work/core_reg_trace.txt\"" -GSTORE_TRACE="\"$work/core_store_trace.txt\"" \
-    -I"$root/rtl" "$root"/rtl/*.sv "$here/tb_cosim_core.sv" --top-module tb_cosim_core \
+    -I"$root/rtl" "$root"/rtl/*.sv "$root/sim/models/sky130_sram_2kbyte_1rw1r_32x512_8.v" "$here/tb_cosim_core.sv" --top-module tb_cosim_core \
     > "$work/build.log" 2>&1 || { tail -20 "$work/build.log"; exit 2; }
-"$work/obj/Vtb_cosim_core"
+"$work/obj/Vtb_cosim_core" +IMEM_HEX="$imem" +DMEM_HEX="$dmem"
 
 python3 "$here/compare_traces.py" "$work/sail_trace.txt" \
     "$work/core_reg_trace.txt" "$work/core_store_trace.txt"

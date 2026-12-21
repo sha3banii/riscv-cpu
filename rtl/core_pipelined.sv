@@ -65,13 +65,50 @@ module core_pipelined #(
     parameter bit LUTRAM_RF = 1'b0,
     parameter bit IMEM_REG_OUT = 1'b0,
     parameter bit LOAD_FMT_WB = 1'b0,
-    parameter bit M_EXT = 1'b1
+    parameter bit M_EXT = 1'b1,
+    // Loadable SRAM memories (ASIC chip): USE_SRAM_IMEM puts the
+    // instruction memory in IMEM_BANKS 2KB SRAM macros (imem_pipelined's
+    // USE_SRAM); USE_SRAM_DMEM the data memory in DMEM_BANKS of them
+    // (dmem_banked; needs LOAD_FMT_WB). Both are written by the loader
+    // ports below while the core is held in reset, and read back through
+    // the m_* port on the management clock.
+    parameter bit USE_SRAM_IMEM = 1'b0,
+    parameter int IMEM_BANKS = 16,
+    parameter int DMEM_BANKS = 32
 ) (
     input logic clk_i,
     input logic rst_ni,
     output logic        retired_o,
-    output logic [31:0] pc_o
+    output logic [31:0] pc_o,
+    // Loader (clk_i domain; only while rst_ni is low): one word per cycle
+    // with ld_we_i, into imem (ld_imem_i) or dmem, at byte address ld_addr_i.
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic        ld_en_i,
+    input  logic        ld_imem_i,
+    input  logic        ld_we_i,
+    input  logic [31:0] ld_addr_i,
+    input  logic [31:0] ld_data_i,
+    // Management read-back (mclk_i domain): m_rdata_o is valid after the
+    // mclk_i edge that captured m_en_i/m_addr_i, through its falling edge.
+    input  logic        mclk_i,
+    input  logic        m_en_i,
+    input  logic        m_imem_i,
+    input  logic [31:0] m_addr_i,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic [31:0] m_rdata_o,
+    // Program finished: it stored the halt word to byte 0xFFF8 of the data
+    // memory (0xC001C0DE: pass; 0xBAADC0DE: fail) -- the convention every
+    // program here already uses for the testbenches, like riscv-tests'
+    // tohost. Sticky until reset. For the chip wrapper (done flag, cycle
+    // counter); timing-neutral: the compare runs on registered copies.
+    output logic        halt_o,
+    output logic        halt_fail_o
 );
+
+  localparam int IAW = 9 + ((IMEM_BANKS > 1) ? $clog2(IMEM_BANKS) : 0);
+  localparam int DAW = 9 + ((DMEM_BANKS > 1) ? $clog2(DMEM_BANKS) : 0);
+  logic [31:0] m_rdata_imem, m_rdata_dmem;
+  assign m_rdata_o = m_imem_i ? m_rdata_imem : m_rdata_dmem;
 
   // In the first cycle after reset, ID holds no valid instruction (the
   // instruction register has not loaded yet), so it must neither redirect
@@ -115,7 +152,7 @@ module core_pipelined #(
   // otherwise reload from it).
   imem_pipelined #(
       .INIT_FILE(INIT_FILE), .DEPTH_WORDS(IMEM_DEPTH_WORDS), .DUP_RS(DUP_CRITICAL),
-      .REG_OUT(IMEM_REG_OUT)
+      .REG_OUT(IMEM_REG_OUT), .USE_SRAM(USE_SRAM_IMEM), .NBANKS(IMEM_BANKS)
   ) u_imem (
       .clk_i      (clk_i),
       .hold_i     (stall),
@@ -123,7 +160,15 @@ module core_pipelined #(
       .addr_next_i(pc_d),
       .instr_o    (instr_id),
       .rs_hz_o    (rs_hz_id),
-      .pd_o       (pd_id)
+      .pd_o       (pd_id),
+      .ld_en_i    (ld_en_i),
+      .ld_we_i    (ld_we_i && ld_imem_i),
+      .ld_addr_i  (ld_addr_i[IAW+1:2]),
+      .ld_data_i  (ld_data_i),
+      .mclk_i     (mclk_i),
+      .m_en_i     (m_en_i && m_imem_i),
+      .m_addr_i   (m_addr_i[IAW+1:2]),
+      .m_rdata_o  (m_rdata_imem)
   );
 
   // ---- Decode ----
@@ -330,22 +375,42 @@ module core_pipelined #(
   // The data memory registers address, write data and size at the EX/MEM
   // edge itself, so it takes them straight from EX. Store data is the
   // forwarded rs2. Only the raw word is read; the core formats loads.
+  /* verilator lint_off UNUSEDSIGNAL */   // unused with USE_SRAM_DMEM
   logic [31:0] dmem_word_mem;
+  /* verilator lint_on UNUSEDSIGNAL */
+  /* verilator lint_off UNUSEDSIGNAL */   // USE_SRAM_DMEM only
+  logic [31:0] dmem_word_wb;   // USE_SRAM_DMEM: the banks' WB-stage word
+  /* verilator lint_on UNUSEDSIGNAL */
+`ifndef SYNTHESIS
+  initial if (USE_SRAM_DMEM && !LOAD_FMT_WB)
+    $fatal(1, "core_pipelined: USE_SRAM_DMEM needs LOAD_FMT_WB (the banks deliver the word in WB)");
+`endif
 
   generate
     if (USE_SRAM_DMEM) begin : gen_dmem_sram
-      dmem_sram u_dmem (
-          .clk_i       (clk_i),
-          .addr_i      (agu_sum_ex),
-          .we_i        (mem_write_ex),
-          .wdata_i     (rdata2_ex_fwd),
-          .size_i      (mem_size_ex),
-          /* verilator lint_off PINCONNECTEMPTY */
-          .rdata_o     (),
-          /* verilator lint_on PINCONNECTEMPTY */
-          .rdata_word_o(dmem_word_mem)
+      // The banks register the raw word at the MEM/WB edge themselves:
+      // dmem_word_wb is the WB-stage word (g_fmt_wb uses it directly).
+      dmem_banked #(.NBANKS(DMEM_BANKS), .INIT_FILE(DMEM_INIT_FILE)) u_dmem (
+          .clk_i      (clk_i),
+          .addr_i     (agu_sum_ex),
+          .re_i       (mem_read_ex),
+          .we_i       (mem_write_ex),
+          .wdata_i    (rdata2_ex_fwd),
+          .size_i     (mem_size_ex),
+          .rdata_wb_o (dmem_word_wb),
+          .ld_en_i    (ld_en_i),
+          .ld_we_i    (ld_we_i && !ld_imem_i),
+          .ld_addr_i  (ld_addr_i[DAW+1:2]),
+          .ld_data_i  (ld_data_i),
+          .mclk_i     (mclk_i),
+          .m_en_i     (m_en_i && !m_imem_i),
+          .m_addr_i   (m_addr_i[DAW+1:2]),
+          .m_rdata_o  (m_rdata_dmem)
       );
+      assign dmem_word_mem = 32'b0;   // no MEM-stage word (LOAD_FMT_WB only)
     end else begin : gen_dmem_ff
+      assign dmem_word_wb = 32'b0;
+      assign m_rdata_dmem = 32'b0;
       dmem #(.DEPTH_BYTES(DMEM_DEPTH_BYTES), .INIT_FILE(DMEM_INIT_FILE)) u_dmem (
           .clk_i       (clk_i),
           .addr_i      (agu_sum_ex),
@@ -437,8 +502,12 @@ module core_pipelined #(
     logic        ld_res_wb, ld_hi_wb, mul_wb;
     logic [3:0]  ld_b0_wb, ld_sgn_b_wb;
     logic [2:0]  ld_b1_wb, ld_sgn_h_wb;
+    if (USE_SRAM_DMEM) begin : g_word_banks
+      assign word_wb = dmem_word_wb;
+    end else begin : g_word_reg
+      always_ff @(posedge clk_i) word_wb <= dmem_word_mem;
+    end
     always_ff @(posedge clk_i) begin
-      word_wb     <= dmem_word_mem;
       result_wb   <= result_late_mem;
       mul_wb      <= mul_mem;
       ld_res_wb   <= ld_res_mem;
@@ -478,5 +547,21 @@ module core_pipelined #(
   // The register file writes wdata_wb to rd_wb when reg_we_wb is set.
   assign retired_o = reg_we_wb;
   assign pc_o      = pc;
+
+  // Halt detector (see the halt_o port): the EX store is registered, then
+  // compared, then the flags set -- two cycles after the store leaves EX.
+  logic        hst_q;
+  logic [31:0] hdata_q;
+  always_ff @(posedge clk_i) begin
+    hst_q   <= mem_write_ex && mem_size_ex == 2'b10 && agu_sum_ex[15:0] == 16'hFFF8;
+    hdata_q <= rdata2_ex_fwd;
+    if (!rst_ni) begin
+      halt_o      <= 1'b0;
+      halt_fail_o <= 1'b0;
+    end else if (hst_q) begin
+      if (hdata_q == 32'hC001C0DE) halt_o <= 1'b1;
+      if (hdata_q == 32'hBAADC0DE) begin halt_o <= 1'b1; halt_fail_o <= 1'b1; end
+    end
+  end
 
 endmodule

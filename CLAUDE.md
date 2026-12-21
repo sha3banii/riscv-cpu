@@ -7,10 +7,12 @@ project that reaches a genuinely useful, benchmarkable state, extended with
 a custom ML (GEMM) accelerator. See docs/design-notes.md for full reasoning
 behind every decision below.
 
-## Core Principle
-Never let Claude Code write something I can't explain back. Use it to get
-unstuck, generate starting points, explain concepts, write testbenches, and
-review my work — not to write the whole design unsupervised.
+## Working Model
+Claude drives the work as the expert (decided 2026-12-20, replacing the
+earlier "never write something I can't explain back" rule): design,
+implementation, verification and physical design end to end, with every
+result verified and documented (docs/design-notes.md, docs/metrics.md).
+Decisions that change scope or direction still go to me first.
 
 ## Target Hardware
 Arty A7-35T (Xilinx/AMD, 20,800 LUTs)

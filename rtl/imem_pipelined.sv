@@ -28,7 +28,18 @@ module imem_pipelined #(
     // timing: instr_o now comes off the output register (~0.9ns clock-
     // to-out on Artix-7 -1) instead of the array (~2.45ns), at the cost
     // of addr_next_i having to meet the BRAM's address setup.
-    parameter bit REG_OUT     = 1'b0
+    parameter bit REG_OUT     = 1'b0,
+    // 1 (ASIC with a loadable instruction memory): NBANKS 2KB SRAM macros
+    // (sram_banks), read from addr_next_i like REG_OUT -- the macros
+    // capture the address at the edge the PC takes it -- and registered
+    // raw at the next edge, so instr_o has REG_OUT's cycle timing exactly.
+    // The bank multiplexer sits after the registers (the macro's data
+    // arrives too late in the cycle for any logic in front of them), and
+    // predecode after the multiplexer. The program comes from the loader
+    // (ld_*) or, in simulation, INIT_FILE.
+    parameter bit USE_SRAM    = 1'b0,
+    parameter int NBANKS      = 16,
+    localparam int SAW        = 9 + ((NBANKS > 1) ? $clog2(NBANKS) : 0)
 ) (
     input  logic        clk_i,
     // When held, instr_o keeps its current value instead of re-latching
@@ -51,7 +62,18 @@ module imem_pipelined #(
     // {any of the three, ret, jal} -- the third, a predicted-taken
     // branch, is what's left when "any" holds without ret or jal. See
     // predecode.
-    output logic [2:0]  pd_o
+    output logic [2:0]  pd_o,
+    // USE_SRAM: the loader (core held in reset) and the management read-back.
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic           ld_en_i,
+    input  logic           ld_we_i,
+    input  logic [SAW-1:0] ld_addr_i,   // word address
+    input  logic [31:0]    ld_data_i,
+    input  logic           mclk_i,
+    input  logic           m_en_i,
+    input  logic [SAW-1:0] m_addr_i,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic [31:0]    m_rdata_o
 );
 
   // The ID stage's speculative-redirect conditions, exactly as
@@ -77,10 +99,12 @@ module imem_pipelined #(
   // sided dead-code-elimination/LUT-mux-explosion problem core.sv's
   // own imem.sv had -- see docs/design-notes.md's 2026-10-17 entries.
   (* ram_style = "block" *)
+  /* verilator lint_off UNUSEDSIGNAL */   // unused with USE_SRAM
   logic [31:0] mem [0:DEPTH_WORDS-1];
+  /* verilator lint_on UNUSEDSIGNAL */
 
   initial begin
-    $readmemh(INIT_FILE, mem);
+    if (INIT_FILE != "") $readmemh(INIT_FILE, mem);
   end
 
   // With DUP_RS (the ASIC build), the instruction register is itself a
@@ -91,7 +115,22 @@ module imem_pipelined #(
   // unused decode. Behind the boundary the core is synthesized complete,
   // as a real chip with a writable instruction memory needs. On FPGA the
   // register stays a plain always_ff so Vivado keeps it inside the BRAM.
-  if (DUP_RS) begin : g_instr_keep
+  if (USE_SRAM) begin : g_instr_sram
+    sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE)) u_banks (
+        .clk_a    (clk_i),
+        .en_a     (ld_en_i ? ld_we_i : 1'b1),
+        .we_a     (ld_en_i && ld_we_i),
+        .wmask_a  (4'b1111),
+        .addr_a   (ld_en_i ? ld_addr_i : addr_next_i[SAW+1:2]),
+        .din_a    (ld_data_i),
+        .hold_a   (hold_i),
+        .rdata_a_o(instr_o),
+        .clk_b    (mclk_i),
+        .en_b     (m_en_i),
+        .addr_b   (m_addr_i),
+        .rdata_b_o(m_rdata_o)
+    );
+  end else if (DUP_RS) begin : g_instr_keep
     logic [31:0] rdata_instr;
     assign rdata_instr = mem[addr_i[ADDR_BITS+1:2]];
     keep_reg #(.W(32), .COPY(2)) u_instr (
@@ -114,7 +153,14 @@ module imem_pipelined #(
   // The copy reads the same address through a second read port; for
   // the ASIC's constant ROM both ports share one decode, since they are
   // the same logic.
-  if (DUP_RS) begin : g_rs_dup
+  if (!USE_SRAM) begin : g_no_mport
+    assign m_rdata_o = 32'b0;
+  end
+
+  if (USE_SRAM) begin : g_rs_sram
+    assign rs_hz_o = instr_o[24:15];
+    assign pd_o    = predecode(instr_o);
+  end else if (DUP_RS) begin : g_rs_dup
     logic [31:0] rdata_dup;
     assign rdata_dup = mem[addr_i[ADDR_BITS+1:2]];
     keep_reg #(.W(10), .COPY(0)) u_rs_hz (

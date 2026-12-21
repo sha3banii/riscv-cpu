@@ -19,7 +19,7 @@ module tb_core_pipelined_loadstore_sram;
   logic clk;
   logic rst_n;
 
-  core_pipelined #(.INIT_FILE("progs/loadstore_test.hex"), .USE_SRAM_DMEM(1)) DUT (
+  core_pipelined #(.INIT_FILE("progs/loadstore_test.hex"), .USE_SRAM_DMEM(1), .LOAD_FMT_WB(1'b1)) DUT (
       .clk_i  (clk),
       .rst_ni (rst_n)
   );

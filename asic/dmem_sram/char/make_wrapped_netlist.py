@@ -100,7 +100,13 @@ print(f'{dst}: wrapper added, {n_alias} special_pfet_pass -> special_pfet_latch'
 # power from a trimmed netlist under-counts the array and is not used.
 if len(sys.argv) > 3:
     trimmed = sys.argv[3]
-    keep = re.compile(r'\b(wl_[01]_127|bl_[01]_63|br_[01]_63)\b')
+    # TRIM_ROW / TRIM_COL: the probed cell (defaults: the 1KB macro's).
+    # 2KB 32x512 macro: 128 rows x 128 columns, words_per_row = 4, so
+    # address all-ones, bit 31 is row 127, column 4*31 + 3 = 127.
+    import os
+    row = int(os.environ.get('TRIM_ROW', '127'))
+    col = int(os.environ.get('TRIM_COL', '63'))
+    keep = re.compile(r'\b(wl_[01]_%d|bl_[01]_%d|br_[01]_%d)\b' % (row, col, col))
     out_lines, in_ba, kept, dropped = [], False, 0, 0
     for l in text.split('\n'):
         if re.match(r'^\.SUBCKT bitcell_array\b', l, re.I):
@@ -114,7 +120,7 @@ if len(sys.argv) > 3:
                 dropped += 1
                 continue
         out_lines.append(l)
-    header = ['* WARNING: TRIMMED NETLIST (bitcell array reduced to row 127 and',
-              '* column 63). For timing characterization only; not for LVS or power.']
+    header = ['* WARNING: TRIMMED NETLIST (bitcell array reduced to row %d and' % row,
+              '* column %d). For timing characterization only; not for LVS or power.' % col]
     open(trimmed, 'w').write('\n'.join(header + out_lines))
     print(f'{trimmed}: kept {kept} bitcells, dropped {dropped}')

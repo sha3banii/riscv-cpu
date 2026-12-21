@@ -38,3 +38,7 @@ sw/coremark/*.map
 Thumbs.db
 __pycache__/
 asic/unit_timing/out_*/
+asic/sram2k/char/tmp_*/
+asic/sram2k/char/out_*/
+asic/sram2k/char/sram_*.sp
+asic/sram2k/char/*.log
