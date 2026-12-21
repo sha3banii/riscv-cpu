@@ -11,7 +11,9 @@
 //   Logic analyzer: la_data_out carries pc, retired, halt, fail, run and
 //   the cycle counter for debug; la_data_in / la_oenb are unused.
 module user_project_wrapper #(
+    /* verilator lint_off UNUSEDPARAM */   // Caravel's template parameter
     parameter BITS = 32
+    /* verilator lint_on UNUSEDPARAM */
 ) (
 `ifdef USE_POWER_PINS
     inout vdda1,	// User area 1 3.3V supply

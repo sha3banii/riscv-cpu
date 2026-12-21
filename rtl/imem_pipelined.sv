@@ -63,17 +63,15 @@ module imem_pipelined #(
     // branch, is what's left when "any" holds without ret or jal. See
     // predecode.
     output logic [2:0]  pd_o,
-    // USE_SRAM: the loader (core held in reset) and the management read-back.
+    // USE_SRAM: the loader (core held in reset): word writes, and reads
+    // (ld_re_i; the word appears on instr_o two edges later).
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic           ld_en_i,
     input  logic           ld_we_i,
+    input  logic           ld_re_i,
     input  logic [SAW-1:0] ld_addr_i,   // word address
-    input  logic [31:0]    ld_data_i,
-    input  logic           mclk_i,
-    input  logic           m_en_i,
-    input  logic [SAW-1:0] m_addr_i,
+    input  logic [31:0]    ld_data_i
     /* verilator lint_on UNUSEDSIGNAL */
-    output logic [31:0]    m_rdata_o
 );
 
   // The ID stage's speculative-redirect conditions, exactly as
@@ -118,17 +116,13 @@ module imem_pipelined #(
   if (USE_SRAM) begin : g_instr_sram
     sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE)) u_banks (
         .clk_a    (clk_i),
-        .en_a     (ld_en_i ? ld_we_i : 1'b1),
+        .en_a     (ld_en_i ? (ld_we_i || ld_re_i) : 1'b1),
         .we_a     (ld_en_i && ld_we_i),
         .wmask_a  (4'b1111),
         .addr_a   (ld_en_i ? ld_addr_i : addr_next_i[SAW+1:2]),
         .din_a    (ld_data_i),
         .hold_a   (hold_i),
-        .rdata_a_o(instr_o),
-        .clk_b    (mclk_i),
-        .en_b     (m_en_i),
-        .addr_b   (m_addr_i),
-        .rdata_b_o(m_rdata_o)
+        .rdata_a_o(instr_o)
     );
   end else if (DUP_RS) begin : g_instr_keep
     logic [31:0] rdata_instr;
@@ -153,10 +147,6 @@ module imem_pipelined #(
   // The copy reads the same address through a second read port; for
   // the ASIC's constant ROM both ports share one decode, since they are
   // the same logic.
-  if (!USE_SRAM) begin : g_no_mport
-    assign m_rdata_o = 32'b0;
-  end
-
   if (USE_SRAM) begin : g_rs_sram
     assign rs_hz_o = instr_o[24:15];
     assign pd_o    = predecode(instr_o);

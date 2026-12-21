@@ -1,9 +1,9 @@
 `timescale 1ns / 1ps
 
 // NBANKS x sky130_sram_2kbyte_1rw1r_32x512_8 (512 x 32-bit words each) as
-// one word-addressed memory with two independent ports:
+// one word-addressed memory:
 //
-//   Port A (clk_a): the core's port (macro port 0, read/write). A read
+//   Port A (clk_a): macro port 0, read/write. A read
 //     is captured with the address at a clk_a edge; the macro drives the
 //     data after the following falling edge (its liberty times dout0 from
 //     clk0's falling edge: ~1.8-2.6ns at TT), which leaves no room for any
@@ -14,13 +14,15 @@
 //     valid early in the cycle after that, same as a registered memory
 //     output. 512 flops per 16 banks; the multiplexer is one AND level
 //     and an OR tree.
-//   Port B (clk_b): read-only (macro port 1), for the management core's
-//     read-back on its own clock. rdata_b_o is combinational from the
-//     macros' dout1 (after clk_b's falling edge) through a select
-//     registered at the address edge; the caller registers it on clk_b.
+//   The macros' second port (port 1) is not used: the management core
+//   reads memory through port A too, via the loader while the core is
+//   held in reset (riscv_soc). An earlier version gave it its own port-1
+//   read-back multiplexer on the bus clock: NBANKS*32 more long wires to a
+//   central multiplexer, and the first full layout (48 macros) congested
+//   in global routing (2026-12-21).
 //
-// Only the addressed bank is enabled on each port (csb low), so an access
-// costs one macro's power, not NBANKS.
+// Only the addressed bank is enabled (csb low), so an access costs one
+// macro's power, not NBANKS.
 //
 // INIT_FILE (simulation only): $readmemh image of the whole memory,
 // distributed into the banks' model arrays at time 0, so a testbench can
@@ -39,36 +41,28 @@ module sram_banks #(
     input  logic [AW-1:0] addr_a,    // word address
     input  logic [31:0]   din_a,
     input  logic          hold_a,    // keep the registered read (stall)
-    output logic [31:0]   rdata_a_o,
-    // Port B: read-only, its own clock
-    input  logic          clk_b,
-    input  logic          en_b,
-    input  logic [AW-1:0] addr_b,
-    output logic [31:0]   rdata_b_o
+    output logic [31:0]   rdata_a_o
 );
 
-  logic [NBANKS-1:0] cs_a, cs_b;
+  logic [NBANKS-1:0] cs_a;
   if (NBANKS > 1) begin : g_dec
     for (genvar b = 0; b < NBANKS; b++) begin : g_cs
       assign cs_a[b] = en_a && addr_a[AW-1:9] == BW'(b);
-      assign cs_b[b] = en_b && addr_b[AW-1:9] == BW'(b);
     end
   end else begin : g_dec1
     assign cs_a = en_a;
-    assign cs_b = en_b;
   end
 
   // Port A select pipeline: sel_cap is the bank whose read the macros
   // captured at the last edge (its data arrives this cycle); sel_q is
   // aligned with the raw registers.
-  logic [NBANKS-1:0] sel_cap_a, sel_q_a, sel_b;
+  logic [NBANKS-1:0] sel_cap_a, sel_q_a;
   always_ff @(posedge clk_a) begin
     sel_cap_a <= cs_a & {NBANKS{!we_a}};
     if (!hold_a) sel_q_a <= sel_cap_a;
   end
-  always_ff @(posedge clk_b) sel_b <= cs_b;
 
-  logic [NBANKS*32-1:0] raw_q, dout1_all;
+  logic [NBANKS*32-1:0] raw_q;
 
   for (genvar b = 0; b < NBANKS; b++) begin : g_bank
     logic [31:0] dout0;
@@ -80,26 +74,25 @@ module sram_banks #(
         .addr0 (addr_a[8:0]),
         .din0  (din_a),
         .dout0 (dout0),
-        .clk1  (clk_b),
-        .csb1  (!cs_b[b]),
-        .addr1 (addr_b[8:0]),
-        .dout1 (dout1_all[32*b +: 32])
+        .clk1  (1'b0),
+        .csb1  (1'b1),        // port 1 unused (see header)
+        .addr1 (9'b0),
+        /* verilator lint_off PINCONNECTEMPTY */
+        .dout1 ()
+        /* verilator lint_on PINCONNECTEMPTY */
     );
     always_ff @(posedge clk_a) begin
       if (!hold_a) raw_q[32*b +: 32] <= dout0;
     end
   end
 
-  // Bank multiplexers: one-hot AND-OR. An unselected bank's register may
+  // Bank multiplexer: one-hot AND-OR. An unselected bank's register may
   // hold anything (the macro model even drives X after each edge); the
   // AND with a zero select bit removes it.
   always_comb begin
     rdata_a_o = 32'b0;
-    rdata_b_o = 32'b0;
-    for (int b = 0; b < NBANKS; b++) begin
+    for (int b = 0; b < NBANKS; b++)
       rdata_a_o = rdata_a_o | ({32{sel_q_a[b]}} & raw_q[32*b +: 32]);
-      rdata_b_o = rdata_b_o | ({32{sel_b[b]}} & dout1_all[32*b +: 32]);
-    end
   end
 
 `ifndef SYNTHESIS

@@ -80,22 +80,20 @@ module core_pipelined #(
     input logic rst_ni,
     output logic        retired_o,
     output logic [31:0] pc_o,
-    // Loader (clk_i domain; only while rst_ni is low): one word per cycle
-    // with ld_we_i, into imem (ld_imem_i) or dmem, at byte address ld_addr_i.
+    // Loader (clk_i domain; only while rst_ni is low), into imem
+    // (ld_imem_i) or dmem, at byte address ld_addr_i: ld_we_i writes
+    // ld_data_i; ld_re_i reads, and the word is on ld_rdata_o two cycles
+    // later (ld_imem_i held meanwhile). This is also how the management
+    // core reads results: it stops the core first.
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic        ld_en_i,
     input  logic        ld_imem_i,
     input  logic        ld_we_i,
+    input  logic        ld_re_i,
     input  logic [31:0] ld_addr_i,
     input  logic [31:0] ld_data_i,
-    // Management read-back (mclk_i domain): m_rdata_o is valid after the
-    // mclk_i edge that captured m_en_i/m_addr_i, through its falling edge.
-    input  logic        mclk_i,
-    input  logic        m_en_i,
-    input  logic        m_imem_i,
-    input  logic [31:0] m_addr_i,
     /* verilator lint_on UNUSEDSIGNAL */
-    output logic [31:0] m_rdata_o,
+    output logic [31:0] ld_rdata_o,
     // Program finished: it stored the halt word to byte 0xFFF8 of the data
     // memory (0xC001C0DE: pass; 0xBAADC0DE: fail) -- the convention every
     // program here already uses for the testbenches, like riscv-tests'
@@ -107,8 +105,7 @@ module core_pipelined #(
 
   localparam int IAW = 9 + ((IMEM_BANKS > 1) ? $clog2(IMEM_BANKS) : 0);
   localparam int DAW = 9 + ((DMEM_BANKS > 1) ? $clog2(DMEM_BANKS) : 0);
-  logic [31:0] m_rdata_imem, m_rdata_dmem;
-  assign m_rdata_o = m_imem_i ? m_rdata_imem : m_rdata_dmem;
+  logic [31:0] dmem_word_wb;   // USE_SRAM_DMEM: the banks' WB-stage word
 
   // In the first cycle after reset, ID holds no valid instruction (the
   // instruction register has not loaded yet), so it must neither redirect
@@ -163,12 +160,9 @@ module core_pipelined #(
       .pd_o       (pd_id),
       .ld_en_i    (ld_en_i),
       .ld_we_i    (ld_we_i && ld_imem_i),
+      .ld_re_i    (ld_re_i && ld_imem_i),
       .ld_addr_i  (ld_addr_i[IAW+1:2]),
-      .ld_data_i  (ld_data_i),
-      .mclk_i     (mclk_i),
-      .m_en_i     (m_en_i && m_imem_i),
-      .m_addr_i   (m_addr_i[IAW+1:2]),
-      .m_rdata_o  (m_rdata_imem)
+      .ld_data_i  (ld_data_i)
   );
 
   // ---- Decode ----
@@ -378,9 +372,6 @@ module core_pipelined #(
   /* verilator lint_off UNUSEDSIGNAL */   // unused with USE_SRAM_DMEM
   logic [31:0] dmem_word_mem;
   /* verilator lint_on UNUSEDSIGNAL */
-  /* verilator lint_off UNUSEDSIGNAL */   // USE_SRAM_DMEM only
-  logic [31:0] dmem_word_wb;   // USE_SRAM_DMEM: the banks' WB-stage word
-  /* verilator lint_on UNUSEDSIGNAL */
 `ifndef SYNTHESIS
   initial if (USE_SRAM_DMEM && !LOAD_FMT_WB)
     $fatal(1, "core_pipelined: USE_SRAM_DMEM needs LOAD_FMT_WB (the banks deliver the word in WB)");
@@ -400,17 +391,13 @@ module core_pipelined #(
           .rdata_wb_o (dmem_word_wb),
           .ld_en_i    (ld_en_i),
           .ld_we_i    (ld_we_i && !ld_imem_i),
+          .ld_re_i    (ld_re_i && !ld_imem_i),
           .ld_addr_i  (ld_addr_i[DAW+1:2]),
-          .ld_data_i  (ld_data_i),
-          .mclk_i     (mclk_i),
-          .m_en_i     (m_en_i && !m_imem_i),
-          .m_addr_i   (m_addr_i[DAW+1:2]),
-          .m_rdata_o  (m_rdata_dmem)
+          .ld_data_i  (ld_data_i)
       );
       assign dmem_word_mem = 32'b0;   // no MEM-stage word (LOAD_FMT_WB only)
     end else begin : gen_dmem_ff
       assign dmem_word_wb = 32'b0;
-      assign m_rdata_dmem = 32'b0;
       dmem #(.DEPTH_BYTES(DMEM_DEPTH_BYTES), .INIT_FILE(DMEM_INIT_FILE)) u_dmem (
           .clk_i       (clk_i),
           .addr_i      (agu_sum_ex),
@@ -545,6 +532,10 @@ module core_pipelined #(
 
   // ---- Writeback ----
   // The register file writes wdata_wb to rd_wb when reg_we_wb is set.
+  // Loader read data: the memories' registered read (two cycles after
+  // ld_re_i), which is the fetched instruction / WB-stage word.
+  assign ld_rdata_o = ld_imem_i ? instr_id : dmem_word_wb;
+
   assign retired_o = reg_we_wb;
   assign pc_o      = pc;
 

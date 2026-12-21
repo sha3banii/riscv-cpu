@@ -5,8 +5,10 @@
 //   1. hold the core (run = 0), write the program into instruction memory
 //      and its initialized data into data memory, read some words back;
 //   2. set run, poll STATUS until done;
-//   3. read the cycle counter and CoreMark's result words over Wishbone.
-// Also checks that a memory write while running is ignored. The two clocks
+//   3. stop the core (run = 0: done and the cycle count stay), then read the
+//      cycle counter and CoreMark's result words over Wishbone.
+// Also checks that while running a memory write is ignored and a memory
+// read returns 0. The two clocks
 // are unrelated: WB_PERIOD and CORE_PERIOD set them (core faster or slower
 // than the bus both work).
 module tb_soc #(
@@ -82,6 +84,8 @@ module tb_soc #(
     // 2. Run.
     wb_write(BASE + 32'h0, 32'h1);
     wb_write(IMEM + 32'h0, 32'hDEADBEEF);       // must be ignored while running
+    wb_read(IMEM + 32'h4, v);                   // must read 0 while running
+    if (v !== 32'b0) begin errors++; $display("FAIL: memory read while running returned %h", v); end
     t0 = 0;
     do begin
       wb_read(BASE + 32'h4, st);
@@ -91,7 +95,10 @@ module tb_soc #(
     if (st[2]) begin errors++; $display("FAIL: STATUS.fail set"); end
     if (io_out[16] !== 1'b1 || io_oeb[16] !== 1'b0) begin errors++; $display("FAIL: done GPIO not driven"); end
 
-    // 3. Results over Wishbone.
+    // 3. Stop the core, then read the results over Wishbone.
+    wb_write(BASE + 32'h0, 32'h0);
+    wb_read(BASE + 32'h4, st);
+    if (st !== 32'h2) begin errors++; $display("FAIL: STATUS after stop %h (want done only)", st); end
     wb_read(BASE + 32'h8, clo);
     wb_read(BASE + 32'hC, chi);
     $display("core cycles (reset release to done): %0d", {chi, clo});

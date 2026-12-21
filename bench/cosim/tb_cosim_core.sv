@@ -61,11 +61,8 @@ module tb_cosim_core #(
       .ld_imem_i(ld_imem),
       .ld_we_i  (ld_en),
       .ld_addr_i(ld_addr),
-      .ld_data_i(ld_data),
-      .mclk_i   (1'b0),
-      .m_en_i   (1'b0),
-      .m_imem_i (1'b0),
-      .m_addr_i (32'b0)
+      .ld_re_i  (1'b0),
+      .ld_data_i(ld_data)
   );
   logic        ld_en = 0, ld_imem = 0;
   logic [31:0] ld_addr = 0, ld_data = 0;

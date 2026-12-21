@@ -51,7 +51,9 @@ void main() {
     USER_writeWord(1, CTRL);
     while (!(USER_readWord(STATUS) & 2)) {}
 
-    // 3. Report.
+    // 3. Stop the core (memory is accessible only then; done, fail and the
+    //    cycle count are kept), then report.
+    USER_writeWord(0, CTRL);
     print(USER_readWord(STATUS) & 4 ? "program FAILED" : "program done");
     print(", cycles ");
     print_hex(USER_readWord(CYC_HI)); print(" "); print_hex(USER_readWord(CYC_LO));

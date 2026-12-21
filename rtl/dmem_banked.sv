@@ -15,8 +15,8 @@
 // here, one per bank.
 //
 // Loader (ld_en_i, core clock domain): while the core is held in reset,
-// the wrapper writes whole words through the same port.
-// Port B: the management read-back port (its own clock).
+// the wrapper writes whole words through the same port, and reads them
+// back (ld_re_i: the word appears on rdata_wb_o two edges later).
 module dmem_banked #(
     parameter int NBANKS    = 32,
     parameter     INIT_FILE = "",
@@ -34,13 +34,9 @@ module dmem_banked #(
     // Loader (core held in reset)
     input  logic          ld_en_i,
     input  logic          ld_we_i,
+    input  logic          ld_re_i,
     input  logic [AW-1:0] ld_addr_i,  // word address
-    input  logic [31:0]   ld_data_i,
-    // Management read-back
-    input  logic          mclk_i,
-    input  logic          m_en_i,
-    input  logic [AW-1:0] m_addr_i,
-    output logic [31:0]   m_rdata_o
+    input  logic [31:0]   ld_data_i
 );
 
   logic [1:0] byte_sel;
@@ -77,7 +73,7 @@ module dmem_banked #(
   logic [3:0]    wmask_a;
   logic [AW-1:0] addr_a;
   logic [31:0]   din_a;
-  assign en_a    = ld_en_i ? ld_we_i : (re_i || we_i);
+  assign en_a    = ld_en_i ? (ld_we_i || ld_re_i) : (re_i || we_i);
   assign we_a    = ld_en_i ? ld_we_i : we_i;
   assign wmask_a = ld_en_i ? 4'b1111 : wmask;
   assign addr_a  = ld_en_i ? ld_addr_i : addr_i[AW+1:2];
@@ -91,11 +87,7 @@ module dmem_banked #(
       .addr_a   (addr_a),
       .din_a    (din_a),
       .hold_a   (1'b0),
-      .rdata_a_o(rdata_wb_o),
-      .clk_b    (mclk_i),
-      .en_b     (m_en_i),
-      .addr_b   (m_addr_i),
-      .rdata_b_o(m_rdata_o)
+      .rdata_a_o(rdata_wb_o)
   );
 
 endmodule

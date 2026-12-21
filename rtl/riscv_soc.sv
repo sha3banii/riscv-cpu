@@ -6,22 +6,24 @@
 //
 // Clocks: the bus side runs on wb_clk_i (the management clock), the core
 // and its memories on core_clk_i (Caravel's user_clock2). The two are
-// unrelated, so everything that crosses goes through a synchronizer or
-// through an SRAM's two independently clocked ports (docs/caravel_soc.md).
+// unrelated: single bits cross through two-flop synchronizers, and every
+// memory access from the bus goes through one toggle handshake into the
+// core's clock domain (docs/caravel_soc.md).
 //
 // Wishbone map (offsets from 0x3000_0000):
-//   0x0_0000  CTRL    rw  bit 0 run: 0 holds the core in reset (loading
-//                         allowed), 1 releases it.
-//   0x0_0004  STATUS  r   bit 0 run, bit 1 done (halt word stored),
-//                         bit 2 fail (the halt word was 0xBAADC0DE).
-//   0x0_0008  CYCLES  r   core cycles from reset release to done, low word
-//   0x0_000C  CYCLES  r   high word (read after done: the counter is then
-//                         frozen, so no crossing hazard)
-//   0x1_0000..0x1_7FFF  instruction memory (32KB): writes only while run=0
-//   0x2_0000..0x2_FFFF  data memory (64KB): writes only while run=0; reads
-//                       any time (the SRAMs' second port, on wb_clk_i)
-// Writes to memory while running, and to unmapped addresses, are acked and
-// ignored; unmapped reads return 0.
+//   0x0_0000  CTRL    rw  bit 0 run: 0 holds the core in reset (memory
+//                         access allowed), 1 releases it.
+//   0x0_0004  STATUS  r   bit 0 run, bit 1 done (halt word stored), bit 2
+//                         fail (the halt word was 0xBAADC0DE); done and fail
+//                         stay set until the next run starts.
+//   0x0_0008  CYCLES  r   core cycles from run to done, low word
+//   0x0_000C  CYCLES  r   high word (read once done or stopped: the counter
+//                         is then frozen, so no crossing hazard)
+//   0x1_0000..0x1_7FFF  instruction memory (32KB)
+//   0x2_0000..0x2_FFFF  data memory (64KB)
+// Memory reads and writes are performed only while run = 0 (the firmware
+// stops the core before reading results); otherwise writes are acked and
+// ignored and reads return 0, as do unmapped reads.
 module riscv_soc (
     // Wishbone slave (wb_clk_i)
     input  logic         wb_clk_i,
@@ -44,7 +46,7 @@ module riscv_soc (
 );
 
   // ======================= wb_clk_i domain ===========================
-  logic valid, rd_mem_pending;
+  logic valid;
   assign valid = wbs_cyc_i && wbs_stb_i && !wbs_ack_o;
 
   logic is_reg, is_imem, is_dmem;
@@ -56,120 +58,133 @@ module riscv_soc (
   logic done_w, fail_w;      // synchronized from the core domain
   logic [63:0] cycles_c;     // core domain, frozen at done
 
-  // Loader handshake (toggle request / toggle acknowledge).
+  // Memory access handshake (toggle request / toggle acknowledge). The
+  // request's fields are held stable from before the toggle until the
+  // acknowledge returns; so is the read data on the way back.
   logic        ld_req_t, ld_ack_t_s, ld_busy;
   logic [16:0] ld_addr_q;
-  logic        ld_imem_q;
-  logic [31:0] ld_data_q;
-
-  // Port B read: request at one edge, data captured at the next.
-  logic        m_en;
-  logic [31:0] m_rdata;
-
-  assign m_en = valid && !wbs_we_i && (is_imem || is_dmem) && !rd_mem_pending;
+  logic        ld_imem_q, ld_rd_q;
+  logic [31:0] ld_data_q, ld_rdata_q;
 
   always_ff @(posedge wb_clk_i) begin
     if (wb_rst_i) begin
-      run            <= 1'b0;
-      wbs_ack_o      <= 1'b0;
-      wbs_dat_o      <= 32'b0;
-      ld_req_t       <= 1'b0;
-      ld_busy        <= 1'b0;
-      rd_mem_pending <= 1'b0;
+      run       <= 1'b0;
+      wbs_ack_o <= 1'b0;
+      wbs_dat_o <= 32'b0;
+      ld_req_t  <= 1'b0;
+      ld_busy   <= 1'b0;
     end else begin
       wbs_ack_o <= 1'b0;
       if (ld_busy) begin
-        // Wait for the core domain to perform the write.
         if (ld_ack_t_s == ld_req_t) begin
           ld_busy   <= 1'b0;
           wbs_ack_o <= 1'b1;
+          wbs_dat_o <= ld_rd_q ? ld_rdata_q : 32'b0;
         end
-      end else if (rd_mem_pending) begin
-        rd_mem_pending <= 1'b0;
-        wbs_dat_o      <= m_rdata;
-        wbs_ack_o      <= 1'b1;
       end else if (valid) begin
-        if (wbs_we_i) begin
-          if (is_reg && wbs_adr_i[4:2] == 3'd0) begin
-            run       <= wbs_dat_i[0];
-            wbs_ack_o <= 1'b1;
-          end else if ((is_imem || is_dmem) && !run) begin
-            ld_addr_q <= wbs_adr_i[16:0];
-            ld_imem_q <= is_imem;
-            ld_data_q <= wbs_dat_i;
-            ld_req_t  <= !ld_req_t;
-            ld_busy   <= 1'b1;
-          end else begin
-            wbs_ack_o <= 1'b1;            // ignored
-          end
-        end else if (is_imem || is_dmem) begin
-          rd_mem_pending <= 1'b1;         // m_en is high this cycle
+        if ((is_imem || is_dmem) && !run) begin
+          ld_addr_q <= wbs_adr_i[16:0];
+          ld_imem_q <= is_imem;
+          ld_rd_q   <= !wbs_we_i;
+          ld_data_q <= wbs_dat_i;
+          ld_req_t  <= !ld_req_t;
+          ld_busy   <= 1'b1;
         end else begin
           wbs_ack_o <= 1'b1;
-          case (wbs_adr_i[4:2])
-            3'd0:    wbs_dat_o <= {31'b0, run};
-            3'd1:    wbs_dat_o <= {29'b0, fail_w, done_w, run};
-            3'd2:    wbs_dat_o <= cycles_c[31:0];
-            3'd3:    wbs_dat_o <= cycles_c[63:32];
-            default: wbs_dat_o <= 32'b0;
-          endcase
+          wbs_dat_o <= 32'b0;
+          if (is_reg) begin
+            if (wbs_we_i) begin
+              if (wbs_adr_i[4:2] == 3'd0) run <= wbs_dat_i[0];
+            end else begin
+              case (wbs_adr_i[4:2])
+                3'd0:    wbs_dat_o <= {31'b0, run};
+                3'd1:    wbs_dat_o <= {29'b0, fail_w, done_w, run};
+                3'd2:    wbs_dat_o <= cycles_c[31:0];
+                3'd3:    wbs_dat_o <= cycles_c[63:32];
+                default: wbs_dat_o <= 32'b0;
+              endcase
+            end
+          end
         end
       end
     end
   end
 
   // ======================= crossings =================================
-  // run -> core domain; ld_req_t -> core domain; ld_ack_t, done, fail ->
-  // wb domain: two flops each (the first may go metastable, the second
-  // samples a settled value). The loader's address/data are held stable
-  // by ld_busy from before the request toggles until the ack returns, so
-  // the core domain reads them without a synchronizer.
+  // Two flops per single-bit crossing: the first may go metastable, the
+  // second samples a settled value.
   logic run_c, ld_req_c, ld_ack_t, rst_c;
-  logic halt, halt_fail;
+  logic done_c, fail_c;
   // The core domain's own reset: Caravel's wb_rst_i, synchronized. Without
-  // it the loader's handshake flops could power up mismatched and perform
-  // a spurious write before the firmware loads anything.
+  // it the handshake flops could power up mismatched and perform a
+  // spurious access before the firmware does anything.
   sync2 u_s_rst  (.clk_i(core_clk_i), .d_i(wb_rst_i), .q_o(rst_c));
   sync2 u_s_run  (.clk_i(core_clk_i), .d_i(run),      .q_o(run_c));
   sync2 u_s_req  (.clk_i(core_clk_i), .d_i(ld_req_t), .q_o(ld_req_c));
   sync2 u_s_ack  (.clk_i(wb_clk_i),   .d_i(ld_ack_t), .q_o(ld_ack_t_s));
-  sync2 u_s_done (.clk_i(wb_clk_i),   .d_i(halt),     .q_o(done_w));
-  sync2 u_s_fail (.clk_i(wb_clk_i),   .d_i(halt_fail),.q_o(fail_w));
+  sync2 u_s_done (.clk_i(wb_clk_i),   .d_i(done_c),   .q_o(done_w));
+  sync2 u_s_fail (.clk_i(wb_clk_i),   .d_i(fail_c),   .q_o(fail_w));
 
   // ======================= core_clk_i domain =========================
-  // Loading while run_c = 0; the core leaves reset two cycles after the
-  // loader lets go of the memories, so the instruction SRAM can read
+  // Memory access while run_c = 0. The core leaves reset two cycles after
+  // the loader lets go of the memories, so the instruction SRAM can read
   // address 0 before the first fetch (as after any reset).
-  logic ld_en, run_d1, run_d2, core_rst_n;
+  logic ld_en, run_d1, run_d2, core_rst_n, run_start;
   assign ld_en = !run_c;
   always_ff @(posedge core_clk_i) begin
     run_d1 <= run_c;
     run_d2 <= run_d1;
   end
   assign core_rst_n = run_c && run_d2;
+  assign run_start  = run_c && !run_d1;
 
-  // A new request (the toggle differs from the last one seen) becomes a
-  // one-cycle write; the acknowledge toggles after it. Requests only come
-  // while loading (the bus side refuses memory writes while running).
-  logic ld_seen, ld_we;
+  // A new request (its toggle differs from the last one seen) becomes a
+  // one-cycle write (ld_we) or read (ld_re). A read's word is on the
+  // memories' output two cycles later (ld_rd_wait), captured into
+  // ld_rdata_q; then the acknowledge toggles.
+  logic       ld_seen, ld_we, ld_re;
+  logic [1:0] ld_rd_wait;
+  logic [31:0] ld_rdata;
   always_ff @(posedge core_clk_i) begin
     if (rst_c) begin
-      ld_seen  <= 1'b0;
-      ld_we    <= 1'b0;
-      ld_ack_t <= 1'b0;
+      ld_seen    <= 1'b0;
+      ld_we      <= 1'b0;
+      ld_re      <= 1'b0;
+      ld_rd_wait <= 2'd0;
+      ld_ack_t   <= 1'b0;
     end else begin
       ld_we <= 1'b0;
+      ld_re <= 1'b0;
       if (ld_req_c != ld_seen) begin
         ld_seen <= ld_req_c;
-        ld_we   <= ld_en;
+        ld_we   <= ld_en && !ld_rd_q;
+        ld_re   <= ld_en && ld_rd_q;
       end
-      if (ld_ack_t != ld_seen && ld_req_c == ld_seen) ld_ack_t <= ld_seen;
+      if (ld_re) ld_rd_wait <= 2'd2;
+      else if (ld_rd_wait != 2'd0) ld_rd_wait <= ld_rd_wait - 2'd1;
+      if (ld_rd_wait == 2'd1) ld_rdata_q <= ld_rdata;
+      // Acknowledge once the access is complete (a read: its data captured).
+      if (ld_ack_t != ld_seen && ld_req_c == ld_seen && !ld_re && ld_rd_wait == 2'd0)
+        ld_ack_t <= ld_seen;
+    end
+  end
+
+  // Done/fail: the core's halt flags, held until the next run starts (the
+  // core's own clear when the firmware stops it to read results).
+  logic halt, halt_fail;
+  always_ff @(posedge core_clk_i) begin
+    if (rst_c || run_start) begin
+      done_c <= 1'b0;
+      fail_c <= 1'b0;
+    end else begin
+      if (halt)      done_c <= 1'b1;
+      if (halt_fail) fail_c <= 1'b1;
     end
   end
 
   always_ff @(posedge core_clk_i) begin
-    if (!core_rst_n)         cycles_c <= 64'b0;
-    else if (!halt)          cycles_c <= cycles_c + 64'd1;
+    if (rst_c || run_start)         cycles_c <= 64'b0;
+    else if (core_rst_n && !done_c) cycles_c <= cycles_c + 64'd1;
   end
 
   logic        retired;
@@ -189,20 +204,17 @@ module riscv_soc (
       .ld_en_i    (ld_en),
       .ld_imem_i  (ld_imem_q),
       .ld_we_i    (ld_we),
+      .ld_re_i    (ld_re),
       .ld_addr_i  ({15'b0, ld_addr_q}),
       .ld_data_i  (ld_data_q),
-      .mclk_i     (wb_clk_i),
-      .m_en_i     (m_en),
-      .m_imem_i   (is_imem),
-      .m_addr_i   ({15'b0, wbs_adr_i[16:0]}),
-      .m_rdata_o  (m_rdata),
+      .ld_rdata_o (ld_rdata),
       .halt_o     (halt),
       .halt_fail_o(halt_fail)
   );
 
   // Debug: the logic analyzer samples these asynchronously.
-  assign la_data_out = {28'b0, cycles_c, run_c, halt_fail, halt, retired, pc};
-  assign done_o      = halt;
+  assign la_data_out = {28'b0, cycles_c, run_c, fail_c, done_c, retired, pc};
+  assign done_o      = done_c;
 
 endmodule
 

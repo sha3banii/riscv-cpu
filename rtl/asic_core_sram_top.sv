@@ -2,7 +2,7 @@
 
 // ASIC top for the loadable-memory core (stage 1b, 2026-12-20): the
 // pipelined core with 32KB instruction and 64KB data memory in 2KB SRAM
-// macros, its loader and management read-back ports brought out as pins.
+// macros, its loader port (write and read) brought out as pins.
 // A timing/area vehicle until the Caravel user_project_wrapper (which
 // drives these same ports from Wishbone) replaces it.
 module asic_core_sram_top (
@@ -14,12 +14,10 @@ module asic_core_sram_top (
     input  logic        ld_imem_i,
     input  logic        ld_we_i,
     input  logic [16:0] ld_addr_i,   // byte address (64KB dmem)
+    input  logic        ld_re_i,
     input  logic [31:0] ld_data_i,
-    input  logic        mclk_i,
-    input  logic        m_en_i,
-    input  logic        m_imem_i,
-    input  logic [16:0] m_addr_i,
-    output logic [31:0] m_rdata_o
+    output logic [31:0] ld_rdata_o,
+    output logic        halt_o
 );
 
   logic rst_sync_n;
@@ -45,12 +43,13 @@ module asic_core_sram_top (
       .ld_imem_i (ld_imem_i),
       .ld_we_i   (ld_we_i),
       .ld_addr_i ({15'b0, ld_addr_i}),
+      .ld_re_i   (ld_re_i),
       .ld_data_i (ld_data_i),
-      .mclk_i    (mclk_i),
-      .m_en_i    (m_en_i),
-      .m_imem_i  (m_imem_i),
-      .m_addr_i  ({15'b0, m_addr_i}),
-      .m_rdata_o (m_rdata_o)
+      .ld_rdata_o(ld_rdata_o),
+      .halt_o    (halt_o),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .halt_fail_o()
+      /* verilator lint_on PINCONNECTEMPTY */
   );
 
 endmodule

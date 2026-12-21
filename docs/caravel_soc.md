@@ -14,8 +14,8 @@ on-chip, no off-chip memory port, management-core loading, the core on
     ├─ Wishbone slave, CTRL/STATUS/CYCLES        (wb_clk_i)
     ├─ loader handshake, synchronizers           (both clocks)
     └─ core_pipelined  USE_SRAM_IMEM/DMEM        (user_clock2)
-       ├─ imem: 16 x 2KB SRAM macros (32KB)   port 0 core fetch / loader, port 1 read-back
-       └─ dmem: 32 x 2KB SRAM macros (64KB)   port 0 core load/store / loader, port 1 read-back
+       ├─ imem: 16 x 2KB SRAM macros (32KB)   port 0: core fetch, or the loader
+       └─ dmem: 32 x 2KB SRAM macros (64KB)   port 0: core load/store, or the loader
 ```
 
 Source: `rtl/user_project_wrapper.sv`, `rtl/riscv_soc.sv`, `rtl/sram_banks.sv`,
@@ -48,10 +48,17 @@ RAM, so the pipeline is unchanged:
   that register now lives in the banks, one per bank, and the bank
   multiplexer runs in WB.
 
-**Ports.** Port 0 (read/write, `clk0`) belongs to the core: it is the faster
-port (port 1's `dout` is ≈0.15ns later). The loader writes through port 0 too,
-while the core is held in reset. Port 1 (read-only, its own `clk1`) is the
-management core's read-back, on the Wishbone clock.
+**Ports.** Only port 0 (read/write) is used. It belongs to the core, and it is
+the faster port (port 1's `dout` is ≈0.15ns later). While the core is held in
+reset, the loader takes it to write and read words for the management core.
+Port 1 is tied off.
+
+A first version gave the management core its own read-back on port 1, on the
+bus clock. That sent all 48 macros' second outputs (1,536 wires) to a central
+multiplexer, and the first full layout congested in global routing
+(2026-12-21). Reading through the loader instead removes that multiplexer and
+leaves one crossing mechanism. The cost is that the firmware stops the core
+before reading results; done, fail and the cycle count survive that.
 
 **Sizes.** 32KB instruction memory and 64KB data memory: CoreMark (9.5KB of
 code, ~9.6KB of data and stack) and MLPerf Tiny keyword spotting on the CPU
@@ -63,13 +70,13 @@ Caravel's ≈10.3mm² user area. Accepted for now (decide at layout time).
 | Offset | Name | Access | Meaning |
 |---|---|---|---|
 | `0x0_0000` | CTRL | rw | bit 0 `run`: 0 holds the core in reset (loading allowed), 1 releases it |
-| `0x0_0004` | STATUS | r | bit 0 run, bit 1 done, bit 2 fail |
-| `0x0_0008` / `0x0_000C` | CYCLES | r | core cycles from reset release to done (frozen at done) |
-| `0x1_0000`–`0x1_7FFF` | IMEM | rw | instruction memory; writes only while `run` = 0 |
-| `0x2_0000`–`0x2_FFFF` | DMEM | rw | data memory; writes only while `run` = 0, reads any time |
+| `0x0_0004` | STATUS | r | bit 0 run, bit 1 done, bit 2 fail (done/fail held until the next run starts) |
+| `0x0_0008` / `0x0_000C` | CYCLES | r | core cycles from run to done (frozen at done; kept when stopped) |
+| `0x1_0000`–`0x1_7FFF` | IMEM | rw | instruction memory; only while `run` = 0 |
+| `0x2_0000`–`0x2_FFFF` | DMEM | rw | data memory; only while `run` = 0 |
 
-Writes to memory while running, and to unmapped addresses, are acknowledged
-and ignored.
+While running, memory writes are acknowledged and ignored and memory reads
+return 0, as do unmapped reads.
 
 **Done** uses the halt word every program here already stores (the
 testbenches' convention, like riscv-tests' `tohost`): `0xC001C0DE` (pass) or
@@ -85,12 +92,11 @@ halt, fail, run and the cycle counter.
 | Signal | Direction | How it crosses |
 |---|---|---|
 | `run` | bus → core | two-flop synchronizer |
-| loader request (toggle) | bus → core | two-flop synchronizer; address/data held stable by the bus side until the acknowledge returns |
-| loader acknowledge (toggle) | core → bus | two-flop synchronizer |
+| memory-access request (toggle) | bus → core | two-flop synchronizer; address, write data and read/write held stable by the bus side until the acknowledge returns |
+| memory-access acknowledge (toggle) | core → bus | two-flop synchronizer; a read's data is captured in the core domain and held before the acknowledge toggles |
 | done, fail | core → bus | two-flop synchronizer |
 | `wb_rst_i` | bus → core | two-flop synchronizer (the core domain's own reset: without it the loader handshake could power up mismatched and write) |
 | CYCLES | core → bus | read only after done: the counter is frozen, so no synchronizer |
-| memory contents | either way | through the SRAM: written on one port, read on the other, never at the same time (loading only while the core is in reset; results read after done) |
 
 After loading, the core stays in reset two more cycles with the loader
 released, so the instruction SRAM reads address 0 before the first fetch,
@@ -103,7 +109,8 @@ as after any reset.
 2. holds the core and writes the program image (`prog_image.h`, made from the
    program's hex images by `gen_image.py`), then checks a sample read back;
 3. sets `run`, polls STATUS until done;
-4. prints pass/fail, the cycle count and CoreMark's result words over the UART.
+4. clears `run` (stops the core; done and the count are kept), then prints
+   pass/fail, the cycle count and CoreMark's result words over the UART.
 
 It compiles against `caravel_mgmt_soc_litex`. Simulating it on the full Caravel
 model is stage 3 (Caravel's cocotb flow, which runs in Docker).
@@ -122,7 +129,8 @@ model is stage 3 (Caravel's cocotb flow, which runs in Docker).
 - **`tb_soc`** (the whole user area, driven over Wishbone like the firmware):
   - loads CoreMark, reads it back, runs it to done;
   - reads the cycle count and the CRC words over the bus;
-  - checks the done GPIO, and that a write while running is ignored;
+  - checks the done GPIO, that a write while running is ignored and a read
+    while running returns 0, and STATUS after the core is stopped;
   - passes at four clock ratios: core slower than the bus, equal, much faster
     (5.6ns core / 40ns bus), and with a 100ns bus.
   - The SRAM simulation model's arbitrary 3ns read delay had to become 1ns for
