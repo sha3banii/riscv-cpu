@@ -14,7 +14,7 @@ module tb_coremark_pipelined #(
     // The CoreMark build to run (sw/coremark/build.sh makes rv32im images).
     parameter        IMEM_HEX = "../sw/coremark/coremark.imem.hex",
     parameter        DMEM_HEX = "../sw/coremark/coremark.dmem.hex",
-    // 1: the chip's memories -- 32KB instruction and 64KB data memory in
+    // 1: the chip's memories -- 12KB instruction and 16KB data memory in
     // 2KB SRAM macros (USE_SRAM_IMEM/DMEM, preloaded through sram_banks'
     // simulation INIT_FILE). Needs LOAD_FMT_WB=1 and FPGA_CFG=0.
     parameter int    SRAM = 0,
@@ -45,8 +45,8 @@ module tb_coremark_pipelined #(
       .LOAD_FMT_WB     (LOAD_FMT_WB != 0),
       .USE_SRAM_IMEM   (SRAM != 0),
       .USE_SRAM_DMEM   (SRAM != 0),
-      .IMEM_BANKS      (16),
-      .DMEM_BANKS      (32)
+      .IMEM_BANKS      (6),
+      .DMEM_BANKS      (8)
   ) DUT (
       .clk_i (clk),
       .rst_ni(rst_n)
@@ -63,13 +63,14 @@ module tb_coremark_pipelined #(
   // word-aligned, so /4 gives the word index directly.
   logic [31:0] halt_word;
   // The memories decode addresses modulo their size.
-  // With SRAM, the 64KB data memory is 32 banks of 512 words: the halt
-  // and report words (word 0x3FFE, 0x3FF0..) are in bank 31.
+  // With SRAM, the 16KB data memory (8 banks of 512 words) repeats every
+  // 16KB: the halt and report words (byte 0xFFF8 -> 0x3FF8, 0xFFC0 ->
+  // 0x3FC0) are in bank 7.
   logic [31:0] report_w [6];
   if (SRAM != 0) begin : g_sram_words
-    assign halt_word = DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[31].u_macro.mem[(HALT_INDEX/4) % 512];
+    assign halt_word = DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[7].u_macro.mem[(HALT_INDEX/4) % 512];
     for (genvar k = 0; k < 6; k++) begin : g_rw
-      assign report_w[k] = DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[31].u_macro.mem[(REPORT_INDEX/4) % 512 + k];
+      assign report_w[k] = DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[7].u_macro.mem[(REPORT_INDEX/4) % 512 + k];
     end
   end else begin : g_ff_words
     assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[(HALT_INDEX % DMEM_BYTES)/4];

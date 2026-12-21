@@ -39,10 +39,10 @@ for elf in $(find "$elfs_dir" -iname "*.elf" | sort); do
   # riscv-arch-test programs have self_loop_pass and self_loop_fail; Sail,
   # the golden model, takes the pass path. Otherwise (CoreMark), the last
   # self-loop in the image.
-  # SRAM=1 simulates the chip's 32KB instruction memory: a program that
-  # can't fit is skipped (the exhaustive branch/jump arch tests are 52-128KB).
-  if [ "${SRAM:-0}" = 1 ] && [ "$(wc -l < "$work/$name.imem.hex")" -gt 8192 ]; then
-    echo "SKIP     $name  (larger than the 32KB instruction memory)" | tee -a "$work/summary.txt"; continue
+  # SRAM=1 simulates the chip's 12KB/16KB memories: a program that can't
+  # fit is skipped (many arch tests have 20KB+ of code or data).
+  if [ "${SRAM:-0}" = 1 ] && { [ "$(wc -l < "$work/$name.imem.hex")" -gt 3072 ] || [ "$(wc -l < "$work/$name.dmem.hex")" -gt 4096 ]; }; then
+    echo "SKIP     $name  (larger than the 12KB instruction or 16KB data memory)" | tee -a "$work/summary.txt"; continue
   fi
   halt_pc=$("$objdump" -t "$elf" | awk '$NF=="self_loop_pass" { sub(/^0+/, "", $1); print $1 }')
   [ -n "$halt_pc" ] || halt_pc=$("$objdump" -d "$elf" | awk '$2=="0000006f" && $3=="j" { a=$1; sub(":","",a); if (a==$4) last=a } END { print last }')

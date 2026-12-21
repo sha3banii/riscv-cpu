@@ -23,7 +23,7 @@ module tb_cosim_core #(
     parameter string REG_TRACE   = "core_reg_trace.txt",
     parameter string STORE_TRACE = "core_store_trace.txt",
     parameter int    MAX_CYCLES  = 20_000_000,
-    // 1: the chip's memories (32KB / 64KB of 2KB SRAM macros). The program
+    // 1: the chip's memories (12KB / 16KB of 2KB SRAM macros). The program
     // is written through the core's loader ports while reset is held --
     // every word of both memories, so nothing starts uninitialized -- the
     // way the Caravel wrapper will load it.
@@ -52,8 +52,8 @@ module tb_cosim_core #(
       .LOAD_FMT_WB     (LOAD_FMT_WB != 0),
       .USE_SRAM_IMEM   (SRAM != 0),
       .USE_SRAM_DMEM   (SRAM != 0),
-      .IMEM_BANKS      (16),
-      .DMEM_BANKS      (32)
+      .IMEM_BANKS      (6),
+      .DMEM_BANKS      (8)
   ) DUT (
       .clk_i    (clk),
       .rst_ni   (rst_n),
@@ -68,10 +68,11 @@ module tb_cosim_core #(
   logic [31:0] ld_addr = 0, ld_data = 0;
   logic [31:0] imem_img [8192], dmem_img [16384];
 
-  // The halt word (byte 0xFFF8): in the SRAM data memory, bank 31, word 0x1FE.
+  // The halt word (byte 0xFFF8): in the 16KB SRAM data memory (which repeats
+  // every 16KB) that is byte 0x3FF8: bank 7, word 0x1FE.
   logic [31:0] halt_word;
   if (SRAM != 0) begin : g_halt_sram
-    assign halt_word = DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[31].u_macro.mem['h1FE];
+    assign halt_word = DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[7].u_macro.mem['h1FE];
   end else begin : g_halt_ff
     assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[('hFFF8 % DMEM_BYTES) / 4];
   end
@@ -124,12 +125,12 @@ module tb_cosim_core #(
       // Load both memories through the loader, one word per cycle.
       #1 ld_en = 1;
       ld_imem = 1;
-      for (int w = 0; w < 8192; w++) begin
+      for (int w = 0; w < 3072; w++) begin
         ld_addr = 32'(w * 4); ld_data = imem_img[w];
         @(posedge clk); #1;
       end
       ld_imem = 0;
-      for (int w = 0; w < 16384; w++) begin
+      for (int w = 0; w < 4096; w++) begin
         ld_addr = 32'(w * 4); ld_data = dmem_img[w];
         @(posedge clk); #1;
       end

@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 
 // ASIC top for the loadable-memory core (stage 1b, 2026-12-20): the
-// pipelined core with 32KB instruction and 64KB data memory in 2KB SRAM
+// pipelined core with 12KB instruction and 16KB data memory in 2KB SRAM
 // macros, its loader port (write and read) brought out as pins.
 // A timing/area vehicle until the Caravel user_project_wrapper (which
 // drives these same ports from Wishbone) replaces it.
@@ -32,8 +32,8 @@ module asic_core_sram_top (
       .LOAD_FMT_WB  (1'b1),
       .USE_SRAM_IMEM(1'b1),
       .USE_SRAM_DMEM(1),
-      .IMEM_BANKS   (16),
-      .DMEM_BANKS   (32)
+      .IMEM_BANKS   (6),
+      .DMEM_BANKS   (8)
   ) u_core (
       .clk_i     (clk_i),
       .rst_ni    (rst_sync_n),

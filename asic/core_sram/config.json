@@ -41,8 +41,8 @@
     "DIE_AREA": [
         0,
         0,
-        6099,
-        3912
+        2920,
+        3520
     ],
     "PL_TARGET_DENSITY": 0.5,
     "PL_TIME_DRIVEN": true,
@@ -85,7 +85,7 @@
     "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 30,
     "RUN_HEURISTIC_DIODE_INSERTION": true,
     "EXTRA_LIBS": [
-        "dir::../sram2k/macro/sky130_sram_2kbyte_1rw1r_32x512_8_TT_1p8V_25C.lib"
+        "dir::../sram2k/macro/sky130_sram_2kbyte_1rw1r_32x512_8_TT_1p8V_25C.flow.lib"
     ],
     "PDN_MACRO_CONNECTIONS": [
         "u_core.*u_macro vccd1 vssd1 vccd1 vssd1"

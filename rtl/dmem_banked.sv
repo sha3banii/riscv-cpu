@@ -18,7 +18,7 @@
 // the wrapper writes whole words through the same port, and reads them
 // back (ld_re_i: the word appears on rdata_wb_o two edges later).
 module dmem_banked #(
-    parameter int NBANKS    = 32,
+    parameter int NBANKS    = 8,
     parameter     INIT_FILE = "",
     localparam int AW       = 9 + ((NBANKS > 1) ? $clog2(NBANKS) : 0)
 ) (

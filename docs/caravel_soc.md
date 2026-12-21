@@ -1,7 +1,7 @@
 # The chip's user design on Caravel (2026-12-20)
 
 What goes into Caravel's user area: the pipelined RV32IM core with loadable
-SRAM memories, loaded, started and read back by Caravel's management core over
+SRAM memories (12KB instruction, 16KB data), loaded, started and read back by Caravel's management core over
 Wishbone. Decisions behind it: the 2026-12-20 discussion (workloads that fit
 on-chip, no off-chip memory port, management-core loading, the core on
 `user_clock2`), recorded in `docs/design-notes.md`.
@@ -14,8 +14,8 @@ on-chip, no off-chip memory port, management-core loading, the core on
     ├─ Wishbone slave, CTRL/STATUS/CYCLES        (wb_clk_i)
     ├─ loader handshake, synchronizers           (both clocks)
     └─ core_pipelined  USE_SRAM_IMEM/DMEM        (user_clock2)
-       ├─ imem: 16 x 2KB SRAM macros (32KB)   port 0: core fetch, or the loader
-       └─ dmem: 32 x 2KB SRAM macros (64KB)   port 0: core load/store, or the loader
+       ├─ imem:  6 x 2KB SRAM macros (12KB)   port 0: core fetch, or the loader
+       └─ dmem:  8 x 2KB SRAM macros (16KB)   port 0: core load/store, or the loader
 ```
 
 Source: `rtl/user_project_wrapper.sv`, `rtl/riscv_soc.sv`, `rtl/sram_banks.sv`,
@@ -60,10 +60,27 @@ multiplexer, and the first full layout congested in global routing
 leaves one crossing mechanism. The cost is that the firmware stops the core
 before reading results; done, fail and the cycle count survive that.
 
-**Sizes.** 32KB instruction memory and 64KB data memory: CoreMark (9.5KB of
-code, ~9.6KB of data and stack) and MLPerf Tiny keyword spotting on the CPU
-(~39KB of weights plus activations). Area: 48 macros ≈ 13.7mm², more than
-Caravel's ≈10.3mm² user area. Accepted for now (decide at layout time).
+**Sizes: 12KB instruction + 16KB data memory, 14 macros (≈4.0mm²).**
+- The macro blocks metal 1–4, so no wire can cross it: every signal routes
+  through the channels between macros. In Caravel's 2.92 × 3.52mm user area
+  that allows about 3 columns of at most 6–7 macros, plus the core's channel:
+  realistically 14–18 macros.
+- A first plan of 32KB + 64KB (48 macros) congested in global routing even on
+  a 6.1 × 3.9mm die (2026-12-21).
+- So the chip is **CoreMark-capable**: 9.3KB of code; ~10KB of data and
+  stack.
+- The data memory repeats every 16KB, so every program here runs unchanged:
+  CoreMark's halt/report words at `0xFFF8`/`0xFFC0`, and the random
+  programs' and arch tests' data regions, land in distinct places modulo 16KB.
+- **Keyword spotting does not fit** (~45KB of data, 24KB of it weights). It
+  stays a simulation result on the 64KB configuration (`bench/kws`).
+
+**Floorplan** (`asic/core_sram/macro_placement.cfg`):
+- left column: the 6 instruction-memory macros, mirrored so their
+  address/control pins face the core;
+- a ~650µm channel for the core;
+- two columns of 4 data-memory macros;
+- 80µm row channels, because each macro's 72 data pins are on its bottom edge.
 
 ## Wishbone map (offsets from `0x3000_0000`)
 
@@ -72,8 +89,8 @@ Caravel's ≈10.3mm² user area. Accepted for now (decide at layout time).
 | `0x0_0000` | CTRL | rw | bit 0 `run`: 0 holds the core in reset (loading allowed), 1 releases it |
 | `0x0_0004` | STATUS | r | bit 0 run, bit 1 done, bit 2 fail (done/fail held until the next run starts) |
 | `0x0_0008` / `0x0_000C` | CYCLES | r | core cycles from run to done (frozen at done; kept when stopped) |
-| `0x1_0000`–`0x1_7FFF` | IMEM | rw | instruction memory; only while `run` = 0 |
-| `0x2_0000`–`0x2_FFFF` | DMEM | rw | data memory; only while `run` = 0 |
+| `0x1_0000`–`0x1_2FFF` | IMEM | rw | instruction memory (12KB); only while `run` = 0 |
+| `0x2_0000`–`0x2_3FFF` | DMEM | rw | data memory (16KB, repeating through `0x2_FFFF`); only while `run` = 0 |
 
 While running, memory writes are acknowledged and ignored and memory reads
 return 0, as do unmapped reads.

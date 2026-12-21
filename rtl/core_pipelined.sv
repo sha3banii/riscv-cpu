@@ -73,8 +73,8 @@ module core_pipelined #(
     // ports below while the core is held in reset, and read back through
     // the m_* port on the management clock.
     parameter bit USE_SRAM_IMEM = 1'b0,
-    parameter int IMEM_BANKS = 16,
-    parameter int DMEM_BANKS = 32
+    parameter int IMEM_BANKS = 6,    // 12KB (Caravel: see docs/caravel_soc.md)
+    parameter int DMEM_BANKS = 8     // 16KB
 ) (
     input logic clk_i,
     input logic rst_ni,
