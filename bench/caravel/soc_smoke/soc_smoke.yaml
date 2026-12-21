@@ -1,0 +1,2 @@
+Tests:
+  - {name: soc_smoke, sim: RTL}
