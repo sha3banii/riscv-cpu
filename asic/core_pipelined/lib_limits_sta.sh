@@ -13,6 +13,8 @@
 # so its table-edge pin limits stay visible.
 #
 # Usage: ./lib_limits_sta.sh <run dir>    e.g. runs/sweep_hdi
+#   SRAM=<liberty path prefix> (default: the 1KB macro), TOP=<top module>,
+#   FINAL_DIR=<dir> overrides <run dir>/final
 # Writes <run dir>/lib_limits/{tt,ss,ff}.rpt and prints a summary.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -22,7 +24,8 @@ out="$run/lib_limits"
 mkdir -p "$out"
 pdk=$(ls -d ~/.volare/volare/sky130/versions/*/sky130A | head -1)
 lib="$pdk/libs.ref/sky130_fd_sc_hd/lib"
-sram="$here/../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8"
+sram="${SRAM:-$here/../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8}"
+top="${TOP:-asic_core_pipelined_top}"
 
 grep -vE "set_max_(transition|capacitance|fanout)" "$fin"/sdc/*.sdc > "$out/libonly.sdc"
 
@@ -33,7 +36,7 @@ foreach {corner l m} {tt tt_025C_1v80 TT_1p8V_25C ss ss_100C_1v60 SS_1p6V_100C f
   read_liberty -corner \$corner ${sram}_\$m.spice.lib
 }
 read_verilog [glob $fin/pnl/*.pnl.v]
-link_design asic_core_pipelined_top
+link_design $top
 read_spef -corner tt [glob $fin/spef/nom/*.spef]
 read_spef -corner ss [glob $fin/spef/max/*.spef]
 read_spef -corner ff [glob $fin/spef/min/*.spef]
@@ -51,7 +54,7 @@ for c in tt ss ff; do
   for sec in "max slew" "max capacitance" "max fanout"; do
     v=$(awk -v s="$sec" '$0==s{f=1;next} /^max (slew|capacitance|fanout)$/{f=0} f && /VIOLATED/' "$out/$c.rpt")
     n=$(printf '%s' "$v" | grep -c . || true)
-    m=$(printf '%s' "$v" | grep -c u_dmem_macro || true)
+    m=$(printf '%s' "$v" | grep -cE "u_dmem_macro|u_macro" || true)
     printf '%s %-16s %4d violations (%d on SRAM macro pins, %d on standard cells)\n' "$c" "$sec:" "$n" "$m" "$((n - m))"
   done
 done

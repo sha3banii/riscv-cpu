@@ -26,7 +26,21 @@ Source: `rtl/user_project_wrapper.sv`, `rtl/riscv_soc.sv`, `rtl/sram_banks.sv`,
 Macro: `sky130_sram_2kbyte_1rw1r_32x512_8` (OpenRAM; 683×417µm, 0.285mm²; the
 largest complete pre-built sky130 OpenRAM macro: the 4KB/8KB/16KB entries in
 the macro repository are configurations only, never generated). SPICE
-characterization at TT/SS/FF: `asic/sram2k/char/` (the 1KB macro's method).
+characterization at TT/SS/FF: `asic/sram2k/char/` (the 1KB macro's method),
+finished 2026-12-21; liberties in `asic/sram2k/macro/*.spice.lib`:
+
+| Corner | Minimum period | Clock to `dout` (fastest–slowest entry) | 1KB macro, same corner |
+|---|---|---|---|
+| TT 1.8V 25°C | **5.752ns (≈174MHz)** | 1.95–2.69ns | 5.605ns |
+| SS 1.6V 100°C | **15.0ns (≈66.7MHz)** | 3.26–5.10ns | 14.375ns |
+| FF 1.95V −40°C | 3.54ns | 1.30–1.65ns | 3.491ns |
+
+So the 2KB macro is ≈3–4% slower than the 1KB macro: the chip's
+SRAM-limited frequencies become ≈174MHz typical and ≈66.7MHz guaranteed
+(were ≈178 / ≈69.6). The vendor liberty that ships with the macro claims a
+1.956ns period and 0.38ns clock-to-out at TT; a layout built against it
+(`runs/cv1`) left the SRAM outputs unbuffered (see design-notes.md
+2026-12-21). The flow uses the SS SPICE liberty, as on the 1KB layouts.
 
 **Read timing.** The macro captures the address on the rising edge and drives
 the data after the *falling* edge (its liberty times `dout` from it: ~1.8–2.6ns
@@ -152,3 +166,16 @@ model is stage 3 (Caravel's cocotb flow, which runs in Docker).
     (5.6ns core / 40ns bus), and with a 100ns bus.
   - The SRAM simulation model's arbitrary 3ns read delay had to become 1ns for
     periods under ~6ns; real timing is STA's job.
+
+The list above was run on the first, 32KB + 64KB configuration. **On the
+chip's 12KB + 16KB configuration** (2026-12-21):
+- `tb_soc` passes at 25/10ns and 40/5.6ns (bus/core): CoreMark to done in
+  467,329 core cycles;
+- Sail co-simulation of CoreMark: 245,925 register writes and 16,022 stores
+  match exactly;
+- 300 random programs with multiply/divide and 150 RV32I, regenerated to fit
+  12KB: all match Sail;
+- arch tests: almost all are 22–39KB, so only 6 RV32I tests fit; 3 match and
+  3 are the by-design Misalign divergences. The rest keep their coverage on the
+  larger configuration: the RTL differs only in the bank count, which
+  CoreMark, the random programs and `tb_soc` exercise here.

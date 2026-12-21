@@ -4476,3 +4476,29 @@ That's the loop OpenROAD-flow-scripts runs after detailed routing. Prototyped fi
 - **0 standard-cell slew/cap/fanout violations against library limits at TT/SS/FF.** The 71 SS slew entries are the SRAM liberty's own self-inconsistent pin limit, as on every layout.
 
 The layout now has no known physical or electrical signoff violations outside the compiler macro. What a tapeout still needs is architectural: a loadable instruction memory and I/O for `asic_core_pipelined_top`, then the Caravel `user_project_wrapper`.
+
+## 2026-12-21 — Caravel-sized chip: 2KB SRAM timing, KWS accuracy, first full-size layout
+
+Stages 1b–4 (loadable SRAM memories, the Caravel user design, full-chip simulation, keyword spotting) are written up in `docs/caravel_soc.md` and `bench/kws/README.md`. This entry records the results that closed on 12-21, and the first layout on the real user area.
+
+**2KB SRAM macro characterized** (OpenRAM SPICE, `asic/sram2k/char/`, the 1KB method). Liberties: `asic/sram2k/macro/*_{TT_1p8V_25C,SS_1p6V_100C,FF_1p95V_n40C}.spice.lib`, plus `.spice.flow.lib` copies with OpenRAM's table-edge pin limits relaxed (`relax_lib_limits.py`).
+
+| Corner | Minimum period | Clock to `dout` | 1KB macro |
+|---|---|---|---|
+| TT | 5.752ns (≈174MHz) | 1.95–2.69ns | 5.605ns |
+| SS | 15.0ns (≈66.7MHz) | 3.26–5.10ns | 14.375ns |
+| FF | 3.54ns | 1.30–1.65ns | 3.491ns |
+
+The chip's SRAM-limited ceiling is now ≈174MHz typical / ≈66.7MHz guaranteed (1KB macro: ≈178 / ≈69.6). The vendor TT liberty shipped with the macro claims 1.956ns and 0.38ns clock-to-out, both far from what the SPICE netlist does.
+
+**Keyword spotting accuracy** (MLPerf's own pipeline, `bench/kws/accuracy.py`): **90.10%** on MLPerf's 1,000-clip benchmark set (labels identical to `y_labels.csv`), **91.62%** on the whole test split. `kws.c` matches TFLite on all 4,890 real clips, so these are the C code's accuracies too.
+
+**Verification on 12KB + 16KB**: `tb_soc` at two clock ratios; Sail co-simulation of CoreMark; 450 random programs (300 rv32im, 150 rv32i): all match. Almost every arch test is 22–39KB and cannot fit; they keep their coverage on the larger configuration, whose RTL differs only in the bank count.
+
+**First full-size layout, `runs/cv1`** (2,920 × 3,520µm, 14 macros, 6ns implementation clock). It was killed by a WSL restart during Magic DRC; everything through post-route STA had finished. `asic/core_pipelined/period_sweep.sh` (now taking `SRAM=`/`TOP=`/`FINAL_DIR=`) with the real per-corner liberties:
+- TT −15.8ns, SS −58ns, FF −5.7ns at 5.75ns. Slack improves only 0.5ns per 1ns of period: the paths start at the SRAM's falling edge.
+- Worst path: an instruction bank's `dout0[8]` → its raw register's enable mux. The net is 0.53pF and unbuffered (the register sits far from the macro, and 17 antenna diodes were added on that wire). With the real liberty, the macro's output takes 13.3ns with a 19ns slew.
+- Cause: cv1 implemented against the **vendor TT liberty**, whose strong output model meant repair never buffered `dout`. This is the 1KB macro's `lfw_6ns` lesson again (design-notes 2026-11-19); the fix then was the SS SPICE liberty in the flow.
+- Clock insertion delay ≈2.7–3.3ns across the die. Hold fails only on input ports (`ld_*` loader pins of the `asic_core_sram_top` stand-in, external delay 1.2ns). In the tapeout, the `user_project_wrapper` drives those pins from the Wishbone side through the synchronized handshake, so they are not chip I/O timing.
+
+**`runs/cv2`**: same configuration, flow liberty = the 2KB **SS SPICE** `.flow.lib`. Results: pending.

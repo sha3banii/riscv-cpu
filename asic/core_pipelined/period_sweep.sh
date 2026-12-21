@@ -11,6 +11,7 @@
 # OpenSTA does not check (TT 5.605 / SS 14.375 / FF 3.491ns).
 #
 # Usage: ./period_sweep.sh <run dir> ["periods"]
+#   SRAM=<liberty path prefix> (default: the 1KB macro), TOP=<top module>
 #   FINAL_DIR=<dir> overrides <run dir>/final (pnl/, sdc/, spef/{nom,min,max}/)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -21,13 +22,14 @@ out="$run/period_sweep"
 mkdir -p "$out"
 pdk=$(ls -d ~/.volare/volare/sky130/versions/*/sky130A | head -1)
 lib="$pdk/libs.ref/sky130_fd_sc_hd/lib"
-sram="$here/../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8"
+sram="${SRAM:-$here/../dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8}"
+top="${TOP:-asic_core_pipelined_top}"
 
 cat > "$out/sweep.tcl" <<'EOF'
 read_liberty $::env(STDLIB)
 read_liberty $::env(SRAMLIB)
 read_verilog [glob $::env(FIN)/pnl/*.pnl.v]
-link_design asic_core_pipelined_top
+link_design $::env(TOP)
 read_spef [glob $::env(FIN)/spef/$::env(RC)/*.spef]
 read_sdc [glob $::env(FIN)/sdc/*.sdc]
 foreach p $::env(PERIODS) {
@@ -48,6 +50,6 @@ for c in "tt tt_025C_1v80 TT_1p8V_25C nom" "ss ss_100C_1v60 SS_1p6V_100C max" "f
   set -- $c
   echo "== $1"
   (cd ~/tools/openlane2 && STDLIB="$lib/sky130_fd_sc_hd__$2.lib" SRAMLIB="${sram}_$3.spice.lib" \
-     FIN="$fin" RC="$4" PERIODS="$periods" nix-shell --run "sta -no_init -exit $out/sweep.tcl" 2>&1) \
+     TOP="$top" FIN="$fin" RC="$4" PERIODS="$periods" nix-shell --run "sta -no_init -exit $out/sweep.tcl" 2>&1) \
     | grep -E "^period|rror" | tee "$out/$1.txt"
 done
