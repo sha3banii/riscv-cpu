@@ -17,7 +17,9 @@ module tb_coremark_pipelined #(
     // 1: the chip's memories -- 32KB instruction and 64KB data memory in
     // 2KB SRAM macros (USE_SRAM_IMEM/DMEM, preloaded through sram_banks'
     // simulation INIT_FILE). Needs LOAD_FMT_WB=1 and FPGA_CFG=0.
-    parameter int    SRAM = 0);
+    parameter int    SRAM = 0,
+    // Cycle limit (other programs, e.g. bench/kws, run much longer than CoreMark).
+    parameter int    MAX_CYC = 8_000_000);
 
   // FPGA_CFG uses fpga_top_pipelined's right-sized memories (16KB each:
   // CoreMark is 11.8KB of code, and its data + 8KB stack end ~9.6KB into
@@ -83,7 +85,7 @@ module tb_coremark_pipelined #(
   /* verilator lint_on UNUSEDSIGNAL */
 
   int cycles;
-  localparam int MAX_CYCLES = 8_000_000;
+  localparam int MAX_CYCLES = MAX_CYC;
 
   // IPC tracking: retired_o here is an approximation (reg_we_wb, true
   // for most instruction types but not branches/stores/fence -- see
