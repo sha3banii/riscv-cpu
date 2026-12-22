@@ -4529,3 +4529,19 @@ The chip's SRAM-limited ceiling is now ≈174MHz typical / ≈66.7MHz guaranteed
   - `fl4` needs ≈6.83ns at TT: **≈147MHz typical** over all paths (`fl2`: ≈150 internal, but ≈127 with its loader pins). **≈66.7MHz guaranteed**, SRAM-limited, with 2ns to spare. The TT limit is now shared by two paths: the load/store address adder → data bank decode → `csb`, and the fetch address.
 - **Verification of the RTL change:** 450 random programs match Sail on 12KB + 16KB; 20 rv32im programs each on the non-SRAM ASIC and FPGA configurations match; `tb_soc` passes at both clock ratios with an unchanged 467,329 cycles.
 - **Operational:** the first `d70`/`d85`/`fl1` runs were cut off when WSL ran out of memory (15GB): `cv2`'s Magic DRC (6.3GB) beside three detailed routes. Full-chip DRC must run alone.
+
+**Signoff of `runs/fl4`** (commit 7acb845):
+
+| Check | Result |
+|---|---|
+| LVS | clean |
+| KLayout DRC, route DRC, illegal overlap | 0 |
+| Magic DRC on the GDS, SRAM macros as LEF abstracts | **0** |
+| Antenna | 0 nets, 0 pins |
+| Power grid | 0 violations, worst drop ≈5mV (TT) |
+| Slew/cap/fanout against library limits, standard cells | TT and FF 0; **SS 13 slew + 2 cap entries on 2 nets** |
+
+- **Magic DRC** (`asic/core_sram/magic_drc_bb.sh`): OpenLane's step loads the full transistor layout of all 14 macros (6.3GB, the out-of-memory above). Reading the macro's LEF first with `gds noduplicates true` keeps it abstract: ≈13 minutes, ≈2.3GB. The zero was checked: the same full-chip run with one met1 sliver planted in the top cell (`PLANT=1`) reports it. (A cell just painted with only the sliver gives an empty `drc listall why`; the self-test goes through a GDS file.)
+- **Clock root net:** `clk_i`'s pin is at the bottom edge and the first clock buffer in the middle of the die, with no buffer between: slew 2.35ns at SS (limit 1.5). To fix in the Caravel wrapper, where the pin position is fixed: a buffer near the pin.
+- **`_23984_`:** an `and3_1` with an output slew 4% over at SS.
+- **SRAM liberty range:** the SPICE tables cover input edges of 1.25–40ps and loads up to 27.6fF. In the layout, macro pins see up to ≈1.9ns slew at SS (591 entries over the liberty's 0.5ns pin limit), so STA extrapolates the macro's delays and setup times far outside the characterized range. Re-characterize at realistic edges and loads before a tapeout.
