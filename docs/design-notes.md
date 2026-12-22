@@ -4545,3 +4545,21 @@ The chip's SRAM-limited ceiling is now ≈174MHz typical / ≈66.7MHz guaranteed
 - **Clock root net:** `clk_i`'s pin is at the bottom edge and the first clock buffer in the middle of the die, with no buffer between: slew 2.35ns at SS (limit 1.5). To fix in the Caravel wrapper, where the pin position is fixed: a buffer near the pin.
 - **`_23984_`:** an `and3_1` with an output slew 4% over at SS.
 - **SRAM liberty range:** the SPICE tables cover input edges of 1.25–40ps and loads up to 27.6fF. In the layout, macro pins see up to ≈1.9ns slew at SS (591 entries over the liberty's 0.5ns pin limit), so STA extrapolates the macro's delays and setup times far outside the characterized range. Re-characterize at realistic edges and loads before a tapeout.
+
+## 2026-12-21 — Caravel `user_project_wrapper`: first layouts
+
+`asic/caravel_wrapper/`: `user_project_wrapper` (riscv_soc + 14 SRAM macros) laid out flat, on Caravel's fixed pin template (`user_project_wrapper_template.def`) and power ring. Same macro placement as `fl4`.
+
+- **Constraints** (`user_project_wrapper.sdc`): `user_clock2` (core, 6ns for layout) and `wb_clk_i` (25ns) asynchronous; the Wishbone I/O delays are Caravel's own (`base_user_project_wrapper.sdc`). `pnr.sdc` is generated from it with 0.6ns more hold margin on the Wishbone inputs (hold repair doesn't see SS). `corner_sta.sh` re-times a run per corner with the SRAM's SPICE liberties and checks library slew/cap limits.
+- **Power grid:** eight supply nets. Caravel's template strap pitch (180µm) left standard-cell rows between SRAM rows with no power strap (PDN-0179). The ring and strap widths are fixed by Caravel; the pitch is ours: 162.18µm = a third of the macro row pitch, offset so every gap gets vccd1 and vssd1.
+- **Clock root:** `CTS_CLK_MAX_WIRE_LENGTH` 600 (default 4419µm, longer than the die) puts buffers between the `user_clock2` pin and the tree: the 2.35ns root slew of `fl4` is gone.
+
+| Layout | Post-route repair slew/cap margin | Core SS at 15.0ns | Core TT at 5.752ns | Wishbone hold (SS) | Cell pins over library limits (SS) |
+|---|---|---|---|---|---|
+| `w1` | 40/30% | +0.741 | −1.801 | **−0.394** (`wbs_we_i`) | 11 |
+| `w3` | 50/40%, hold margin | **−1.500** | −2.991 | +0.795 | 2 |
+| `w4` | 40/30%, hold margin | **+0.712** | −1.775 | +0.860 | 6 (worst 4% over) |
+| `w5` | 20/20%, hold margin | +0.537 | −1.811 | +0.832 | 14 |
+
+- **`w4` is the candidate:** setup met at SS 15.0ns and hold met at all corners: **≈66.7MHz guaranteed** (SRAM limit), **≈133MHz typical** (needs ≈7.53ns; the path is instruction register → register-file read).
+- **Tighter slew margins backfire:** at 50% the repair chained 17 `clkbuf_1` within 80µm on one register-file net (≈2.9ns at SS).
