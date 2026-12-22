@@ -4563,3 +4563,7 @@ The chip's SRAM-limited ceiling is now ≈174MHz typical / ≈66.7MHz guaranteed
 
 - **`w4` is the candidate:** setup met at SS 15.0ns and hold met at all corners: **≈66.7MHz guaranteed** (SRAM limit), **≈133MHz typical** (needs ≈7.53ns; the path is instruction register → register-file read).
 - **Tighter slew margins backfire:** at 50% the repair chained 17 `clkbuf_1` within 80µm on one register-file net (≈2.9ns at SS).
+
+**Signoff of `runs/w4`** (commit 8c6ac3b): LVS clean, KLayout DRC 0, route DRC 0, illegal overlap 0, antenna 0, power-grid violations 0 (worst drop ≈6mV, TT), critical disconnected pins 0, Magic DRC on the GDS 0 (SRAM macros as LEF abstracts). `w3`, same floorplan, gave the same. Left: 6 pins up to 4% over the library slew limit at SS, and the SRAM timing extrapolation described for `fl4`.
+
+**Full-chip Caravel simulation** rerun on this RTL (`run_caravel_test.sh soc_smoke`): the management core loads and runs the program, all result words correct (PASS=1 FAIL=0).
