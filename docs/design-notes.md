@@ -4567,3 +4567,21 @@ The chip's SRAM-limited ceiling is now ≈174MHz typical / ≈66.7MHz guaranteed
 **Signoff of `runs/w4`** (commit 8c6ac3b): LVS clean, KLayout DRC 0, route DRC 0, illegal overlap 0, antenna 0, power-grid violations 0 (worst drop ≈6mV, TT), critical disconnected pins 0, Magic DRC on the GDS 0 (SRAM macros as LEF abstracts). `w3`, same floorplan, gave the same. Left: 6 pins up to 4% over the library slew limit at SS, and the SRAM timing extrapolation described for `fl4`.
 
 **Full-chip Caravel simulation** rerun on this RTL (`run_caravel_test.sh soc_smoke`): the management core loads and runs the program, all result words correct (PASS=1 FAIL=0).
+
+## 2026-12-21 — ChipFoundry no longer accepts OpenRAM SRAM macros
+
+Found on reading ChipFoundry's submission checker (`cf-precheck` 053b6d2, github.com/chipfoundry/cf-precheck) before running it:
+
+- **`openram_sram_check`** (added 2026-12-01, commit d40441d; not optional) fails any sky130 design whose GDS has a cell named `sky130_sram_*` or containing `openram`: "OpenRAM SRAM macros are no longer accepted for tapeout." All 14 macros of `runs/w4` are such cells, so **the current layout can't be submitted.** Not run: the rule is read from the source.
+- **Replacement offered:** ChipFoundry's commercial single-port SRAMs, `CF_SRAM_{1024,4096,8192,16384}x32` (4/16/32/64KB). Views (GDS, LEF, liberty, Verilog) are public on their GitHub; using them in a tapeout costs a flat **$2,500 per project**, any sizes and count (chipfoundry.io/ip-catalog, category 6), on top of the $14,950.
+
+| | OpenRAM 2KB (now) | CF_SRAM 4KB |
+|---|---|---|
+| Area | 0.285mm² (0.142mm²/KB) | 0.119mm² (0.030mm²/KB) |
+| Minimum period in the liberty | 5.752 TT / 15.0 SS ns (ours, SPICE) | 8.0ns at every corner read (TT/SS/FF) |
+| Read data | after the falling edge | rising edge to DO, up to 5.2ns at SS |
+| Liberty range | up to 40ps slew, 27.6fF | up to 1.5ns slew, 0.5pF |
+| Metal used (LEF) | met1–4 | met1–3 |
+| Write mask | per byte | per bit |
+
+- So the memory-size decision of 2026-12-21 (12KB + 16KB because macros block routing) and the off-chip-only status of keyword spotting rest on a macro that is no longer usable. **Decision pending with the user.**
