@@ -173,12 +173,33 @@ module imem_pipelined #(
     keep_reg #(.W(NBANKS), .COPY(29)) u_sel_pd (
         .clk_i(clk_i), .en_i(!hold_i), .d_i(sram_sel_d), .q_o(sel_pd)
     );
+    // The only predictable `ret` is one fixed word, 0x00008067 (see
+    // predecode), so match it a byte at a time in parallel: as part of
+    // predecode it was a 2.1ns chain of or4 cells (runs/fl2).
+    logic [NBANKS-1:0] ret_b, jb_b, jal_b;
+    for (genvar b = 0; b < NBANKS; b++) begin : g_pd_bank
+      logic [31:0] w;
+      logic [3:0]  hit;
+      assign w = sram_raw[32*b +: 32];
+      keep_match #(.VAL(8'h67)) u_m0 (.d_i(w[7:0]),   .hit_o(hit[0]));
+      keep_match #(.VAL(8'h80)) u_m1 (.d_i(w[15:8]),  .hit_o(hit[1]));
+      keep_match #(.VAL(8'h00)) u_m2 (.d_i(w[23:16]), .hit_o(hit[2]));
+      keep_match #(.VAL(8'h00)) u_m3 (.d_i(w[31:24]), .hit_o(hit[3]));
+      assign ret_b[b] = &hit;
+      assign jal_b[b] = w[6:0] == 7'b1101111;
+      assign jb_b[b]  = jal_b[b] || (w[6:0] == 7'b1100011 && w[14:13] != 2'b01 && w[31]);
+`ifndef SYNTHESIS
+      always_ff @(posedge clk_i)
+        if (sel_pd[b] && {jb_b[b] || ret_b[b], ret_b[b], jal_b[b]} != predecode(w))
+          $error("imem_pipelined: SRAM predecode differs from predecode() on %h", w);
+`endif
+    end
     always_comb begin
       rs_hz_o = 10'b0;
       pd_o    = 3'b0;
       for (int b = 0; b < NBANKS; b++) begin
         rs_hz_o = rs_hz_o | ({10{sel_rs[b]}} & sram_raw[32*b + 15 +: 10]);
-        pd_o    = pd_o    | ({3{sel_pd[b]}}  & predecode(sram_raw[32*b +: 32]));
+        pd_o    = pd_o    | ({3{sel_pd[b]}}  & {jb_b[b] || ret_b[b], ret_b[b], jal_b[b]});
       end
     end
   end else if (DUP_RS) begin : g_rs_dup

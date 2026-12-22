@@ -4516,6 +4516,16 @@ The chip's SRAM-limited ceiling is now ≈174MHz typical / ≈66.7MHz guaranteed
 - The flank floorplan is now `macro_placement.cfg`. `config.json` had `PL_TARGET_DENSITY`, a name this OpenLane ignores (it used its default, 50%); it is now `PL_TARGET_DENSITY_PCT`.
 - **RTL (cycle-identical):** the SRAM build predecoded jumps/branches/returns *behind* the bank multiplexer (the ROM build does it before its registers; the SRAM data arrives too late for that), and one select flop per bank fed the whole word through a three-level buffer tree. Now each output byte, the hazard compare and the predecode have their own select registers (`keep_reg`), and predecode runs on every bank's raw word, with the bank selected after it.
 - **`fl2`:** setup met at SS 15.0ns on every path, so the SRAM's own minimum period is the slow-corner limit: **≈66.7MHz guaranteed** for setup. TT internal paths need ≈6.67ns: **≈150MHz typical** (SRAM limit ≈174). Register-to-register hold is clean at all corners. Not signed off: input-pin hold on the stand-in top fails at TT/SS (−0.43/−1.47ns), loader outputs miss at TT, and DRC/LVS have not been run (experiments stop at post-route STA).
-- The next TT limit is the `ret` predecode: ≈2.1ns of `or4_1` chain, then the next-PC select and bank decode.
+- **Follow-ups, `fl3` and `fl4`:**
+
+| Layout | Change | TT at 5.75ns, internal | TT, all paths | SS at 15.0ns, all paths | Hold |
+|---|---|---|---|---|---|
+| `fl2` | (above) | −0.915 | −2.111 | +1.448 | input pins fail at TT/SS |
+| `fl3` | 85% density | −1.447 | −1.814 | +0.490 | input pins fail at TT/SS/FF |
+| `fl4` | 50%; loader pins registered; `ret` matched per byte | −1.075 | **−1.075** | **+2.032** | **met at all corners** |
+
+  - `fl3`: hold repair for the stand-in top's loader pins put a 0.6ns delay cell on the fetch address, which the loader shares. In the chip `riscv_soc` registers those signals, so `asic_core_sram_top` now does too, and `core_sram.sdc` exempts the `ld_*` input pins from hold.
+  - The `ret` predecode was ≈2.1ns of `or4_1` chain. A predictable `ret` is one fixed word (0x00008067), now matched by four parallel byte compares (`keep_match`), with a simulation check against `predecode()`. Same verification as above, rerun: all match, 467,329 cycles.
+  - `fl4` needs ≈6.83ns at TT: **≈147MHz typical** over all paths (`fl2`: ≈150 internal, but ≈127 with its loader pins). **≈66.7MHz guaranteed**, SRAM-limited, with 2ns to spare. The TT limit is now shared by two paths: the load/store address adder → data bank decode → `csb`, and the fetch address.
 - **Verification of the RTL change:** 450 random programs match Sail on 12KB + 16KB; 20 rv32im programs each on the non-SRAM ASIC and FPGA configurations match; `tb_soc` passes at both clock ratios with an unchanged 467,329 cycles.
 - **Operational:** the first `d70`/`d85`/`fl1` runs were cut off when WSL ran out of memory (15GB): `cv2`'s Magic DRC (6.3GB) beside three detailed routes. Full-chip DRC must run alone.

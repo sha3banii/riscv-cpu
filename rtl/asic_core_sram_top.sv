@@ -2,7 +2,11 @@
 
 // ASIC top for the loadable-memory core (stage 1b, 2026-12-20): the
 // pipelined core with 12KB instruction and 16KB data memory in 2KB SRAM
-// macros, its loader port (write and read) brought out as pins.
+// macros, its loader port (write and read) brought out as pins through
+// registers, as in the chip: riscv_soc drives the loader's inputs from
+// registers and captures its read data in one. Straight from the pins,
+// hold repair put a 0.6ns delay cell on the fetch address, which the
+// loader shares (runs/fl3, 2026-12-21).
 // A timing/area vehicle until the Caravel user_project_wrapper (which
 // drives these same ports from Wishbone) replaces it.
 module asic_core_sram_top (
@@ -27,6 +31,19 @@ module asic_core_sram_top (
       .rst_no (rst_sync_n)
   );
 
+  logic        ld_en_q, ld_imem_q, ld_we_q, ld_re_q;
+  logic [16:0] ld_addr_q;
+  logic [31:0] ld_data_q, ld_rdata;
+  always_ff @(posedge clk_i) begin
+    ld_en_q    <= ld_en_i;
+    ld_imem_q  <= ld_imem_i;
+    ld_we_q    <= ld_we_i;
+    ld_re_q    <= ld_re_i;
+    ld_addr_q  <= ld_addr_i;
+    ld_data_q  <= ld_data_i;
+    ld_rdata_o <= ld_rdata;
+  end
+
   core_pipelined #(
       .INIT_FILE    (""),
       .LOAD_FMT_WB  (1'b1),
@@ -39,13 +56,13 @@ module asic_core_sram_top (
       .rst_ni    (rst_sync_n),
       .retired_o (retired_o),
       .pc_o      (pc_o),
-      .ld_en_i   (ld_en_i),
-      .ld_imem_i (ld_imem_i),
-      .ld_we_i   (ld_we_i),
-      .ld_addr_i ({15'b0, ld_addr_i}),
-      .ld_re_i   (ld_re_i),
-      .ld_data_i (ld_data_i),
-      .ld_rdata_o(ld_rdata_o),
+      .ld_en_i   (ld_en_q),
+      .ld_imem_i (ld_imem_q),
+      .ld_we_i   (ld_we_q),
+      .ld_addr_i ({15'b0, ld_addr_q}),
+      .ld_re_i   (ld_re_q),
+      .ld_data_i (ld_data_q),
+      .ld_rdata_o(ld_rdata),
       .halt_o    (halt_o),
       /* verilator lint_off PINCONNECTEMPTY */
       .halt_fail_o()
