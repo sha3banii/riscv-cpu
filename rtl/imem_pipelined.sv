@@ -113,6 +113,10 @@ module imem_pipelined #(
   // unused decode. Behind the boundary the core is synthesized complete,
   // as a real chip with a writable instruction memory needs. On FPGA the
   // register stays a plain always_ff so Vivado keeps it inside the BRAM.
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [NBANKS*32-1:0] sram_raw;     // USE_SRAM: the banks' raw registers
+  logic [NBANKS-1:0]    sram_sel_d;   // and their select's next state
+  /* verilator lint_on UNUSEDSIGNAL */
   if (USE_SRAM) begin : g_instr_sram
     sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE)) u_banks (
         .clk_a    (clk_i),
@@ -122,15 +126,21 @@ module imem_pipelined #(
         .addr_a   (ld_en_i ? ld_addr_i : addr_next_i[SAW+1:2]),
         .din_a    (ld_data_i),
         .hold_a   (hold_i),
-        .rdata_a_o(instr_o)
+        .rdata_a_o(instr_o),
+        .raw_a_o  (sram_raw),
+        .sel_d_a_o(sram_sel_d)
     );
   end else if (DUP_RS) begin : g_instr_keep
+    assign sram_raw   = '0;
+    assign sram_sel_d = '0;
     logic [31:0] rdata_instr;
     assign rdata_instr = mem[addr_i[ADDR_BITS+1:2]];
     keep_reg #(.W(32), .COPY(2)) u_instr (
         .clk_i(clk_i), .en_i(!hold_i), .d_i(rdata_instr), .q_o(instr_o)
     );
   end else if (REG_OUT) begin : g_instr_reg_out
+    assign sram_raw   = '0;
+    assign sram_sel_d = '0;
     logic [31:0] rd_lat;
     always_ff @(posedge clk_i) begin
       rd_lat <= mem[addr_next_i[ADDR_BITS+1:2]];
@@ -139,6 +149,8 @@ module imem_pipelined #(
       if (!hold_i) instr_o <= rd_lat;
     end
   end else begin : g_instr_plain
+    assign sram_raw   = '0;
+    assign sram_sel_d = '0;
     always_ff @(posedge clk_i) begin
       if (!hold_i) instr_o <= mem[addr_i[ADDR_BITS+1:2]];
     end
@@ -148,8 +160,27 @@ module imem_pipelined #(
   // the ASIC's constant ROM both ports share one decode, since they are
   // the same logic.
   if (USE_SRAM) begin : g_rs_sram
-    assign rs_hz_o = instr_o[24:15];
-    assign pd_o    = predecode(instr_o);
+    // The macros' data arrives too late in the cycle to predecode before
+    // the raw registers (as g_rs_dup does), so predecode every bank's raw
+    // word and select the bank after it, in parallel with the instruction
+    // multiplexer instead of behind it: predecode was on the fetch loop's
+    // worst path (runs/fl1, 2026-12-21). The hazard compare and the
+    // predecode each get their own select registers.
+    logic [NBANKS-1:0] sel_rs, sel_pd;
+    keep_reg #(.W(NBANKS), .COPY(28)) u_sel_rs (
+        .clk_i(clk_i), .en_i(!hold_i), .d_i(sram_sel_d), .q_o(sel_rs)
+    );
+    keep_reg #(.W(NBANKS), .COPY(29)) u_sel_pd (
+        .clk_i(clk_i), .en_i(!hold_i), .d_i(sram_sel_d), .q_o(sel_pd)
+    );
+    always_comb begin
+      rs_hz_o = 10'b0;
+      pd_o    = 3'b0;
+      for (int b = 0; b < NBANKS; b++) begin
+        rs_hz_o = rs_hz_o | ({10{sel_rs[b]}} & sram_raw[32*b + 15 +: 10]);
+        pd_o    = pd_o    | ({3{sel_pd[b]}}  & predecode(sram_raw[32*b +: 32]));
+      end
+    end
   end else if (DUP_RS) begin : g_rs_dup
     logic [31:0] rdata_dup;
     assign rdata_dup = mem[addr_i[ADDR_BITS+1:2]];

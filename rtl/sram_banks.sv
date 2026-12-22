@@ -41,7 +41,13 @@ module sram_banks #(
     input  logic [AW-1:0] addr_a,    // word address
     input  logic [31:0]   din_a,
     input  logic          hold_a,    // keep the registered read (stall)
-    output logic [31:0]   rdata_a_o
+    output logic [31:0]   rdata_a_o,
+    // For a user that selects the bank itself, in parallel with rdata_a_o
+    // (imem_pipelined's predecode): every bank's raw register, and the
+    // next state of the one-hot select that goes with them (register it
+    // with the same !hold_a enable).
+    output logic [NBANKS*32-1:0] raw_a_o,
+    output logic [NBANKS-1:0]    sel_d_a_o
 );
 
   logic [NBANKS-1:0] cs_a;
@@ -55,11 +61,18 @@ module sram_banks #(
 
   // Port A select pipeline: sel_cap is the bank whose read the macros
   // captured at the last edge (its data arrives this cycle); sel_q is
-  // aligned with the raw registers.
-  logic [NBANKS-1:0] sel_cap_a, sel_q_a;
-  always_ff @(posedge clk_a) begin
-    sel_cap_a <= cs_a & {NBANKS{!we_a}};
-    if (!hold_a) sel_q_a <= sel_cap_a;
+  // aligned with the raw registers. sel_q is registered once per output
+  // byte (keep_reg, so synthesis can't merge the copies): a single flop
+  // per bank drove 32 AND gates and the instruction decode behind them
+  // through a three-level buffer tree, ~0.8ns of the fetch loop at TT
+  // (runs/fl1, 2026-12-21).
+  logic [NBANKS-1:0] sel_cap_a;
+  logic [NBANKS-1:0] sel_q_a [4];
+  always_ff @(posedge clk_a) sel_cap_a <= cs_a & {NBANKS{!we_a}};
+  for (genvar y = 0; y < 4; y++) begin : g_sel
+    keep_reg #(.W(NBANKS), .COPY(24 + y)) u_sel (
+        .clk_i(clk_a), .en_i(!hold_a), .d_i(sel_cap_a), .q_o(sel_q_a[y])
+    );
   end
 
   logic [NBANKS*32-1:0] raw_q;
@@ -92,8 +105,12 @@ module sram_banks #(
   always_comb begin
     rdata_a_o = 32'b0;
     for (int b = 0; b < NBANKS; b++)
-      rdata_a_o = rdata_a_o | ({32{sel_q_a[b]}} & raw_q[32*b +: 32]);
+      for (int y = 0; y < 4; y++)
+        rdata_a_o[8*y +: 8] = rdata_a_o[8*y +: 8] | ({8{sel_q_a[y][b]}} & raw_q[32*b + 8*y +: 8]);
   end
+
+  assign raw_a_o   = raw_q;
+  assign sel_d_a_o = sel_cap_a;
 
 `ifndef SYNTHESIS
   // Simulation-only preload (see header).

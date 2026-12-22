@@ -4501,4 +4501,21 @@ The chip's SRAM-limited ceiling is now ≈174MHz typical / ≈66.7MHz guaranteed
 - Cause: cv1 implemented against the **vendor TT liberty**, whose strong output model meant repair never buffered `dout`. This is the 1KB macro's `lfw_6ns` lesson again (design-notes 2026-11-19); the fix then was the SS SPICE liberty in the flow.
 - Clock insertion delay ≈2.7–3.3ns across the die. Hold fails only on input ports (`ld_*` loader pins of the `asic_core_sram_top` stand-in, external delay 1.2ns). In the tapeout, the `user_project_wrapper` drives those pins from the Wishbone side through the synchronized handshake, so they are not chip I/O timing.
 
-**`runs/cv2`**: same configuration, flow liberty = the 2KB **SS SPICE** `.flow.lib`. Results: pending.
+**`runs/cv2`**: same configuration, flow liberty = the 2KB **SS SPICE** `.flow.lib`. The SRAM outputs are buffered now; TT at 5.75ns goes from −15.8 to −4.87ns overall. What remains internally is the fetch loop: bank select → bank multiplexer → next PC → SRAM address/`csb`, in one cycle.
+
+**Floorplan, density and fetch-loop RTL** (setup slack of the worst register/macro → register/macro path, per-corner SPICE liberties; the "all paths" column includes the loader pins of the stand-in top):
+
+| Layout | Change | TT at 5.75ns | SS at 15.0ns | SS at 15.0ns, all paths |
+|---|---|---|---|---|
+| `cv2` | 50% density, instruction banks in the left column | −3.90 | −1.07 | −3.56 |
+| `d70` | 70% density | −2.85 | −1.35 | −2.38 |
+| `d85` | 85% density | −2.27 | −0.58 | −2.05 |
+| `fl1` | flank floorplan: 7 macros down each side, instruction banks in the middle rows, core between them; 50% | −1.77 | +0.64 | −1.62 |
+| `fl2` | `fl1` + the RTL change below | **−0.915** | **+1.448** | **+1.448** |
+
+- The flank floorplan is now `macro_placement.cfg`. `config.json` had `PL_TARGET_DENSITY`, a name this OpenLane ignores (it used its default, 50%); it is now `PL_TARGET_DENSITY_PCT`.
+- **RTL (cycle-identical):** the SRAM build predecoded jumps/branches/returns *behind* the bank multiplexer (the ROM build does it before its registers; the SRAM data arrives too late for that), and one select flop per bank fed the whole word through a three-level buffer tree. Now each output byte, the hazard compare and the predecode have their own select registers (`keep_reg`), and predecode runs on every bank's raw word, with the bank selected after it.
+- **`fl2`:** setup met at SS 15.0ns on every path, so the SRAM's own minimum period is the slow-corner limit: **≈66.7MHz guaranteed** for setup. TT internal paths need ≈6.67ns: **≈150MHz typical** (SRAM limit ≈174). Register-to-register hold is clean at all corners. Not signed off: input-pin hold on the stand-in top fails at TT/SS (−0.43/−1.47ns), loader outputs miss at TT, and DRC/LVS have not been run (experiments stop at post-route STA).
+- The next TT limit is the `ret` predecode: ≈2.1ns of `or4_1` chain, then the next-PC select and bank decode.
+- **Verification of the RTL change:** 450 random programs match Sail on 12KB + 16KB; 20 rv32im programs each on the non-SRAM ASIC and FPGA configurations match; `tb_soc` passes at both clock ratios with an unchanged 467,329 cycles.
+- **Operational:** the first `d70`/`d85`/`fl1` runs were cut off when WSL ran out of memory (15GB): `cv2`'s Magic DRC (6.3GB) beside three detailed routes. Full-chip DRC must run alone.

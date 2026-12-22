@@ -87,7 +87,11 @@ module dmem_banked #(
       .addr_a   (addr_a),
       .din_a    (din_a),
       .hold_a   (1'b0),
-      .rdata_a_o(rdata_wb_o)
+      .rdata_a_o(rdata_wb_o),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .raw_a_o  (),
+      .sel_d_a_o()
+      /* verilator lint_on PINCONNECTEMPTY */
   );
 
 endmodule
