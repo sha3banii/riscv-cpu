@@ -121,7 +121,7 @@
                 "dir::../cf_sram/vendor/gds/CF_SRAM_1024x32.gds"
             ],
             "lef": [
-                "dir::../cf_sram/vendor/lef/CF_SRAM_1024x32.lef"
+                "dir::../cf_sram/flow.lef"
             ],
             "lib": {
                 "*_tt_025C_1v80": "dir::../cf_sram/vendor/lib/CF_SRAM_1024x32_tt_180V_25C.lib",
@@ -134,5 +134,6 @@
     "MAGIC_EXT_ABSTRACT_CELLS": [
         "^CF_SRAM_1024x32$"
     ],
-    "MAGIC_CAPTURE_ERRORS": false
+    "MAGIC_CAPTURE_ERRORS": false,
+    "PL_RESIZER_HOLD_SLACK_MARGIN": 0.02
 }

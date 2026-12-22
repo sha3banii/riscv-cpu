@@ -8,3 +8,4 @@ cd "$(dirname "$0")"
 [ -d vendor ] || git clone -q https://github.com/chipfoundry/CF_SRAM_1024x32.git vendor
 git -C vendor checkout -q b722e3d
 ls vendor/lib | wc -l
+python3 make_flow_lef.py

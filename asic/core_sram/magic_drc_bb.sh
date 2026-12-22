@@ -31,8 +31,14 @@ gds read $out/selftest.gds
 load selftest"
 else
   run="$(cd "$1" && pwd)"; out="$run/magic_drc_bb"; top="${TOP:-asic_core_sram_top}"; mkdir -p "$out"
-  read_cmds="lef read ${SRAM_LEF:-$here/../cf_sram/vendor/lef/CF_SRAM_1024x32.lef}
-gds noduplicates true
+  abstract="lef read ${SRAM_LEF:-$here/../cf_sram/vendor/lef/CF_SRAM_1024x32.lef}
+gds noduplicates true"
+  # REAL=1: the macro's own GDS instead. For CF_SRAM_1024x32 that is the one to
+  # use: its LEF blocks metal 2 over its own pins, so with the abstract every
+  # power via is reported ("Can't overlap those layers"), and its public GDS is
+  # small.
+  [ -z "${REAL:-}" ] || abstract=""
+  read_cmds="$abstract
 gds read $(ls "$run"/*-magic-streamout/"$top".gds)
 load $top${PLANT:+
 box 1400um 20um 1400.05um 30um

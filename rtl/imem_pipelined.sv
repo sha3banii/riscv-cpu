@@ -157,9 +157,26 @@ module imem_pipelined #(
     keep_reg #(.W(10), .COPY(0)) u_rs_hz (
         .clk_i(clk_i), .en_i(!hold_i), .d_i(sram_d[24:15]), .q_o(rs_hz_o)
     );
+    // predecode(), with `ret` -- the one fixed word 0x00008067 -- matched a
+    // byte at a time in parallel: synthesis maps the 32-bit compare as a
+    // chain of or4 cells, 5.6ns at SS behind the SRAM (runs/c1).
+    logic [3:0] ret_b;
+    logic       ret_d, jal_d, br_d;
+    keep_match #(.VAL(8'h67)) u_m0 (.d_i(sram_d[7:0]),   .hit_o(ret_b[0]));
+    keep_match #(.VAL(8'h80)) u_m1 (.d_i(sram_d[15:8]),  .hit_o(ret_b[1]));
+    keep_match #(.VAL(8'h00)) u_m2 (.d_i(sram_d[23:16]), .hit_o(ret_b[2]));
+    keep_match #(.VAL(8'h00)) u_m3 (.d_i(sram_d[31:24]), .hit_o(ret_b[3]));
+    assign ret_d = &ret_b;
+    assign jal_d = sram_d[6:0] == 7'b1101111;
+    assign br_d  = sram_d[6:0] == 7'b1100011 && sram_d[14:13] != 2'b01 && sram_d[31];
     keep_reg #(.W(3), .COPY(3)) u_pd (
-        .clk_i(clk_i), .en_i(!hold_i), .d_i(predecode(sram_d)), .q_o(pd_o)
+        .clk_i(clk_i), .en_i(!hold_i), .d_i({jal_d || br_d || ret_d, ret_d, jal_d}), .q_o(pd_o)
     );
+`ifndef SYNTHESIS
+    always_ff @(posedge clk_i)
+      if (!$isunknown(sram_d) && {jal_d || br_d || ret_d, ret_d, jal_d} != predecode(sram_d))
+        $error("imem_pipelined: SRAM predecode differs from predecode() on %h", sram_d);
+`endif
   end else if (DUP_RS) begin : g_rs_dup
     logic [31:0] rdata_dup;
     assign rdata_dup = mem[addr_i[ADDR_BITS+1:2]];

@@ -37,6 +37,20 @@ module keep_reg #(
   end
 endmodule
 
+// Constant match. A wide compare against a constant is mapped by ABC as a
+// chain of 4-input gates; keeping each byte's match as its own module
+// makes the tree balanced by construction.
+(* keep_hierarchy *)
+module keep_match #(
+    parameter int         W   = 8,
+    parameter logic [W-1:0] VAL = '0
+) (
+    input  logic [W-1:0] d_i,
+    output logic         hit_o
+);
+  assign hit_o = d_i == VAL;
+endmodule
+
 // The core's one-hot forwarding select (see core_pipelined.sv, stage
 // 3m): y = (a & sel_a) | (b & sel_b) | c, with at most one term nonzero.
 // NSEL > 1 splits the 32 bits into NSEL slices, each with its own copy of

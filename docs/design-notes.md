@@ -4585,3 +4585,28 @@ Found on reading ChipFoundry's submission checker (`cf-precheck` 053b6d2, github
 | Write mask | per byte | per bit |
 
 - So the memory-size decision of 2026-12-21 (12KB + 16KB because macros block routing) and the off-chip-only status of keyword spotting rest on a macro that is no longer usable. **Decision pending with the user.**
+
+## 2026-12-22 — Chip memories switched to ChipFoundry's CF_SRAM: 16KB + 64KB
+
+Decided with the user: 4 + 16 `CF_SRAM_1024x32` (4KB), so that keyword spotting fits on the chip; $2,500 flat fee at tapeout. The 32KB and 16KB macros were passed over: one timing library each, against twelve for the 4KB one.
+
+**RTL.** The macro drives its data from the rising edge, so `sram_banks` selects the bank and predecodes *before* the output register. The per-bank 32-bit registers (14 of them), the per-bank predecoders and the per-byte select copies of 2026-12-21 are gone. Cycle behaviour is unchanged (CoreMark 467,329 cycles through Wishbone).
+
+**Floorplan and power.** Two bands of 10 macros, pins towards the core between them. The core's met4 straps run over the macros and drop onto all 69 met2 supply strips of each; the strap pitch is a third of the macro column pitch, so every channel has vccd1 and vssd1.
+
+**Layouts** (6ns layout clock; `corner_sta.sh`, ChipFoundry's liberty per corner; the SRAM's own minimum is 8.0ns):
+
+| Layout | Change | SS needs | TT needs | Pins over library slew at SS |
+|---|---|---|---|---|
+| `c1` | first | 14.67ns | 7.34ns | 37 (24% over) |
+| `c2` | `ret` match balanced | 13.42ns | 7.58ns | 30 |
+| `c3` | + hold margin 0.1 → 0.02ns | **13.19ns (75.8MHz)** | 7.45ns | 7 (7% over) |
+
+- `c1`'s worst path was `ret` detection mapped as a chain of or4 cells, the 2026-12-21 finding again.
+- With the default 0.1ns hold margin, hold repair put 750 delay cells in, some on shared critical wires (2.7ns at SS on the store byte mask) for violations of under 0.1ns. At 0.02ns: 332.
+
+**The macro's LEF has two traps:**
+- *Its metal-2 obstruction covers its own supply pins,* so Magic reports every power via (7,937 DRC, 129,881 "illegal overlaps") and could not tell a good contact from a short. `check_macro_contacts.py` checks the real GDS instead: `c1`'s 6,300 supply contacts are all on the right strip and none of our metal bridges two supplies (a planted bridge and swapped supplies are found).
+- *It has no antenna data,* so the antenna checker skipped every SRAM input. With the smallest standard-cell gate area assumed (0.126um2; the integration guide says inputs load like a minimum gate), `c3` has 12 violating nets that the flow had reported as 0. `make_flow_lef.py` adds that data from now on. **Ask ChipFoundry for the real gate areas before a tapeout.**
+
+**ChipFoundry's precheck** runs from their container (`run_precheck.sh`). On `c1`: top cell, GPIO defines, XOR against the golden wrapper, off-grid, pin labels, spikes, cell names and OpenRAM pass.
