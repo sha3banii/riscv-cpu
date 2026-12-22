@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 
 // The chip's user design inside Caravel: the pipelined RV32IM core with
-// 12KB instruction and 16KB data memory (2KB SRAM macros), loaded and
+// 16KB instruction and 64KB data memory (4KB SRAM macros), loaded and
 // started by Caravel's management core over Wishbone.
 //
 // Clocks: the bus side runs on wb_clk_i (the management clock), the core
@@ -19,8 +19,8 @@
 //   0x0_0008  CYCLES  r   core cycles from run to done, low word
 //   0x0_000C  CYCLES  r   high word (read once done or stopped: the counter
 //                         is then frozen, so no crossing hazard)
-//   0x1_0000..0x1_2FFF  instruction memory (12KB; 0x1_3000.. reads 0)
-//   0x2_0000..0x2_3FFF  data memory (16KB, repeating through 0x2_FFFF)
+//   0x1_0000..0x1_3FFF  instruction memory (16KB, repeating through 0x1_FFFF)
+//   0x2_0000..0x2_FFFF  data memory (64KB)
 // Memory reads and writes are performed only while run = 0 (the firmware
 // stops the core before reading results); otherwise writes are acked and
 // ignored and reads return 0, as do unmapped reads.
@@ -194,8 +194,8 @@ module riscv_soc (
       .LOAD_FMT_WB  (1'b1),
       .USE_SRAM_IMEM(1'b1),
       .USE_SRAM_DMEM(1),
-      .IMEM_BANKS   (6),
-      .DMEM_BANKS   (8)
+      .IMEM_BANKS   (4),
+      .DMEM_BANKS   (16)
   ) u_core (
       .clk_i      (core_clk_i),
       .rst_ni     (core_rst_n),

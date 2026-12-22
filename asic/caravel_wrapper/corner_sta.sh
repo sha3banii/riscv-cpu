@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Per-corner timing of a routed wrapper run, with the SRAM's SPICE liberty for
-# each corner (OpenLane's in-flow STA has one SRAM liberty for all corners).
+# Per-corner timing of a routed wrapper run, with ChipFoundry's SRAM liberty
+# for each corner.
 # The core clock is re-created at each period; Wishbone stays at 25ns.
 # Fmax of a corner: the smaller of where core setup turns positive and the
-# SRAM's own minimum period (TT 5.752 / SS 15.0 / FF 3.54ns), which OpenSTA
-# does not check.
+# SRAM's own minimum period (8.0ns at every corner), which OpenSTA does not
+# check.
 #
 # Usage: ./corner_sta.sh <run dir>     writes <run dir>/corner_sta/{tt,ss,ff}.rpt
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; run="$(cd "$1" && pwd)"; out="$run/corner_sta"; mkdir -p "$out"
 top=user_project_wrapper
 pdk=$(ls -d ~/.volare/volare/sky130/versions/*/sky130A | head -1)
-sram="$here/../sram2k/macro/sky130_sram_2kbyte_1rw1r_32x512_8"
+sram="$here/../cf_sram/vendor/lib/CF_SRAM_1024x32"
 fill=$(ls -d "$run"/*-openroad-fillinsertion | tail -1); rcx=$(ls -d "$run"/*-openroad-rcx | tail -1)
 . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
 # The signoff constraints (not the layout ones, which carry extra hold margin),
@@ -21,7 +21,7 @@ sed -E -e '/set_max_(transition|capacitance|fanout)/d' -e 's/\$::env\(CLOCK_PERI
 corner() { # name stdlib sramlib rc periods
 cat > "$out/$1.tcl" <<TCL
 read_liberty $pdk/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__$2.lib
-read_liberty ${sram}_$3.spice.lib
+read_liberty ${sram}_$3.lib
 read_verilog $fill/$top.pnl.v
 link_design $top
 read_spef $rcx/$4/$top.$4.spef
@@ -48,9 +48,9 @@ report_check_types -max_slew -max_capacitance -violators
 exit
 TCL
 (cd ~/tools/openlane2 && nix-shell --run "sta -no_init -exit $out/$1.tcl") > "$out/$1.rpt" 2>&1; }
-corner tt tt_025C_1v80 TT_1p8V_25C nom "7 5.752" &
-corner ss ss_100C_1v60 SS_1p6V_100C max "15.0" &
-corner ff ff_n40C_1v95 FF_1p95V_n40C min "5.752" &
+corner tt tt_025C_1v80 tt_180V_25C nom "8.0 7.0" &
+corner ss ss_100C_1v60 ss_160V_100C max "15.0 12.0" &
+corner ff ff_n40C_1v95 ff_195V_n40C min "8.0" &
 wait
 for c in tt ss ff; do awk '/^=== worst/{exit} /^===|^--|MET|VIOLATED|^max_delay|^min_delay|rror/' "$out/$c.rpt"
   l=$(sed -n '/=== library limits/,$p' "$out/$c.rpt" | grep VIOLATED || true)

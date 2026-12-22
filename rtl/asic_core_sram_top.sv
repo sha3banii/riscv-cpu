@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 
 // ASIC top for the loadable-memory core (stage 1b, 2026-12-20): the
-// pipelined core with 12KB instruction and 16KB data memory in 2KB SRAM
+// pipelined core with 16KB instruction and 64KB data memory in 4KB SRAM
 // macros, its loader port (write and read) brought out as pins through
 // registers, as in the chip: riscv_soc drives the loader's inputs from
 // registers and captures its read data in one. Straight from the pins,
@@ -49,8 +49,8 @@ module asic_core_sram_top (
       .LOAD_FMT_WB  (1'b1),
       .USE_SRAM_IMEM(1'b1),
       .USE_SRAM_DMEM(1),
-      .IMEM_BANKS   (6),
-      .DMEM_BANKS   (8)
+      .IMEM_BANKS   (4),
+      .DMEM_BANKS   (16)
   ) u_core (
       .clk_i     (clk_i),
       .rst_ni    (rst_sync_n),

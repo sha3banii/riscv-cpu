@@ -27,7 +27,7 @@ python3 "$here/make_sail_config.py" "$sail" "$work/sail.json" > /dev/null
 cd "$here"
 verilator --binary --timing -Wno-fatal -Wno-DECLFILENAME -Wno-PINMISSING --Mdir "$work/obj" \
     -GFPGA_CFG="$cfg" -GLOAD_FMT_WB="${LOAD_FMT_WB:-0}" -GSRAM="${SRAM:-0}" -GIMEM_HEX='""' -GDMEM_HEX='""' \
-    -I"$rtl" "$rtl"/*.sv "$root/sim/models/sky130_sram_2kbyte_1rw1r_32x512_8.v" "$here/tb_cosim_core.sv" --top-module tb_cosim_core \
+    -I"$rtl" "$rtl"/*.sv "$root/sim/models/CF_SRAM_1024x32.v" "$here/tb_cosim_core.sv" --top-module tb_cosim_core \
     > "$work/build.log" 2>&1 || { tail -20 "$work/build.log"; exit 2; }
 
 match=0; diverge=0
@@ -39,10 +39,10 @@ for elf in $(find "$elfs_dir" -iname "*.elf" | sort); do
   # riscv-arch-test programs have self_loop_pass and self_loop_fail; Sail,
   # the golden model, takes the pass path. Otherwise (CoreMark), the last
   # self-loop in the image.
-  # SRAM=1 simulates the chip's 12KB/16KB memories: a program that can't
+  # SRAM=1 simulates the chip's 16KB/64KB memories: a program that can't
   # fit is skipped (many arch tests have 20KB+ of code or data).
-  if [ "${SRAM:-0}" = 1 ] && { [ "$(wc -l < "$work/$name.imem.hex")" -gt 3072 ] || [ "$(wc -l < "$work/$name.dmem.hex")" -gt 4096 ]; }; then
-    echo "SKIP     $name  (larger than the 12KB instruction or 16KB data memory)" | tee -a "$work/summary.txt"; continue
+  if [ "${SRAM:-0}" = 1 ] && { [ "$(wc -l < "$work/$name.imem.hex")" -gt 4096 ] || [ "$(wc -l < "$work/$name.dmem.hex")" -gt 16384 ]; }; then
+    echo "SKIP     $name  (larger than the 16KB instruction or 64KB data memory)" | tee -a "$work/summary.txt"; continue
   fi
   halt_pc=$("$objdump" -t "$elf" | awk '$NF=="self_loop_pass" { sub(/^0+/, "", $1); print $1 }')
   [ -n "$halt_pc" ] || halt_pc=$("$objdump" -d "$elf" | awk '$2=="0000006f" && $3=="j" { a=$1; sub(":","",a); if (a==$4) last=a } END { print last }')

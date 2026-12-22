@@ -1,26 +1,25 @@
 `timescale 1ns / 1ps
 
-// The pipelined core's ASIC data memory: NBANKS 2KB SRAM macros
-// (sram_banks), NBANKS*2KB in all, addressed modulo its size.
+// The pipelined core's ASIC data memory: NBANKS 4KB SRAM macros
+// (sram_banks), NBANKS*4KB in all, addressed modulo its size.
 //
-// The core's side (port A) takes the EX-stage address, store data and
+// The core's side takes the EX-stage address, store data and
 // size at the EX/MEM edge, like dmem.sv. Stores use the macro's byte
 // write mask; lane placement is dmem_sram.sv's (within-word misaligned
 // halfwords; a halfword or word crossing a word boundary is not
 // performed, as in every memory of this core, see CLAUDE.md). The read
 // returns the raw word for the core to format (LOAD_FMT_WB):
-// sram_banks registers every bank's output at the MEM/WB edge and
-// selects the bank after that register, so rdata_wb_o is the *WB-stage*
-// raw word -- the register LOAD_FMT_WB had in the core (word_wb) now lives
-// here, one per bank.
+// sram_banks selects the bank and registers the word at the MEM/WB edge,
+// so rdata_wb_o is the *WB-stage* raw word: the register LOAD_FMT_WB has
+// in the core (word_wb) lives here.
 //
 // Loader (ld_en_i, core clock domain): while the core is held in reset,
 // the wrapper writes whole words through the same port, and reads them
 // back (ld_re_i: the word appears on rdata_wb_o two edges later).
 module dmem_banked #(
-    parameter int NBANKS    = 8,
+    parameter int NBANKS    = 16,
     parameter     INIT_FILE = "",
-    localparam int AW       = 9 + ((NBANKS > 1) ? $clog2(NBANKS) : 0)
+    localparam int AW       = 10 + ((NBANKS > 1) ? $clog2(NBANKS) : 0)
 ) (
     input  logic          clk_i,
     /* verilator lint_off UNUSEDSIGNAL */
@@ -68,30 +67,29 @@ module dmem_banked #(
     endcase
   end
 
-  // Port A: the loader takes it while loading (the core is in reset then).
-  logic          en_a, we_a;
-  logic [3:0]    wmask_a;
-  logic [AW-1:0] addr_a;
-  logic [31:0]   din_a;
-  assign en_a    = ld_en_i ? (ld_we_i || ld_re_i) : (re_i || we_i);
-  assign we_a    = ld_en_i ? ld_we_i : we_i;
-  assign wmask_a = ld_en_i ? 4'b1111 : wmask;
-  assign addr_a  = ld_en_i ? ld_addr_i : addr_i[AW+1:2];
-  assign din_a   = ld_en_i ? ld_data_i : din;
+  // The loader takes the port while loading (the core is in reset then).
+  logic          en_m, we_m;
+  logic [3:0]    wmask_m;
+  logic [AW-1:0] addr_m;
+  logic [31:0]   din_m;
+  assign en_m    = ld_en_i ? (ld_we_i || ld_re_i) : (re_i || we_i);
+  assign we_m    = ld_en_i ? ld_we_i : we_i;
+  assign wmask_m = ld_en_i ? 4'b1111 : wmask;
+  assign addr_m  = ld_en_i ? ld_addr_i : addr_i[AW+1:2];
+  assign din_m   = ld_en_i ? ld_data_i : din;
 
-  sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE)) u_banks (
-      .clk_a    (clk_i),
-      .en_a     (en_a),
-      .we_a     (we_a),
-      .wmask_a  (wmask_a),
-      .addr_a   (addr_a),
-      .din_a    (din_a),
-      .hold_a   (1'b0),
-      .rdata_a_o(rdata_wb_o),
+  sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(24)) u_banks (
+      .clk_i    (clk_i),
+      .en_i     (en_m),
+      .we_i     (we_m),
+      .wmask_i  (wmask_m),
+      .addr_i   (addr_m),
+      .din_i    (din_m),
+      .hold_i   (1'b0),
       /* verilator lint_off PINCONNECTEMPTY */
-      .raw_a_o  (),
-      .sel_d_a_o()
+      .rdata_d_o(),
       /* verilator lint_on PINCONNECTEMPTY */
+      .rdata_o  (rdata_wb_o)
   );
 
 endmodule

@@ -44,7 +44,7 @@ rm -rf "$work/obj"
 verilator --binary --timing -Wno-fatal -Wno-DECLFILENAME -Wno-PINMISSING --Mdir "$work/obj" \
     -GFPGA_CFG="$cfg" -GLOAD_FMT_WB="${LOAD_FMT_WB:-0}" -GSRAM="${SRAM:-0}" -GIMEM_HEX="\"$imem\"" -GDMEM_HEX="\"$dmem\"" \
     -GREG_TRACE="\"$work/core_reg_trace.txt\"" -GSTORE_TRACE="\"$work/core_store_trace.txt\"" -GMAX_CYCLES="${MAX_CYCLES:-20000000}" \
-    -I"$root/rtl" "$root"/rtl/*.sv "$root/sim/models/sky130_sram_2kbyte_1rw1r_32x512_8.v" "$here/tb_cosim_core.sv" --top-module tb_cosim_core \
+    -I"$root/rtl" "$root"/rtl/*.sv "$root/sim/models/CF_SRAM_1024x32.v" "$here/tb_cosim_core.sv" --top-module tb_cosim_core \
     > "$work/build.log" 2>&1 || { tail -20 "$work/build.log"; exit 2; }
 "$work/obj/Vtb_cosim_core" ${COSIM_PLUSARGS:-} +IMEM_HEX="$imem" +DMEM_HEX="$dmem"
 

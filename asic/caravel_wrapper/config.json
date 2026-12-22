@@ -22,7 +22,7 @@
         "dir::../../rtl/core_pipelined.sv",
         "dir::../../rtl/riscv_soc.sv",
         "dir::../../rtl/user_project_wrapper.sv",
-        "dir::../sram2k/macro/sky130_sram_2kbyte_1rw1r_32x512_8_blackbox.v"
+        "dir::../cf_sram/CF_SRAM_1024x32_blackbox.v"
     ],
     "CLOCK_PORT": [
         "user_clock2",
@@ -33,12 +33,6 @@
         "nom_tt_025C_1v80",
         "max_ss_100C_1v60",
         "min_ff_n40C_1v95"
-    ],
-    "EXTRA_LEFS": [
-        "dir::../sram2k/macro/sky130_sram_2kbyte_1rw1r_32x512_8.lef"
-    ],
-    "EXTRA_GDS_FILES": [
-        "dir::../sram2k/macro/sky130_sram_2kbyte_1rw1r_32x512_8.gds"
     ],
     "FP_SIZING": "absolute",
     "DIE_AREA": [
@@ -93,11 +87,11 @@
     "DESIGN_REPAIR_MAX_CAP_PCT": 30,
     "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 30,
     "RUN_HEURISTIC_DIODE_INSERTION": true,
-    "EXTRA_LIBS": [
-        "dir::../sram2k/macro/sky130_sram_2kbyte_1rw1r_32x512_8_SS_1p6V_100C.spice.flow.lib"
-    ],
     "PDN_MACRO_CONNECTIONS": [
-        "u_soc.u_core.*u_macro vccd1 vssd1 vccd1 vssd1"
+        "u_soc.u_core.*u_macro vccd1 vssd1 vpwra vgnd",
+        "u_soc.u_core.*u_macro vccd1 vssd1 vpwrp vgnd",
+        "u_soc.u_core.*u_macro vccd1 vssd1 vpwrm vgnd",
+        "u_soc.u_core.*u_macro vccd1 vssd1 vpb vnb"
     ],
     "LINTER_DEFINES": [
         "SYNTHESIS"
@@ -112,13 +106,33 @@
     "FP_PDN_CORE_RING_HSPACING": 1.7,
     "FP_PDN_VWIDTH": 3.1,
     "FP_PDN_HWIDTH": 3.1,
-    "FP_PDN_VSPACING": 15.5,
+    "FP_PDN_VSPACING": 5,
     "FP_PDN_HSPACING": 15.5,
-    "FP_PDN_VPITCH": 180,
-    "FP_PDN_HPITCH": 162.18,
-    "FP_PDN_VOFFSET": 5,
-    "FP_PDN_HOFFSET": 36.58,
+    "FP_PDN_VPITCH": 144.44,
+    "FP_PDN_HPITCH": 180,
+    "FP_PDN_VOFFSET": 6.03,
+    "FP_PDN_HOFFSET": 5,
     "MAGIC_ZEROIZE_ORIGIN": false,
     "MAGIC_DEF_LABELS": false,
-    "CTS_CLK_MAX_WIRE_LENGTH": 600
+    "CTS_CLK_MAX_WIRE_LENGTH": 600,
+    "MACROS": {
+        "CF_SRAM_1024x32": {
+            "gds": [
+                "dir::../cf_sram/vendor/gds/CF_SRAM_1024x32.gds"
+            ],
+            "lef": [
+                "dir::../cf_sram/vendor/lef/CF_SRAM_1024x32.lef"
+            ],
+            "lib": {
+                "*_tt_025C_1v80": "dir::../cf_sram/vendor/lib/CF_SRAM_1024x32_tt_180V_25C.lib",
+                "*_ss_100C_1v60": "dir::../cf_sram/vendor/lib/CF_SRAM_1024x32_ss_160V_100C.lib",
+                "*_ff_n40C_1v95": "dir::../cf_sram/vendor/lib/CF_SRAM_1024x32_ff_195V_n40C.lib"
+            }
+        }
+    },
+    "FP_PDN_CFG": "dir::pdn_cfg.tcl",
+    "MAGIC_EXT_ABSTRACT_CELLS": [
+        "^CF_SRAM_1024x32$"
+    ],
+    "MAGIC_CAPTURE_ERRORS": false
 }

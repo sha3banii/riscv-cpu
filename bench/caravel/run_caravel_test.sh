@@ -33,8 +33,8 @@ if [ "${1:-}" = setup ]; then
   rm -f proj/verilog/rtl/user_project_wrapper.v proj/verilog/rtl/user_proj_example.v
   cat > proj/verilog/includes/includes.rtl.caravel_user_project <<'EOF'
 # riscv-cpu user design: sv2v-converted RTL (rtl/*.sv -> riscv_soc_sv2v.v).
-# The SRAM macro's model comes from the management core: it uses the same macro.
 -v $(USER_PROJECT_VERILOG)/rtl/riscv_soc_sv2v.v
+-v $(USER_PROJECT_VERILOG)/rtl/CF_SRAM_1024x32.v
 EOF
   pdk_root=$(dirname "$(ls -d ~/.volare/volare/sky130/versions/*/sky130A | head -1)")
   cat > proj/verilog/dv/cocotb/design_info.yaml <<EOF
@@ -61,11 +61,13 @@ src="$here/$test"
 
 # 1. Our design as one plain-Verilog file (the ASIC flow's file list).
 files=$(cd "$repo" && python3 -c "
-import json; c=json.load(open('asic/core_sram/config.json'))
-fs=[v.replace('dir::../../','') for v in c['VERILOG_FILES'] if 'asic_core_sram_top' not in v and 'blackbox' not in v]
-print(' '.join(fs+['rtl/riscv_soc.sv','rtl/user_project_wrapper.sv']))")
+import json; c=json.load(open('asic/caravel_wrapper/config.json'))
+fs=[v.replace('dir::../../','') for v in c['VERILOG_FILES'] if 'blackbox' not in v]
+print(' '.join(fs))")
 (cd "$repo" && nix-shell -p haskellPackages.sv2v --run \
   "sv2v -DSYNTHESIS -DUSE_POWER_PINS --top=user_project_wrapper $files -w $proj/verilog/rtl/riscv_soc_sv2v.v")
+
+cp "$repo/sim/models/CF_SRAM_1024x32.v" "$proj/verilog/rtl/"
 
 # 2. The test: its cocotb script, its program (built into the firmware's image).
 t="$proj/verilog/dv/cocotb/$test"

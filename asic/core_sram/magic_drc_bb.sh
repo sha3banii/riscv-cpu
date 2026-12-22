@@ -10,6 +10,7 @@
 # Usage: ./magic_drc_bb.sh <run dir>     writes <run dir>/magic_drc_bb/drc.rpt
 #        PLANT=1 ./magic_drc_bb.sh <run dir>   same, with a met1 sliver planted
 #          in the top cell: must report it (writes magic_drc_bb/planted/)
+#        SRAM_LEF=<file> selects the macro's LEF (default CF_SRAM_1024x32)
 #        ./magic_drc_bb.sh --selftest    a planted met1 sliver must be reported
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -30,7 +31,7 @@ gds read $out/selftest.gds
 load selftest"
 else
   run="$(cd "$1" && pwd)"; out="$run/magic_drc_bb"; top="${TOP:-asic_core_sram_top}"; mkdir -p "$out"
-  read_cmds="lef read $here/../sram2k/macro/sky130_sram_2kbyte_1rw1r_32x512_8.lef
+  read_cmds="lef read ${SRAM_LEF:-$here/../cf_sram/vendor/lef/CF_SRAM_1024x32.lef}
 gds noduplicates true
 gds read $(ls "$run"/*-magic-streamout/"$top".gds)
 load $top${PLANT:+

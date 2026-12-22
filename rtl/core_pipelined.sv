@@ -67,14 +67,14 @@ module core_pipelined #(
     parameter bit LOAD_FMT_WB = 1'b0,
     parameter bit M_EXT = 1'b1,
     // Loadable SRAM memories (ASIC chip): USE_SRAM_IMEM puts the
-    // instruction memory in IMEM_BANKS 2KB SRAM macros (imem_pipelined's
+    // instruction memory in IMEM_BANKS 4KB SRAM macros (imem_pipelined's
     // USE_SRAM); USE_SRAM_DMEM the data memory in DMEM_BANKS of them
     // (dmem_banked; needs LOAD_FMT_WB). Both are written by the loader
     // ports below while the core is held in reset, and read back through
     // the m_* port on the management clock.
     parameter bit USE_SRAM_IMEM = 1'b0,
-    parameter int IMEM_BANKS = 6,    // 12KB (Caravel: see docs/caravel_soc.md)
-    parameter int DMEM_BANKS = 8     // 16KB
+    parameter int IMEM_BANKS = 4,    // 16KB (Caravel: see docs/caravel_soc.md)
+    parameter int DMEM_BANKS = 16    // 64KB
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -103,8 +103,8 @@ module core_pipelined #(
     output logic        halt_fail_o
 );
 
-  localparam int IAW = 9 + ((IMEM_BANKS > 1) ? $clog2(IMEM_BANKS) : 0);
-  localparam int DAW = 9 + ((DMEM_BANKS > 1) ? $clog2(DMEM_BANKS) : 0);
+  localparam int IAW = 10 + ((IMEM_BANKS > 1) ? $clog2(IMEM_BANKS) : 0);
+  localparam int DAW = 10 + ((DMEM_BANKS > 1) ? $clog2(DMEM_BANKS) : 0);
   logic [31:0] dmem_word_wb;   // USE_SRAM_DMEM: the banks' WB-stage word
 
   // In the first cycle after reset, ID holds no valid instruction (the

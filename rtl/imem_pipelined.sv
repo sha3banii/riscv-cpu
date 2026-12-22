@@ -29,17 +29,15 @@ module imem_pipelined #(
     // to-out on Artix-7 -1) instead of the array (~2.45ns), at the cost
     // of addr_next_i having to meet the BRAM's address setup.
     parameter bit REG_OUT     = 1'b0,
-    // 1 (ASIC with a loadable instruction memory): NBANKS 2KB SRAM macros
+    // 1 (ASIC with a loadable instruction memory): NBANKS 4KB SRAM macros
     // (sram_banks), read from addr_next_i like REG_OUT -- the macros
-    // capture the address at the edge the PC takes it -- and registered
-    // raw at the next edge, so instr_o has REG_OUT's cycle timing exactly.
-    // The bank multiplexer sits after the registers (the macro's data
-    // arrives too late in the cycle for any logic in front of them), and
-    // predecode after the multiplexer. The program comes from the loader
-    // (ld_*) or, in simulation, INIT_FILE.
+    // capture the address at the edge the PC takes it -- with the bank
+    // multiplexer and predecode in front of the instruction register, so
+    // instr_o has REG_OUT's cycle timing exactly. The program comes from
+    // the loader (ld_*) or, in simulation, INIT_FILE.
     parameter bit USE_SRAM    = 1'b0,
-    parameter int NBANKS      = 16,
-    localparam int SAW        = 9 + ((NBANKS > 1) ? $clog2(NBANKS) : 0)
+    parameter int NBANKS      = 4,
+    localparam int SAW        = 10 + ((NBANKS > 1) ? $clog2(NBANKS) : 0)
 ) (
     input  logic        clk_i,
     // When held, instr_o keeps its current value instead of re-latching
@@ -114,33 +112,29 @@ module imem_pipelined #(
   // as a real chip with a writable instruction memory needs. On FPGA the
   // register stays a plain always_ff so Vivado keeps it inside the BRAM.
   /* verilator lint_off UNUSEDSIGNAL */
-  logic [NBANKS*32-1:0] sram_raw;     // USE_SRAM: the banks' raw registers
-  logic [NBANKS-1:0]    sram_sel_d;   // and their select's next state
+  logic [31:0] sram_d;   // USE_SRAM: instr_o's next state
   /* verilator lint_on UNUSEDSIGNAL */
   if (USE_SRAM) begin : g_instr_sram
-    sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE)) u_banks (
-        .clk_a    (clk_i),
-        .en_a     (ld_en_i ? (ld_we_i || ld_re_i) : 1'b1),
-        .we_a     (ld_en_i && ld_we_i),
-        .wmask_a  (4'b1111),
-        .addr_a   (ld_en_i ? ld_addr_i : addr_next_i[SAW+1:2]),
-        .din_a    (ld_data_i),
-        .hold_a   (hold_i),
-        .rdata_a_o(instr_o),
-        .raw_a_o  (sram_raw),
-        .sel_d_a_o(sram_sel_d)
+    sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(2)) u_banks (
+        .clk_i    (clk_i),
+        .en_i     (ld_en_i ? (ld_we_i || ld_re_i) : 1'b1),
+        .we_i     (ld_en_i && ld_we_i),
+        .wmask_i  (4'b1111),
+        .addr_i   (ld_en_i ? ld_addr_i : addr_next_i[SAW+1:2]),
+        .din_i    (ld_data_i),
+        .hold_i   (hold_i),
+        .rdata_d_o(sram_d),
+        .rdata_o  (instr_o)
     );
   end else if (DUP_RS) begin : g_instr_keep
-    assign sram_raw   = '0;
-    assign sram_sel_d = '0;
+    assign sram_d = '0;
     logic [31:0] rdata_instr;
     assign rdata_instr = mem[addr_i[ADDR_BITS+1:2]];
     keep_reg #(.W(32), .COPY(2)) u_instr (
         .clk_i(clk_i), .en_i(!hold_i), .d_i(rdata_instr), .q_o(instr_o)
     );
   end else if (REG_OUT) begin : g_instr_reg_out
-    assign sram_raw   = '0;
-    assign sram_sel_d = '0;
+    assign sram_d = '0;
     logic [31:0] rd_lat;
     always_ff @(posedge clk_i) begin
       rd_lat <= mem[addr_next_i[ADDR_BITS+1:2]];
@@ -149,8 +143,7 @@ module imem_pipelined #(
       if (!hold_i) instr_o <= rd_lat;
     end
   end else begin : g_instr_plain
-    assign sram_raw   = '0;
-    assign sram_sel_d = '0;
+    assign sram_d = '0;
     always_ff @(posedge clk_i) begin
       if (!hold_i) instr_o <= mem[addr_i[ADDR_BITS+1:2]];
     end
@@ -160,48 +153,13 @@ module imem_pipelined #(
   // the ASIC's constant ROM both ports share one decode, since they are
   // the same logic.
   if (USE_SRAM) begin : g_rs_sram
-    // The macros' data arrives too late in the cycle to predecode before
-    // the raw registers (as g_rs_dup does), so predecode every bank's raw
-    // word and select the bank after it, in parallel with the instruction
-    // multiplexer instead of behind it: predecode was on the fetch loop's
-    // worst path (runs/fl1, 2026-12-21). The hazard compare and the
-    // predecode each get their own select registers.
-    logic [NBANKS-1:0] sel_rs, sel_pd;
-    keep_reg #(.W(NBANKS), .COPY(28)) u_sel_rs (
-        .clk_i(clk_i), .en_i(!hold_i), .d_i(sram_sel_d), .q_o(sel_rs)
+    // As g_rs_dup: from the same word, before the register.
+    keep_reg #(.W(10), .COPY(0)) u_rs_hz (
+        .clk_i(clk_i), .en_i(!hold_i), .d_i(sram_d[24:15]), .q_o(rs_hz_o)
     );
-    keep_reg #(.W(NBANKS), .COPY(29)) u_sel_pd (
-        .clk_i(clk_i), .en_i(!hold_i), .d_i(sram_sel_d), .q_o(sel_pd)
+    keep_reg #(.W(3), .COPY(3)) u_pd (
+        .clk_i(clk_i), .en_i(!hold_i), .d_i(predecode(sram_d)), .q_o(pd_o)
     );
-    // The only predictable `ret` is one fixed word, 0x00008067 (see
-    // predecode), so match it a byte at a time in parallel: as part of
-    // predecode it was a 2.1ns chain of or4 cells (runs/fl2).
-    logic [NBANKS-1:0] ret_b, jb_b, jal_b;
-    for (genvar b = 0; b < NBANKS; b++) begin : g_pd_bank
-      logic [31:0] w;
-      logic [3:0]  hit;
-      assign w = sram_raw[32*b +: 32];
-      keep_match #(.VAL(8'h67)) u_m0 (.d_i(w[7:0]),   .hit_o(hit[0]));
-      keep_match #(.VAL(8'h80)) u_m1 (.d_i(w[15:8]),  .hit_o(hit[1]));
-      keep_match #(.VAL(8'h00)) u_m2 (.d_i(w[23:16]), .hit_o(hit[2]));
-      keep_match #(.VAL(8'h00)) u_m3 (.d_i(w[31:24]), .hit_o(hit[3]));
-      assign ret_b[b] = &hit;
-      assign jal_b[b] = w[6:0] == 7'b1101111;
-      assign jb_b[b]  = jal_b[b] || (w[6:0] == 7'b1100011 && w[14:13] != 2'b01 && w[31]);
-`ifndef SYNTHESIS
-      always_ff @(posedge clk_i)
-        if (sel_pd[b] && {jb_b[b] || ret_b[b], ret_b[b], jal_b[b]} != predecode(w))
-          $error("imem_pipelined: SRAM predecode differs from predecode() on %h", w);
-`endif
-    end
-    always_comb begin
-      rs_hz_o = 10'b0;
-      pd_o    = 3'b0;
-      for (int b = 0; b < NBANKS; b++) begin
-        rs_hz_o = rs_hz_o | ({10{sel_rs[b]}} & sram_raw[32*b + 15 +: 10]);
-        pd_o    = pd_o    | ({3{sel_pd[b]}}  & {jb_b[b] || ret_b[b], ret_b[b], jal_b[b]});
-      end
-    end
   end else if (DUP_RS) begin : g_rs_dup
     logic [31:0] rdata_dup;
     assign rdata_dup = mem[addr_i[ADDR_BITS+1:2]];

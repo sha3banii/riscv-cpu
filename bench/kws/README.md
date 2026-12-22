@@ -24,9 +24,7 @@ TFLite's `BUILTIN_REF` kernels (TensorFlow 2.22):
 - `kws_ref.py check`: the NumPy model matches TFLite exactly on 1,000 random
   inputs, every layer.
 - `kws.c` native build: matches TFLite on 5,000 random inputs, all 12 outputs.
-- On the core (SRAM memories, LOAD_FMT_WB, with a 32KB + 64KB memory
-  configuration; the Caravel chip's 12KB + 16KB is too small for this model,
-  see docs/caravel_soc.md):
+- On the core with the Caravel chip's memories (16KB + 64KB, 2026-12-22):
   - 4 inferences, all 48 outputs equal to TFLite's;
   - **≈37.4M cycles per inference** (149,714,329 for four): ≈537ms at
     69.6MHz (guaranteed), ≈210ms at 178MHz (typical). A first,
