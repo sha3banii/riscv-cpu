@@ -51,6 +51,18 @@ _design_repair_corners = Variable(
 
 
 @Step.factory.register()
+class SRAMClockCTS(CTS):
+    """OpenROAD.CTS, then a larger buffer on any clock branch that feeds three
+    or more SRAMs (cts_sram.tcl): one missed the slew limit at SS."""
+
+    id = "RiscvCpu.SRAMClockCTS"
+    name = "Clock Tree Synthesis (SRAM branches upsized)"
+
+    def get_script_path(self):
+        return os.path.join(os.path.dirname(__file__), "cts_sram.tcl")
+
+
+@Step.factory.register()
 class AllCornerRepairDesignPostGPL(RepairDesignPostGPL):
     id = "RiscvCpu.AllCornerRepairDesignPostGPL"
     name = "Repair Design (Post-Global Placement, all corners)"

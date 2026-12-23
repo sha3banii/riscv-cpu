@@ -4603,6 +4603,7 @@ Decided with the user: 4 + 16 `CF_SRAM_1024x32` (4KB), so that keyword spotting 
 | `c3` | + hold margin 0.1 → 0.02ns | **13.19ns (75.8MHz)** | 7.45ns | 7 (7% over) |
 
 - `c1`'s worst path was `ret` detection mapped as a chain of or4 cells, the 2026-12-21 finding again.
+- **Correction: `c2` to `c6` miss hold at FF** (`c3` by 0.070ns, `c6` by 0.175ns, mostly SRAM byte masks); an earlier version of this entry and commit 09af720 said `c3` met it. Only `c1` does. Fix below.
 - With the default 0.1ns hold margin, hold repair put 750 delay cells in, some on shared critical wires (2.7ns at SS on the store byte mask) for violations of under 0.1ns. At 0.02ns: 332.
 
 **The macro's LEF has two traps:**
@@ -4610,3 +4611,39 @@ Decided with the user: 4 + 16 `CF_SRAM_1024x32` (4KB), so that keyword spotting 
 - *It has no antenna data,* so the antenna checker skipped every SRAM input. With the smallest standard-cell gate area assumed (0.126um2; the integration guide says inputs load like a minimum gate), `c3` has 12 violating nets that the flow had reported as 0. `make_flow_lef.py` adds that data from now on. **Ask ChipFoundry for the real gate areas before a tapeout.**
 
 **ChipFoundry's precheck** runs from their container (`run_precheck.sh`). On `c1`: top cell, GPIO defines, XOR against the golden wrapper, off-grid, pin labels, spikes, cell names and OpenRAM pass.
+
+**From `c3` to a clean layout** (each found by a check, fixed at its cause):
+
+| Layout | Failed on | Cause and fix |
+|---|---|---|
+| `c4` | 10 antenna nets | `vpwrac`/`vpwrpc` have a port on each side; diodes went to one, the wire to the other, 400um away. `flow.lef` keeps one port. |
+| `c6` | LVS (230 errors, 40 nets) | With the right port kept, the router's wire only abuts the pin's edge. ChipFoundry's LVS accepts that; Magic's extraction from DEF calls it open. The left port is used (overlapped, LVS clean in `c4`). |
+| `c6` | hold, 0.175ns at FF | The SRAM needs 0.6ns hold and repair works from estimated wires. `pnr.sdc` asks for 0.2ns more at the SRAMs' clocks; margin 0.06ns elsewhere. |
+| `c7` | slew, one clock branch, 0.04ns over 1.5ns at SS | A clkbuf_8 feeding three SRAMs. New step `RiscvCpu.SRAMClockCTS` makes it a clkbuf_16. |
+| `c8` | 297 pins over slew at SS | Stricter slew repair (52%) made it worse; stays at 45%. |
+
+**Magic DRC with the SRAM's real GDS** (`REAL=1`): 3,124 reports, all inside the 20 SRAMs, all at places where the vendor's macro alone gives the same report. In mirrored macros 1,122 of them (diff/tap.1) are offset by one 0.15um band: Magic marks the other side of the edge. None of our own shapes are on the diffusion or well layers there. **Ask ChipFoundry to confirm these are waived.**
+
+**Gate-level simulation of the routed netlist** (`bench/gls/run_soc_gls.sh`): CoreMark over Wishbone from three random power-up states, 467,329 cycles like the RTL. Of seven netlists with one xor turned into an or, five fail; the other two are probably not exercised by CoreMark.
+
+**Result: `runs/c9` passes every check** (`c10`, with clock wires limited to 450um, was faster at SS but missed hold by 14ps):
+
+| Check | `c9` |
+|---|---|
+| Setup, core clock | SS +1.008 at 15.0ns → 13.99ns, **71.5MHz guaranteed**; TT +0.704 at 8.0ns → **125MHz typical**, the SRAM's 8.0ns minimum |
+| Hold (0.25ns uncertainty included) | met at all three corners; FF +0.018 core, +0.104 Wishbone |
+| Wishbone setup, 25ns | SS +7.28ns |
+| Slew / load, library limits | 0 pins at all three corners |
+| LVS, KLayout DRC, route DRC, antenna, power grid | 0 (antenna with the assumed SRAM gate areas) |
+| Magic DRC | 3,124 reports, all matching the vendor's macro alone |
+| ChipFoundry's precheck | 14/14 |
+| Gate-level CoreMark | passes from 3 power-up states |
+| Full-chip Caravel simulation (`soc_smoke`, RTL) | passes |
+
+The hold repair cost speed: `c4` reached 12.9ns at SS but failed hold. Faster needs less skew between the SRAMs' clocks and the registers that drive them.
+
+OpenLane still exits with an error on this run: it counts setup at the 6ns layout clock (tighter than the target on purpose) and Magic's false overlaps from the LEF obstruction. The checks above replace those two.
+
+**Open before a tapeout:** ChipFoundry's real SRAM gate areas; their confirmation of the macro's Magic DRC reports; gate-level simulation covers function only (no delays).
+
+`asic/core_sram/config.json` (the old core-only OpenRAM layout) no longer matches the RTL and is kept for reference only.

@@ -67,3 +67,4 @@ set_output_delay -min 1.37 -clock [get_clocks {wb_clk_i}] [get_ports {wbs_ack_o}
 
 # Debug outputs from the core domain, sampled by software: not timed.
 set_false_path -from [get_clocks user_clock2] -to [get_ports {la_data_out[*] io_out[*]}]
+set_clock_uncertainty -hold 0.45 [get_pins *u_macro/CLKin]

@@ -54,6 +54,6 @@ corner ff ff_n40C_1v95 ff_195V_n40C min "8.0" &
 wait
 for c in tt ss ff; do awk '/^=== worst/{exit} /^===|^--|MET|VIOLATED|^max_delay|^min_delay|rror/' "$out/$c.rpt"
   l=$(sed -n '/=== library limits/,$p' "$out/$c.rpt" | grep VIOLATED || true)
-  echo "$c over library limits: $(grep -vc u_macro <<< "$l" || true) standard-cell pins, $(grep -c u_macro <<< "$l" || true) SRAM pins"
+  echo "$c over library limits: $(grep VIOLATED <<< "$l" | grep -vc u_macro || true) standard-cell pins, $(grep -c u_macro <<< "$l" || true) SRAM pins"
   grep -v u_macro <<< "$l" | head -8 || true
 done

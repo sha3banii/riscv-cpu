@@ -328,3 +328,13 @@ Fmax (ASIC):    ≈178MHz typical (TT), ≈69.6MHz guaranteed (SS); both SRAM-li
 Signoff:        **LVS clean; KLayout DRC 0; route DRC 0; Magic DRC (GDS) 0 outside the SRAM macro; antenna 0; 0 standard-cell slew/cap/fanout violations vs library limits at TT/SS/FF; hold met at all corners.**
 Area:           die 900×900µm = 0.810mm²; standard cells 296,727µm².
 Notes:          RiscvCpu.DetailedRoutingAntennaRepair (asic/flow plugin). design-notes.md 2026-12-20 ("post-route antenna repair").
+
+## Milestone: Caravel chip on ChipFoundry's SRAM, all checks clean — 2026-12-23
+Layout:         asic/caravel_wrapper runs/c9: the RV32IM core with 16KB instruction + 64KB data memory (20 x CF_SRAM_1024x32) in Caravel's 2.92 x 3.52mm user area.
+Correctness:    450/450 random programs match Sail; CoreMark over Wishbone 467,329 cycles in RTL and in the routed gate-level netlist; keyword spotting on the 16KB+64KB memories bit-exact (4 inferences, 37.4M cycles each, RTL simulation).
+CoreMark/MHz:   2.140 (467,329 cycles for one iteration, core cycles from reset release to done).
+Fmax (ASIC):    **125MHz typical (TT, limited by the SRAM's 8.0ns minimum)**, **71.5MHz guaranteed (SS)**. The earlier OpenRAM chip layout w4 was 133 / 66.7MHz with 28KB, but ChipFoundry rejects that macro.
+CoreMark/s:     ≈267 typical / ≈153 guaranteed.
+Area:           standard cells 0.494mm², SRAMs 2.380mm², in a 10.28mm² user area.
+Signoff:        LVS, KLayout DRC, route DRC, antenna, power grid 0; hold met and 0 slew/load violations at TT/SS/FF; ChipFoundry precheck 14/14. Magic DRC reports only inside the vendor's SRAM (same as the macro alone).
+Notes:          Antenna uses assumed SRAM gate areas (the vendor gives none). design-notes.md 2026-12-22.

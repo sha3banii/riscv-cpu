@@ -57,7 +57,7 @@ set n 0
 set f [open $out/drc.rpt w]
 foreach {why boxes} [drc listall why] {
   puts \$f "[llength \$boxes] \$why"
-  foreach b [lrange \$boxes 0 20] { puts \$f "   \$b" }
+  foreach b [lrange \$boxes 0 ${MAXBOX:-20}] { puts \$f "   \$b" }
   incr n [llength \$boxes]
 }
 puts \$f "COUNT \$n"; close \$f
