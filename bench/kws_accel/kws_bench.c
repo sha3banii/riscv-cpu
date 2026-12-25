@@ -206,17 +206,22 @@ static void infer(const int8_t *x, int8_t *y) {
 #ifdef SELFTEST
 // Stand-alone program (tb_kws_soc.sv, or the chip): TFLite's 4 self-check
 // vectors, result and halt word as in ../kws/kws.c.
+#ifndef TESTS
+#define TESTS N_TESTS
+#endif
+// Own symbol: asic/power times an inference by the PC entering it.
+__attribute__((noinline)) void infer_entry(const int8_t *x, int8_t *y) { infer(x, y); }
 int main(void) {
     static int16_t x[245];
     int8_t y[12];
     int32_t bad = 0;
-    for (int t = 0; t < N_TESTS; t++) {
+    for (int t = 0; t < TESTS; t++) {
         for (int i = 0; i < 490; i++) ((int8_t *)x)[i] = test_x[t * 490 + i];
-        infer((int8_t *)x, y);
+        infer_entry((int8_t *)x, y);
         for (int i = 0; i < 12; i++) bad += y[i] != test_y[t * 12 + i];
     }
     REPORT[0] = bad;
-    REPORT[1] = N_TESTS;
+    REPORT[1] = TESTS;
     HALT = bad ? 0xBAADC0DEu : 0xC001C0DEu;
     for (;;) {}
 }
