@@ -60,10 +60,10 @@ static uint32_t pooled_w[NCH / 4], logits_w[3];
     {CTRL(0, single, last, 0, k, oc, yzp), A(in), A(st), A(out), 0, (npx) | (oc) << 16, 0, 0}
 #define DWCONV(in, st, out, yzp) \
     {CTRL(1, 0, 0, 0, 9, NCH, yzp), A(in), A(st), A(out), NCH | (5 * NCH) << 16, \
-     NPIX | NCH << 16, 4 | 24 << 8 | 4 << 16 | 24 << 24, 2 | 2 << 8 | 1 << 16}
+     (5 * NCH) | NCH << 16, 4 | 24 << 8 | 4 << 16 | 24 << 24, 2 | 2 << 8 | 1 << 16}
 #define AVGPOOL(in, st, out) \
     {CTRL(1, 0, 0, 1, 16, NCH, 0), A(in), A(st), A(out), NCH | (5 * NCH) << 16, \
-     1 | NCH << 16, 4 | 24 << 8, 4 | 24 << 8}
+     NCH | NCH << 16, 4 | 24 << 8, 4 | 24 << 8}
 
 static const uint32_t net[11][8] = {
     MATMUL(buf_b, st_c1, buf_a, NPIX, 10, NCH, C1_YZP, 0, 0),

@@ -46,7 +46,7 @@ module tb_kws_accel #(
         busy <= busy + 1;
         if (`ACC.gnt) port <= port + 1;
         if (`ACC.core_req_i && `ACC.req_v) blocked <= blocked + 1;
-        if (`ACC.mem_re_o && `ACC.req_tag.mac) macs <= macs + (`ACC.c_dw ? 4 : 4*(64'(`ACC.nr) + 1));
+        if (`ACC.mem_re_o && `ACC.req_tag.mac) macs <= macs + 4*(`ACC.c_dw ? 64'($countones(`ACC.req_tag.rv)) : 64'(`ACC.req_tag.nr) + 1);
       end
     end
   end

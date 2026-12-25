@@ -98,7 +98,7 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
   int res_a [$], res_v [$];
   task automatic make_op(int d, bit last);
     bit dw, single, rew, pad;
-    int k, ncg, oc, npx, yzp, in, st, out, opitch, ipitch, irow, w, h, nx, ny, kw, kh, sz, p, e, m, b, acc, q, sp;
+    int k, ncg, oc, npx, yzp, in, st, out, opitch, ipitch, irow, w, h, nx, ny, kw, kh, sz, p, e, m, b, acc, q, sp, orow;
     dw = rnd(0, 1) == 1; single = rnd(0, 3) == 0; rew = 0; pad = 0;
     yzp = rnd(0, 2) == 0 ? -128 : rnd(-128, 127);
     ncg = rnd(1, dw ? 5 : 8); oc = 4*ncg;
@@ -114,7 +114,7 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
       end else begin
         pad = rnd(0, 1) == 1;
         kw = pad ? 3 : rnd(1, 4); kh = pad ? 3 : rnd(kw == 1 ? 2 : 1, 4);
-        w = rnd(pad ? 2 : kw, 7); h = rnd(pad ? 2 : kh, 8);
+        w = rnd(pad ? 2 : kw, 7); h = rnd(pad ? 2 : kh, 12);
         nx = pad ? w : w - kw + 1; ny = pad ? h : h - kh + 1;
         k = kw*kh; rew = rnd(0, 3) == 0;
       end
@@ -124,13 +124,14 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
     end
     opitch = oc + 4*rnd(0, 2);
     st = alloc(dw ? (rew ? 1 : ncg)*(8 + k)*4 : oc*(2 + k)*4);
-    out = alloc(npx*opitch);
+    orow = nx*opitch + 4*rnd(0, 2);     // depthwise: output rows may have gaps
+    out = alloc(dw ? ny*orow : npx*opitch);
     img[d/4]   = {8'($urandom), 8'(yzp), 8'(ncg - 1), 4'(k - 1), rew, last, single, dw};
     img[d/4+1] = {16'($urandom), 16'(in)};      // upper halves are ignored
     img[d/4+2] = {16'($urandom), 16'(st)};
     img[d/4+3] = {16'($urandom), 16'(out)};
     img[d/4+4] = {16'(irow), 16'(ipitch)};
-    img[d/4+5] = {16'(opitch), 16'(npx)};
+    img[d/4+5] = {16'(opitch), dw ? 16'(orow) : 16'(npx)};
     img[d/4+6] = {8'(ny - 1), 8'(nx - 1), 8'(h - 1), 8'(w - 1)};
     img[d/4+7] = {15'b0, pad, 8'(kh - 1), 8'(kw - 1)};
     // Parameters (weights are the image's random bytes already).
@@ -166,9 +167,9 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
       acc += b;
       q = requant(acc, m, e, single, yzp);
       if (!single && e != 0 && (srdhm(acc, m) & ((1 << e) - 1)) == (1 << (e-1))) ntie++;
-      res_a.push_back(out + p*opitch + c); res_v.push_back(q);
+      res_a.push_back(dw ? out + (p/nx)*orow + (p%nx)*opitch + c : out + p*opitch + c); res_v.push_back(q);
     end
-    prev_out = out; prev_len = npx*opitch;
+    prev_out = out; prev_len = dw ? ny*orow : npx*opitch;
     nops++;
   endtask
 

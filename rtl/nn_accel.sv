@@ -16,9 +16,12 @@
 //              buffer, and every weight word (4 weights) goes to all 4 rows:
 //              16 MACs per cycle.
 //   DEPTHWISE  out[p][c] = rq(bias[c] + sum_t (in[p+t][c] + 128) * w[t][c])
-//              Depthwise convolution (stride 1) and average pooling. 4
-//              channels at a time: the weights sit in the buffer, the inputs
-//              stream, and row r uses only its lane r: 4 MACs per cycle.
+//              Depthwise convolution (stride 1) and average pooling. The
+//              weights sit in the buffer (a copy per row) and the inputs
+//              stream. Row r computes output pixel (ox, oy + r), lane l
+//              channel l, so an input word (4 channels) serves up to 4
+//              output pixels, each with its own weight: up to 16 MACs per
+//              cycle, 12 for a 3-high kernel.
 //
 // Start: the core stores {16'hACCE, descriptor address} to DOORBELL; end: the
 // accelerator writes 0 there. The store is observed, not decoded, so it also
@@ -31,7 +34,8 @@
 //      [15:8] output channels/4 - 1   [23:16] output zero point (signed)
 //   1  input address     2  stream address     3  output address
 //   4  [15:0] bytes per input pixel, [31:16] per input row   (depthwise)
-//   5  [15:0] output pixels, [31:16] bytes per output pixel
+//   5  [15:0] output pixels (matmul) or bytes per output row (depthwise),
+//      [31:16] bytes per output pixel
 //   6  [7:0] input width-1, [15:8] input height-1,
 //      [23:16] output width-1, [31:24] output height-1       (depthwise)
 //   7  [7:0] kernel width-1, [15:8] kernel height-1, [16] pad by 1 (depthwise)
@@ -81,7 +85,7 @@ module nn_accel #(
   logic [7:0]  c_ncgm1;
   logic signed [7:0] c_yzp;
   logic [15:2] c_in, c_stream, c_out;
-  logic [15:0] c_ipitch, c_irow, c_npx, c_opitch;
+  logic [15:0] c_ipitch, c_irow, c_npx, c_opitch;   // c_npx: also the output row pitch
   logic [7:0]  c_wm1, c_hm1, c_nxm1, c_nym1, c_kwm1, c_khm1;
   logic        c_pad;
 
@@ -97,17 +101,19 @@ module nn_accel #(
     logic [1:0] nr;      // active rows - 1 (with last)
     logic [1:0] sel;
     logic [3:0] idx;
+    logic [3:0] rv;      // rows that use this word (depthwise)
   } tag_t;
 
   logic        req_v, req_we;
   logic [15:2] req_addr;
   logic [31:0] req_wdata;
   tag_t        req_tag;
+  /* verilator lint_off UNUSEDSIGNAL */
   tag_t        t1, t2;       // t2: the word is on mem_rdata_i
-  logic [2:0]  rq_cnt;       // cycles until the requantizer can take 4 more
+  /* verilator lint_on UNUSEDSIGNAL */
 
   logic gnt, slot_free;
-  assign gnt       = req_v && !core_req_i && !(req_tag.last && rq_cnt != 0);
+  assign gnt       = req_v && !core_req_i;
   assign slot_free = !req_v || gnt;
   assign mem_re_o    = gnt && !req_we;
   assign mem_we_o    = gnt && req_we;
@@ -128,23 +134,30 @@ module nn_accel #(
   logic [1:0]  ch;                      // channel within the group (matmul)
   logic [15:0] px_left;
   logic [1:0]  nr;                      // rows in this pixel group - 1
-  assign nr = (px_left >= 16'd4) ? 2'd3 : 2'(px_left[1:0] - 2'd1);
 
-  // Depthwise position: output pixel (ox, oy), tap (kx, ky), and the input
-  // pixel (ix, iy) under it. Addresses only ever step forward: tap, start of
+  // Depthwise position: output pixels (ox, oy..oy+nr), tap (kx, ky) as seen
+  // from pixel oy (row r sees ky - r), and the input pixel (ix, iy) under it. Addresses only ever step forward: tap, start of
   // the kernel row, start of the pixel, start of the output row.
   logic [7:0]  ox, oy, kx, ky, ix, iy, ix0, iy0;
   logic [15:0] a_tap, a_krow, a_px, a_line, a_grp;
   logic [3:0]  w_tap, w_krow;           // weight word (modulo 16)
-  logic [1:0]  slot;                    // output word buffer entry
+  logic [7:0]  oy_left;                 // output rows after this one
   logic        pad_l, pad_t;            // first column / row of a padded map
   assign pad_l = c_pad && ox == 0;
   assign pad_t = c_pad && oy == 0;
+  logic [15:0] a_line_nxt;
+  assign a_line_nxt = a_line + (c_irow << 2) - (pad_t ? c_irow : 16'd0);
 
-  // Outstanding output words: set when the read completing them is issued,
-  // cleared when the word leaves for memory.
-  logic [3:0] obusy, oready;
+  assign oy_left = c_nym1 - oy;
+  assign nr = c_dw ? ((oy_left >= 8'd3)  ? 2'd3 : oy_left[1:0])
+                   : ((px_left >= 16'd4) ? 2'd3 : 2'(px_left[1:0] - 2'd1));
+
+  // Output words: opend from their first result entering the requantizer until
+  // they leave for memory, oready once complete.
+  logic [3:0] opend, oready;
   logic [1:0] wptr;
+  logic       last_ok;                  // the next set of accumulators has a place to go
+  logic       results_done;             // every result so far has left for memory
 
   logic        gen_v;
   logic [15:2] gen_addr;
@@ -152,8 +165,8 @@ module nn_accel #(
   logic        take_wr, take_rd, dn_wr;
   logic        kx_end, ky_end, px_end;
   assign kx_end = kx == c_kwm1 || ix == c_wm1;
-  assign ky_end = ky == c_khm1 || iy == c_hm1;
-  assign px_end = ox == c_nxm1 && oy == c_nym1;
+  assign ky_end = ky == c_khm1 + 8'(nr) || iy == c_hm1;
+  assign px_end = ox == c_nxm1 && oy_left <= 8'd3;
 
   always_comb begin
     gen_v       = 1'b0;
@@ -171,8 +184,7 @@ module nn_accel #(
         gen_tag.mac   = 1'b1;
         gen_tag.first = k == 0;
         gen_tag.last  = k == c_km1;
-        // Channel 0 of a group must not finish into words still unwritten.
-        gen_v = !(gen_tag.last && ch == 0 && obusy != 0);
+        gen_v = !gen_tag.last || last_ok;
       end
       S_DW_PAR: begin
         gen_v = 1'b1; gen_tag.para = !k[0]; gen_tag.parm = k[0]; gen_tag.sel = k[2:1];
@@ -184,11 +196,9 @@ module nn_accel #(
         gen_tag.idx   = w_tap;
         gen_tag.first = a_tap == a_px;
         gen_tag.last  = kx_end && ky_end;
-        gen_tag.sel   = slot;
-        gen_tag.nr    = 2'd3;
-        // Never blocks today (at most 3 of the 4 slots are in flight); kept so
-        // that a longer pipeline stays safe.
-        gen_v = !(gen_tag.last && obusy[slot]);
+        for (int r = 0; r < 4; r++)
+          gen_tag.rv[r] = 2'(r) <= nr && ky >= 8'(r) && ky - 8'(r) <= c_khm1;
+        gen_v = !gen_tag.last || last_ok;
       end
       default: ;
     endcase
@@ -205,13 +215,10 @@ module nn_accel #(
       req_v <= 1'b0;
       t1    <= '0;
       t2    <= '0;
-      rq_cnt <= 3'd0;
     end else begin
       if (slot_free) req_v <= take_wr || take_rd || dn_wr;
       t1 <= mem_re_o ? req_tag : '0;
       t2 <= t1;
-      if (gnt && req_tag.last)  rq_cnt <= {req_tag.nr, 1'b1};   // 2 cycles a row
-      else if (rq_cnt != 0)     rq_cnt <= rq_cnt - 3'd1;
     end
     if (slot_free) begin
       req_we    <= take_wr || dn_wr;
@@ -242,7 +249,6 @@ module nn_accel #(
           row     <= 2'd0;
           ch      <= 2'd0;
           ncg     <= 8'd0;
-          slot    <= 2'd0;
           iptr    <= c_in;
           sptr    <= c_stream;
           px_left <= c_npx;
@@ -316,7 +322,6 @@ module nn_accel #(
             w_tap  <= w_krow + 4'(c_kwm1 + 8'd1);
             w_krow <= w_krow + 4'(c_kwm1 + 8'd1);
           end else begin
-            slot <= slot + 2'd1;
             if (ox != c_nxm1) begin
               // Next column. From a padded first column, the kernel still
               // starts at input column 0 (now with all its columns).
@@ -332,19 +337,20 @@ module nn_accel #(
               w_tap  <= pad_t ? 4'(c_kwm1 + 8'd1) : 4'd0;
               w_krow <= pad_t ? 4'(c_kwm1 + 8'd1) : 4'd0;
             end else if (!px_end) begin
-              // Next output row, first column.
+              // Next 4 output rows, first column. From a padded first row the
+              // input window moves 3 rows: it started at row 0, not -1.
               ox     <= 8'd0;
-              oy     <= oy + 8'd1;
+              oy     <= oy + 8'd4;
               kx     <= {7'b0, c_pad};
               ky     <= 8'd0;
               ix0    <= 8'd0;
               ix     <= 8'd0;
-              iy0    <= pad_t ? iy0 : iy0 + 8'd1;
-              iy     <= pad_t ? iy0 : iy0 + 8'd1;
-              a_line <= pad_t ? a_line : a_line + c_irow;
-              a_px   <= pad_t ? a_line : a_line + c_irow;
-              a_krow <= pad_t ? a_line : a_line + c_irow;
-              a_tap  <= pad_t ? a_line : a_line + c_irow;
+              iy0    <= iy0 + (pad_t ? 8'd3 : 8'd4);
+              iy     <= iy0 + (pad_t ? 8'd3 : 8'd4);
+              a_line <= a_line_nxt;
+              a_px   <= a_line_nxt;
+              a_krow <= a_line_nxt;
+              a_tap  <= a_line_nxt;
               w_tap  <= {3'b0, c_pad};
               w_krow <= {3'b0, c_pad};
             end else begin
@@ -355,12 +361,12 @@ module nn_accel #(
           end
         end
         // The parameter registers are in use until the group is finished.
-        S_DW_GAP: if (obusy == 0) begin
+        S_DW_GAP: if (results_done) begin
           if (c_rewind) sptr <= c_stream;
           state <= S_DW_PAR;
         end
 
-        S_DRAIN: if (obusy == 0) begin
+        S_DRAIN: if (results_done) begin
           k     <= 4'd0;
           state <= c_last ? S_DONE : S_DESC;
         end
@@ -396,9 +402,13 @@ module nn_accel #(
   logic [31:0] obm  [4][16];
   logic [31:0] bufq [4];
   for (genvar r = 0; r < 4; r++) begin : g_buf
+    logic [3:0] rdx;
+    assign rdx = c_dw ? t1.idx - 4'(r * (32'(c_kwm1[3:0]) + 1)) : t1.idx;
     always_ff @(posedge clk_i) begin
       if (t2.bufw && (c_dw || t2.sel == 2'(r))) obm[r][t2.idx] <= mem_rdata_i;
-      if (t1.mac) bufq[r] <= obm[r][t1.idx];
+      // Depthwise: row r is r output pixels further down, so its weight is r
+      // kernel rows further up; 0 where its kernel does not reach.
+      if (t1.mac) bufq[r] <= (c_dw && !t1.rv[r]) ? 32'b0 : obm[r][rdx];
     end
   end
 
@@ -416,26 +426,24 @@ module nn_accel #(
 
   // ---- 4 x 4 multipliers, adder trees, accumulators --------------------
   // Memory byte times buffer byte, signed. Depthwise: the memory byte is the
-  // input plus 128 (its zero point is -128), 0..255, on the diagonal only.
-  logic signed [17:0] psum_d [4], psum [4];
-  logic signed [23:0] acc [4], hold [4];
+  // input plus 128 (its zero point is -128), 0..255, and every lane has its own
+  // accumulator. Matmul: a row's 4 products go to its accumulator 0.
+  // Accumulators and hold are indexed {row, lane}.
+  logic signed [17:0] psum_d [16], psum [16];
+  logic signed [23:0] acc [16], hold [16];
   for (genvar r = 0; r < 4; r++) begin : g_row
     logic signed [16:0] p [4];
     for (genvar l = 0; l < 4; l++) begin : g_lane
-      logic signed [7:0] a, b;
-      assign a = mem_rdata_i[8*l +: 8];
+      logic signed [8:0] a;
+      logic signed [7:0] b;
+      assign a = {!c_dw && mem_rdata_i[8*l + 7], c_dw ^ mem_rdata_i[8*l + 7], mem_rdata_i[8*l +: 7]};
       assign b = bufq[r][8*l +: 8];
-      if (l == r) begin : g_diag
-        logic signed [8:0] a9;
-        assign a9   = c_dw ? {1'b0, ~a[7], a[6:0]} : {a[7], a};
-        assign p[l] = 17'(a9 * b);
-      end else begin : g_off
-        logic signed [7:0] ag;
-        assign ag   = c_dw ? 8'sd0 : a;
-        assign p[l] = 17'(ag * b);
+      assign p[l] = 17'(a * b);
+      if (l != 0) begin : g_own
+        assign psum_d[4*r + l] = 18'(p[l]);
       end
     end
-    assign psum_d[r] = 18'(p[0]) + 18'(p[1]) + 18'(p[2]) + 18'(p[3]);
+    assign psum_d[4*r] = c_dw ? 18'(p[0]) : 18'(p[0]) + 18'(p[1]) + 18'(p[2]) + 18'(p[3]);
   end
 
   typedef struct packed {
@@ -455,36 +463,58 @@ module nn_accel #(
     end
     m2_nr  <= m1.nr;
     m2_sel <= m1.sel;
-    for (int r = 0; r < 4; r++) begin
-      if (t2.mac) psum[r] <= psum_d[r];
+    for (int i = 0; i < 16; i++) if (c_dw || i % 4 == 0) begin
+      if (t2.mac) psum[i] <= psum_d[i];
       if (m1.mac)
-        acc[r] <= (m1.first ? p_bias[c_dw ? 2'(r) : m1.sel] : acc[r]) + 24'(psum[r]);
-      if (m2_last) hold[r] <= acc[r];
+        acc[i] <= (m1.first ? p_bias[c_dw ? 2'(i % 4) : m1.sel] : acc[i]) + 24'(psum[i]);
+      if (m2_last) hold[i] <= acc[i];
     end
   end
 
-  // ---- Requantize: one result every two cycles -------------------------
+  // ---- Requantize: one result per cycle --------------------------------
   // q = rdivpot(round(hold * mul / 2^31), shift) + zero point, clamped.
   // round() is to nearest, ties up (= gemmlowp's doubling high multiply for a
   // positive multiplier); rdivpot() to nearest, ties away from zero. With
   // `single` (TFLite's fully-connected layer) one rounding: the first step
   // truncates and the second rounds ties up, which is exact, since nested
-  // floors compose (with shift 0 there is no second step: the first rounds). The 24 x 31 multiply takes two cycles, low half first.
-  logic       rq_on, rq_hi;
-  logic [1:0] rq_r, rq_nr, rq_sel, rq_p;
-  assign rq_p = c_dw ? rq_r : rq_sel;      // parameter set
+  // floors compose (with shift 0 there is no second step: the first rounds).
+  // The 24 x 31 multiply is two half products, added in the next cycle.
+  //
+  // Results leave hold in order {row, lane}: all of a row's 4 channels
+  // (depthwise), or one channel per set (matmul). A row's first result waits
+  // until the row's previous output word has left for memory.
+  logic       rq_on, rq_go;
+  logic [1:0] rq_r, rq_l, rq_nr, rq_sel, rq_ln;
+  logic [4:0] rq_rem;                      // results still in hold
+  assign rq_ln = c_dw ? rq_l : rq_sel;     // channel: parameter set, output byte
+  assign rq_on = rq_rem != 0;
+  assign rq_go = rq_on && !(rq_ln == 2'd0 && opend[rq_r]);
+
+  // A new set lands in hold 6 cycles or more after its last read is issued,
+  // so it may be issued once at most 6 results are left that cannot be held
+  // up: those of rows whose output words are free.
+  logic last_fly;                          // a set is on its way to hold
+  logic rows_free;
+  always_comb begin
+    rows_free = 1'b1;
+    for (int r = 0; r < 4; r++)
+      if (opend[r] && 2'(r) <= rq_nr && (2'(r) > rq_r || (2'(r) == rq_r && rq_ln == 2'd0)))
+        rows_free = 1'b0;
+  end
+  assign last_ok      = !last_fly && (!rq_on || (rq_rem <= 5'd6 && rows_free));
+  assign results_done = !last_fly && !rq_on && opend == 0;
+
   typedef struct packed {
-    logic       v, hi;
+    logic       v;
     logic [1:0] word, lane;                // output word buffer position
-    logic       fin;                       // completes that word
     logic [3:0] shr;
   } qtag_t;
   /* verilator lint_off UNUSEDSIGNAL */   // q3's shift
   qtag_t q0, q1, q2, q3;
   /* verilator lint_on UNUSEDSIGNAL */
   logic signed [23:0] qa;
-  logic signed [16:0] qm;
-  logic signed [40:0] qp, qlo;
+  logic        [30:0] qm;
+  logic signed [40:0] qlo, qhi;
   logic signed [23:0] qv;
 
   /* verilator lint_off UNUSEDSIGNAL */
@@ -492,7 +522,7 @@ module nn_accel #(
   /* verilator lint_on UNUSEDSIGNAL */
   logic q1_half;                           // the first step rounds
   assign q1_half = !c_single || q1.shr == 0;
-  assign q_full = 58'(qlo) + (58'(qp) <<< 16) + (q1_half ? 58'sd1 <<< 30 : 58'sd0);
+  assign q_full = 58'(qlo) + (58'(qhi) <<< 16) + (q1_half ? 58'sd1 <<< 30 : 58'sd0);
 
   logic signed [24:0] q_rnd, q_shd, q_zp;   // q_shd: registered
   logic [7:0] q_byte;
@@ -505,86 +535,92 @@ module nn_accel #(
 
   always_ff @(posedge clk_i) begin
     if (!rst_ni) begin
-      rq_on <= 1'b0;
-      q0    <= '0;
-      q1    <= '0;
-      q2    <= '0;
-      q3    <= '0;
+      rq_rem   <= 5'd0;
+      last_fly <= 1'b0;
+      q0 <= '0;
+      q1 <= '0;
+      q2 <= '0;
+      q3 <= '0;
     end else begin
-      if (m2_last) begin
-        rq_on <= 1'b1;
-      end else if (rq_on && rq_hi && rq_r == rq_nr) begin
-        rq_on <= 1'b0;
-      end
-      q0 <= {rq_on, rq_hi,
-             c_dw ? rq_sel : rq_r, c_dw ? rq_r : rq_sel,   // word, lane
-             (c_dw ? rq_r : rq_sel) == 2'd3, p_shr[rq_p]};  // fin, shr
+      if (m2_last)    rq_rem <= c_dw ? {1'b0, m2_nr, 2'b0} + 5'd4 : 5'(m2_nr) + 5'd1;
+      else if (rq_go) rq_rem <= rq_rem - 5'd1;
+      if (take_rd && gen_tag.last) last_fly <= 1'b1;
+      else if (m2_last)            last_fly <= 1'b0;
+      q0 <= {rq_go, rq_r, rq_ln, p_shr[rq_ln]};
       q1 <= q0;
       q2 <= q1;
       q3 <= q2;
     end
     if (m2_last) begin
       rq_r   <= 2'd0;
-      rq_hi  <= 1'b0;
+      rq_l   <= 2'd0;
       rq_nr  <= m2_nr;
       rq_sel <= m2_sel;
-    end else if (rq_on) begin
-      rq_hi <= !rq_hi;
-      if (rq_hi) rq_r <= rq_r + 2'd1;
+    end else if (rq_go) begin
+      rq_l <= rq_l + 2'd1;
+      if (!c_dw || rq_l == 2'd3) rq_r <= rq_r + 2'd1;
     end
-    qa <= hold[rq_r];
-    qm <= rq_hi ? {2'b0, p_mul[rq_p][30:16]} : {1'b0, p_mul[rq_p][15:0]};
-    qp <= 41'(qa * qm);
-    if (!q1.hi) qlo <= qp;                 // low half done
-    if (q1.hi)  qv  <= q_full[54:31];
+    qa    <= hold[{rq_r, c_dw ? rq_l : 2'd0}];
+    qm    <= p_mul[rq_ln];
+    qlo   <= 41'(qa * $signed({1'b0, qm[15:0]}));
+    qhi   <= 41'(qa * $signed({2'b0, qm[30:16]}));
+    qv    <= q_full[54:31];
     q_shd <= q_rnd >>> q2.shr;
-    if (q3.v && q3.hi) obuf[q3.word][8*q3.lane +: 8] <= q_byte;
+    if (q3.v) obuf[q3.word][8*q3.lane +: 8] <= q_byte;
   end
 
   // ---- Output words and their addresses --------------------------------
   // The writer runs behind the sequencer, so it keeps its own counters.
-  // Order: matmul: the group's rows, then channel groups, then pixel groups;
-  // depthwise: pixels, then channel groups.
-  logic [15:0] wch, wgrp, w_left, w_n;
-  logic [7:0]  w_cg;
-  logic        w_inner_end;
-  assign w_inner_end = c_dw ? (w_n == c_npx - 16'd1)
-                            : (w_n[1:0] == 2'd3 || w_n == w_left - 16'd1);
+  // Order: a group's rows; then matmul: channel groups, pixel groups;
+  // depthwise: columns, groups of 4 output rows, channel groups.
+  logic [15:0] wg, wl, wch;                // starts of the enclosing loops
+  logic [15:0] w_left;                     // rows left, this group's included
+  logic [7:0]  w_cnt;                      // channel group or column
+  logic        w_gend, w_cend;
+  logic [15:0] w_pitch;
+  assign w_pitch = c_dw ? c_npx : c_opitch;
+  assign w_gend  = wptr == 2'd3 || 16'(wptr) == w_left - 16'd1;
+  assign w_cend  = w_cnt == (c_dw ? c_nxm1 : c_ncgm1);
   always_ff @(posedge clk_i) begin
     if (!rst_ni || state == S_START) begin
-      obusy  <= 4'b0;
+      opend  <= 4'b0;
       oready <= 4'b0;
       wptr   <= 2'd0;
       waddr  <= {c_out, 2'b0};
-      wch    <= {c_out, 2'b0};
-      wgrp   <= {c_out, 2'b0};
-      w_left <= c_npx;
-      w_n    <= 16'd0;
-      w_cg   <= 8'd0;
+      wg     <= {c_out, 2'b0};             // this group of rows
+      wl     <= {c_out, 2'b0};             // this line of groups
+      wch    <= {c_out, 2'b0};             // this channel group (depthwise)
+      w_left <= c_dw ? 16'(c_nym1) + 16'd1 : c_npx;
+      w_cnt  <= 8'd0;
     end else begin
-      if (take_rd && gen_tag.last) begin
-        if (c_dw)          obusy[slot] <= 1'b1;
-        else if (&ch) for (int r = 0; r < 4; r++) if (2'(r) <= nr) obusy[r] <= 1'b1;
-      end
-      if (q3.v && q3.hi && q3.fin) oready[q3.word] <= 1'b1;
+      if (rq_go && rq_ln == 2'd0) opend[rq_r] <= 1'b1;
+      if (q3.v && q3.lane == 2'd3) oready[q3.word] <= 1'b1;
       if (take_wr) begin
-        obusy[wptr]  <= 1'b0;
+        opend[wptr]  <= 1'b0;
         oready[wptr] <= 1'b0;
-        wptr <= (!c_dw && w_inner_end) ? 2'd0 : wptr + 2'd1;
-        if (!w_inner_end) begin
-          w_n   <= w_n + 16'd1;
-          waddr <= waddr + c_opitch;
+        if (!w_gend) begin
+          wptr  <= wptr + 2'd1;
+          waddr <= waddr + w_pitch;
         end else begin
-          w_n   <= 16'd0;
-          w_cg  <= w_cg + 8'd1;
-          wch   <= wch + 16'd4;
-          waddr <= wch + 16'd4;
-          if (!c_dw && w_cg == c_ncgm1) begin
-            w_cg   <= 8'd0;
-            w_left <= w_left - 16'd4;
-            wgrp   <= wgrp + (c_opitch << 2);
-            wch    <= wgrp + (c_opitch << 2);
-            waddr  <= wgrp + (c_opitch << 2);
+          wptr <= 2'd0;
+          if (!w_cend) begin
+            w_cnt <= w_cnt + 8'd1;
+            wg    <= wg + (c_dw ? c_opitch : 16'd4);
+            waddr <= wg + (c_dw ? c_opitch : 16'd4);
+          end else begin
+            w_cnt <= 8'd0;
+            if (c_dw && w_left <= 16'd4) begin
+              w_left <= 16'(c_nym1) + 16'd1;
+              wch    <= wch + 16'd4;
+              wl     <= wch + 16'd4;
+              wg     <= wch + 16'd4;
+              waddr  <= wch + 16'd4;
+            end else begin
+              w_left <= w_left - 16'd4;
+              wl     <= wl + (w_pitch << 2);
+              wg     <= wl + (w_pitch << 2);
+              waddr  <= wl + (w_pitch << 2);
+            end
           end
         end
       end
@@ -595,9 +631,9 @@ module nn_accel #(
   always @(posedge clk_i) if (rst_ni) begin
     if (state == S_START && (c_km1 == 0 || c_npx == 0))
       $error("nn_accel: descriptor with K < 2 or no pixels");
-    if (m2_last && rq_on && !(rq_hi && rq_r == rq_nr))
+    if (m2_last && !(rq_rem == 0 || (rq_rem == 5'd1 && rq_go)))
       $error("nn_accel: accumulators overwritten before requantization");
-    if (q3.v && q3.hi && oready[q3.word])
+    if (q3.v && oready[q3.word])
       $error("nn_accel: output word overwritten before it was written");
     if (go && state != S_IDLE)
       $error("nn_accel: doorbell while busy (ignored)");
