@@ -74,7 +74,10 @@ module core_pipelined #(
     // the m_* port on the management clock.
     parameter bit USE_SRAM_IMEM = 1'b0,
     parameter int IMEM_BANKS = 4,    // 16KB (Caravel: see docs/caravel_soc.md)
-    parameter int DMEM_BANKS = 16    // 64KB
+    parameter int DMEM_BANKS = 16,   // 64KB
+    // The neural-network accelerator (nn_accel) on the data memory's port:
+    // USE_SRAM_DMEM with 16 banks only. docs/nn_accel.md.
+    parameter bit ACCEL = 1'b0
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -381,6 +384,38 @@ module core_pipelined #(
     if (USE_SRAM_DMEM) begin : gen_dmem_sram
       // The banks register the raw word at the MEM/WB edge themselves:
       // dmem_word_wb is the WB-stage word (g_fmt_wb uses it directly).
+      // Its loader port, shared with the accelerator if there is one.
+      logic           p_en, p_we, p_re;
+      logic [DAW-1:0] p_addr;
+      logic [31:0]    p_data;
+      if (ACCEL) begin : g_accel
+        nn_accel_port u_accel_port (
+            .clk_i     (clk_i),
+            .rst_ni    (rst_ni),
+            .addr_i    (agu_sum_ex),
+            .re_i      (mem_read_ex),
+            .we_i      (mem_write_ex),
+            .wdata_i   (rdata2_ex_fwd),
+            .size_i    (mem_size_ex),
+            .rdata_wb_i(dmem_word_wb),
+            .ld_en_i   (ld_en_i),
+            .ld_we_i   (ld_we_i && !ld_imem_i),
+            .ld_re_i   (ld_re_i && !ld_imem_i),
+            .ld_addr_i (ld_addr_i[15:2]),
+            .ld_data_i (ld_data_i),
+            .p_en_o    (p_en),
+            .p_we_o    (p_we),
+            .p_re_o    (p_re),
+            .p_addr_o  (p_addr),
+            .p_data_o  (p_data)
+        );
+      end else begin : g_no_accel
+        assign p_en   = ld_en_i;
+        assign p_we   = ld_we_i && !ld_imem_i;
+        assign p_re   = ld_re_i && !ld_imem_i;
+        assign p_addr = ld_addr_i[DAW+1:2];
+        assign p_data = ld_data_i;
+      end
       dmem_banked #(.NBANKS(DMEM_BANKS), .INIT_FILE(DMEM_INIT_FILE)) u_dmem (
           .clk_i      (clk_i),
           .addr_i     (agu_sum_ex),
@@ -389,11 +424,11 @@ module core_pipelined #(
           .wdata_i    (rdata2_ex_fwd),
           .size_i     (mem_size_ex),
           .rdata_wb_o (dmem_word_wb),
-          .ld_en_i    (ld_en_i),
-          .ld_we_i    (ld_we_i && !ld_imem_i),
-          .ld_re_i    (ld_re_i && !ld_imem_i),
-          .ld_addr_i  (ld_addr_i[DAW+1:2]),
-          .ld_data_i  (ld_data_i)
+          .ld_en_i    (p_en),
+          .ld_we_i    (p_we),
+          .ld_re_i    (p_re),
+          .ld_addr_i  (p_addr),
+          .ld_data_i  (p_data)
       );
       assign dmem_word_mem = 32'b0;   // no MEM-stage word (LOAD_FMT_WB only)
     end else begin : gen_dmem_ff

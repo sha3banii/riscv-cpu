@@ -24,7 +24,9 @@
 // Memory reads and writes are performed only while run = 0 (the firmware
 // stops the core before reading results); otherwise writes are acked and
 // ignored and reads return 0, as do unmapped reads.
-module riscv_soc (
+module riscv_soc #(
+    parameter bit ACCEL = 1'b0   // the neural-network accelerator (docs/nn_accel.md)
+) (
     // Wishbone slave (wb_clk_i)
     input  logic         wb_clk_i,
     input  logic         wb_rst_i,
@@ -195,7 +197,8 @@ module riscv_soc (
       .USE_SRAM_IMEM(1'b1),
       .USE_SRAM_DMEM(1),
       .IMEM_BANKS   (4),
-      .DMEM_BANKS   (16)
+      .DMEM_BANKS   (16),
+      .ACCEL        (ACCEL)
   ) u_core (
       .clk_i      (core_clk_i),
       .rst_ni     (core_rst_n),

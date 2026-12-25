@@ -1,0 +1,87 @@
+`timescale 1ns / 1ps
+
+// Runs kws_bench.c on the chip's core configuration (16KB + 64KB SRAM banks,
+// LOAD_FMT_WB) and measures each inference: from the input being ready to the
+// core having stored all 12 outputs. Compares every output with the vectors.
+module tb_kws_accel #(
+    parameter bit ACCEL = 1'b1,
+    parameter     IMEM_HEX = "imem.hex",
+    parameter     DMEM_HEX = "dmem.hex",
+    parameter     VEC_HEX  = "vectors.hex",
+    parameter int NVEC = 4
+);
+  logic clk = 0, rst_n = 0;
+  /* verilator lint_off BLKSEQ */
+  always #5 clk = ~clk;
+  /* verilator lint_on BLKSEQ */
+  core_pipelined #(
+      .INIT_FILE(IMEM_HEX), .IMEM_DEPTH_WORDS(4096), .DMEM_DEPTH_BYTES('h10000), .DMEM_INIT_FILE(DMEM_HEX), .LOAD_FMT_WB(1'b1),
+      .USE_SRAM_IMEM(1'b1), .USE_SRAM_DMEM(1), .IMEM_BANKS(4), .DMEM_BANKS(16), .ACCEL(ACCEL)
+  ) DUT (.clk_i(clk), .rst_ni(rst_n), .ld_en_i(1'b0), .ld_imem_i(1'b0), .ld_we_i(1'b0),
+         .ld_re_i(1'b0), .ld_addr_i(32'b0), .ld_data_i(32'b0));
+
+  // The mailbox is in the last bank (0xF000-0xFFFF).
+  `define BANK DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[15].u_macro.mem
+  logic [7:0] vec [NVEC*502];
+  longint cyc = 0, t0, total = 0, tmark, best = 0, worst = 0;
+  int bad = 0;
+  logic [31:0] mark_q = 0;
+  always @(posedge clk) begin
+    cyc <= cyc + 1;
+    if (`BANK['hC1] != mark_q) begin
+      mark_q <= `BANK['hC1];
+      if (t0 != 0 && total == 0) $display("  mark %0d at %0d", `BANK['hC1], cyc - t0);
+    end
+  end
+  if (ACCEL) begin : g_mon
+    `define ACC DUT.gen_dmem_sram.g_accel.u_accel_port.u_accel
+    int op = 0;
+    longint macs = 0, port = 0, blocked = 0, busy = 0, idle = 0;
+    always @(posedge clk) if (total == 0) begin
+      if (`ACC.state == 3) begin
+        $display("  accelerator operation %0d starts at %0d", op, cyc - t0);
+        op <= op + 1;
+      end
+      if (`ACC.busy_o) begin
+        busy <= busy + 1;
+        if (`ACC.gnt) port <= port + 1;
+        if (`ACC.core_req_i && `ACC.req_v) blocked <= blocked + 1;
+        if (`ACC.mem_re_o && `ACC.req_tag.mac) macs <= macs + (`ACC.c_dw ? 4 : 4*(64'(`ACC.nr) + 1));
+      end
+    end
+  end
+
+  initial begin
+    $readmemh(VEC_HEX, vec);
+    t0 = 0;
+    repeat (3) @(posedge clk);
+    #1 rst_n = 1;
+    for (int v = 0; v < NVEC; v++) begin
+      while (`BANK['hC0] != 1) @(posedge clk);
+      #1;
+      for (int i = 0; i < 490; i++) `BANK[i/4][8*(i%4) +: 8] = vec[v*502 + i];
+      `BANK['h80] = 32'hA5A5A5A5; `BANK['h81] = 32'hA5A5A5A5; `BANK['h82] = 32'hA5A5A5A5;
+      `BANK['hC0] = 2;
+      t0 = cyc;
+      while (`BANK['hC0] != 1) begin
+        @(posedge clk);
+        if (cyc - t0 > 60_000_000) begin $display("TIMEOUT"); $finish; end
+        #1;
+      end
+      if (v == 0) best = cyc - t0;
+      if (cyc - t0 < best) best = cyc - t0;
+      if (cyc - t0 > worst) worst = cyc - t0;
+      total += cyc - t0;
+      for (int i = 0; i < 12; i++)
+        if (`BANK['h80 + i/4][8*(i%4) +: 8] !== vec[v*502 + 490 + i]) bad++;
+    end
+    $display("%0d inferences, %0d of %0d outputs wrong; cycles per inference: mean %0d (min %0d, max %0d)",
+             NVEC, bad, 12*NVEC, total/NVEC, best, worst);
+    if (bad == 0) $display("ALL TESTS PASSED"); else $display("FAILED");
+    $finish;
+  end
+  if (ACCEL) begin : g_rep
+    final $display("  accelerator, first inference: busy %0d cycles, %0d port accesses, %0d MACs, %0d cycles lost to the core",
+                   g_mon.busy, g_mon.port, g_mon.macs, g_mon.blocked);
+  end
+endmodule
