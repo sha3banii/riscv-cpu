@@ -136,21 +136,51 @@ module nn_accel #(
   logic [1:0]  nr;                      // rows in this pixel group - 1
 
   // Depthwise position: output pixels (ox, oy..oy+nr), tap (kx, ky) as seen
-  // from pixel oy (row r sees ky - r), and the input pixel (ix, iy) under it. Addresses only ever step forward: tap, start of
-  // the kernel row, start of the pixel, start of the output row.
-  logic [7:0]  ox, oy, kx, ky, ix, iy, ix0, iy0;
+  // from pixel oy (row r sees ky - r), and the input pixel (ix, iy) under it.
+  // Addresses only ever step forward: tap, start of the kernel row, start of
+  // the pixel, start of the output row.
+  logic [7:0]  ox, kx, ky, ix, iy, ix0, iy0;
   logic [15:0] a_tap, a_krow, a_px, a_line, a_grp;
   logic [3:0]  w_tap, w_krow;           // weight word (modulo 16)
-  logic [7:0]  oy_left;                 // output rows after this one
   logic        pad_l, pad_t;            // first column / row of a padded map
-  assign pad_l = c_pad && ox == 0;
-  assign pad_t = c_pad && oy == 0;
-  logic [15:0] a_line_nxt;
-  assign a_line_nxt = a_line + (c_irow << 2) - (pad_t ? c_irow : 16'd0);
 
-  assign oy_left = c_nym1 - oy;
-  assign nr = c_dw ? ((oy_left >= 8'd3)  ? 2'd3 : oy_left[1:0])
-                   : ((px_left >= 16'd4) ? 2'd3 : 2'(px_left[1:0] - 2'd1));
+  // Values worked out a cycle or more before their use, to keep comparisons
+  // and additions out of the same cycle. The depthwise ones describe the next
+  // group of output rows. They settle in time: only the last group has fewer
+  // than 4 rows, so every group before another one takes at least 4 reads.
+  logic [7:0]  oy_nxt;                  // output rows from the next group on - 1
+  logic [1:0]  nr_nxt;
+  logic        grp_last, grp_last_nxt;  // no more output rows after this group
+  logic [15:0] a_line_nxt, a_line_d;
+  logic        px_le4;                  // last pixel group (matmul)
+  logic [7:0]  ky_hi [4];               // last ky that row r uses
+  logic        dw_first, dw_next;       // a group of output rows starts
+  assign dw_first = state == S_DW_W && take_rd && k == c_km1;
+  assign dw_next  = state == S_DW_MAC && take_rd && kx_end && ky_end && ox == c_nxm1 && !grp_last;
+  always_ff @(posedge clk_i) begin
+    if (state == S_DW_PAR) oy_nxt <= c_nym1;
+    else if (dw_first || dw_next) oy_nxt <= oy_nxt - 8'd4;
+    nr_nxt       <= (oy_nxt >= 8'd3) ? 2'd3 : oy_nxt[1:0];
+    grp_last_nxt <= oy_nxt <= 8'd3;
+    a_line_nxt   <= a_line_d;
+    px_le4       <= px_left <= 16'd4;
+    for (int r = 0; r < 4; r++) ky_hi[r] <= c_khm1 + 8'(r);
+    if (!c_dw) nr <= (px_left >= 16'd4) ? 2'd3 : 2'(px_left[1:0] - 2'd1);
+    else if (dw_first || dw_next) begin
+      nr       <= nr_nxt;
+      grp_last <= grp_last_nxt;
+    end
+  end
+
+  logic [15:0] a_tap_x, a_krow_y, a_px_x;
+  // Next group of output rows: 4 input rows on, or 3 from a padded first row.
+  logic [15:0] line3, line_s, line_c;
+  assign line3 = pad_t ? 16'd0 : c_irow;
+  nn_csa #(.N(4), .W(16)) u_line_csa (.in_i({a_line, c_irow, c_irow << 1, line3}), .s_o(line_s), .c_o(line_c));
+  nn_add #(.W(16)) u_line (.a_i(line_s), .b_i(line_c), .cin_i(1'b0), .sum_o(a_line_d));
+  nn_add #(.W(16)) u_tap  (.a_i(a_tap),  .b_i(c_ipitch), .cin_i(1'b0), .sum_o(a_tap_x));
+  nn_add #(.W(16)) u_krow (.a_i(a_krow), .b_i(c_irow),   .cin_i(1'b0), .sum_o(a_krow_y));
+  nn_add #(.W(16)) u_px   (.a_i(a_px),   .b_i(c_ipitch), .cin_i(1'b0), .sum_o(a_px_x));
 
   // Output words: opend from their first result entering the requantizer until
   // they leave for memory, oready once complete.
@@ -165,8 +195,8 @@ module nn_accel #(
   logic        take_wr, take_rd, dn_wr;
   logic        kx_end, ky_end, px_end;
   assign kx_end = kx == c_kwm1 || ix == c_wm1;
-  assign ky_end = ky == c_khm1 + 8'(nr) || iy == c_hm1;
-  assign px_end = ox == c_nxm1 && oy_left <= 8'd3;
+  assign ky_end = ky == ky_hi[3] || iy == c_hm1;   // with fewer than 4 rows, the input ends first
+  assign px_end = ox == c_nxm1 && grp_last;
 
   always_comb begin
     gen_v       = 1'b0;
@@ -197,7 +227,7 @@ module nn_accel #(
         gen_tag.first = a_tap == a_px;
         gen_tag.last  = kx_end && ky_end;
         for (int r = 0; r < 4; r++)
-          gen_tag.rv[r] = 2'(r) <= nr && ky >= 8'(r) && ky - 8'(r) <= c_khm1;
+          gen_tag.rv[r] = 2'(r) <= nr && ky >= 8'(r) && ky <= ky_hi[r];
         gen_v = !gen_tag.last || last_ok;
       end
       default: ;
@@ -282,7 +312,7 @@ module nn_accel #(
               if (ncg == c_ncgm1) begin
                 ncg     <= 8'd0;
                 px_left <= px_left - 16'd4;
-                state   <= (px_left <= 16'd4) ? S_DRAIN : S_MM_BUF;
+                state   <= px_le4 ? S_DRAIN : S_MM_BUF;
               end
             end
           end
@@ -299,7 +329,7 @@ module nn_accel #(
           k    <= (k == c_km1) ? 4'd0 : k + 4'd1;
           if (k == c_km1) state <= S_DW_MAC;
           // First pixel of the group.
-          ox <= 8'd0; oy <= 8'd0;
+          ox <= 8'd0; pad_l <= c_pad; pad_t <= c_pad;
           kx <= {7'b0, c_pad}; ky <= {7'b0, c_pad};
           ix <= 8'd0; iy <= 8'd0; ix0 <= 8'd0; iy0 <= 8'd0;
           a_tap <= a_grp; a_krow <= a_grp; a_px <= a_grp; a_line <= a_grp;
@@ -310,15 +340,15 @@ module nn_accel #(
           if (!kx_end) begin
             kx    <= kx + 8'd1;
             ix    <= ix + 8'd1;
-            a_tap <= a_tap + c_ipitch;
+            a_tap <= a_tap_x;
             w_tap <= w_tap + 4'd1;
           end else if (!ky_end) begin
             kx     <= {7'b0, pad_l};
             ix     <= ix0;
             ky     <= ky + 8'd1;
             iy     <= iy + 8'd1;
-            a_tap  <= a_krow + c_irow;
-            a_krow <= a_krow + c_irow;
+            a_tap  <= a_krow_y;
+            a_krow <= a_krow_y;
             w_tap  <= w_krow + 4'(c_kwm1 + 8'd1);
             w_krow <= w_krow + 4'(c_kwm1 + 8'd1);
           end else begin
@@ -326,21 +356,23 @@ module nn_accel #(
               // Next column. From a padded first column, the kernel still
               // starts at input column 0 (now with all its columns).
               ox     <= ox + 8'd1;
+              pad_l  <= 1'b0;
               kx     <= 8'd0;
               ky     <= {7'b0, pad_t};
               ix0    <= pad_l ? ix0 : ix0 + 8'd1;
               ix     <= pad_l ? ix0 : ix0 + 8'd1;
               iy     <= iy0;
-              a_px   <= pad_l ? a_px : a_px + c_ipitch;
-              a_krow <= pad_l ? a_px : a_px + c_ipitch;
-              a_tap  <= pad_l ? a_px : a_px + c_ipitch;
+              a_px   <= pad_l ? a_px : a_px_x;
+              a_krow <= pad_l ? a_px : a_px_x;
+              a_tap  <= pad_l ? a_px : a_px_x;
               w_tap  <= pad_t ? 4'(c_kwm1 + 8'd1) : 4'd0;
               w_krow <= pad_t ? 4'(c_kwm1 + 8'd1) : 4'd0;
             end else if (!px_end) begin
               // Next 4 output rows, first column. From a padded first row the
               // input window moves 3 rows: it started at row 0, not -1.
               ox     <= 8'd0;
-              oy     <= oy + 8'd4;
+              pad_l  <= c_pad;
+              pad_t  <= 1'b0;
               kx     <= {7'b0, c_pad};
               ky     <= 8'd0;
               ix0    <= 8'd0;
@@ -402,8 +434,9 @@ module nn_accel #(
   logic [31:0] obm  [4][16];
   logic [31:0] bufq [4];
   for (genvar r = 0; r < 4; r++) begin : g_buf
-    logic [3:0] rdx;
-    assign rdx = c_dw ? t1.idx - 4'(r * (32'(c_kwm1[3:0]) + 1)) : t1.idx;
+    logic [3:0] rdx, off;               // off: r kernel rows (depthwise)
+    always_ff @(posedge clk_i) off <= c_dw ? 4'(r * (32'(c_kwm1[3:0]) + 1)) : 4'd0;
+    assign rdx = t1.idx - off;
     always_ff @(posedge clk_i) begin
       if (t2.bufw && (c_dw || t2.sel == 2'(r))) obm[r][t2.idx] <= mem_rdata_i;
       // Depthwise: row r is r output pixels further down, so its weight is r
@@ -428,31 +461,26 @@ module nn_accel #(
   // Memory byte times buffer byte, signed. Depthwise: the memory byte is the
   // input plus 128 (its zero point is -128), 0..255, and every lane has its own
   // accumulator. Matmul: a row's 4 products go to its accumulator 0.
-  // Accumulators and hold are indexed {row, lane}.
-  logic signed [17:0] psum_d [16], psum [16];
+  // prod, acc and hold are indexed {row, lane}.
+  logic signed [16:0] prod [16];
   logic signed [23:0] acc [16], hold [16];
-  for (genvar r = 0; r < 4; r++) begin : g_row
-    logic signed [16:0] p [4];
-    for (genvar l = 0; l < 4; l++) begin : g_lane
-      logic signed [8:0] a;
-      logic signed [7:0] b;
-      assign a = {!c_dw && mem_rdata_i[8*l + 7], c_dw ^ mem_rdata_i[8*l + 7], mem_rdata_i[8*l +: 7]};
-      assign b = bufq[r][8*l +: 8];
-      assign p[l] = 17'(a * b);
-      if (l != 0) begin : g_own
-        assign psum_d[4*r + l] = 18'(p[l]);
-      end
-    end
-    assign psum_d[4*r] = c_dw ? 18'(p[0]) : 18'(p[0]) + 18'(p[1]) + 18'(p[2]) + 18'(p[3]);
+  for (genvar i = 0; i < 16; i++) begin : g_mul
+    localparam int L = i % 4;
+    logic [16:0] p;
+    nn_mul9x8 u_mul (
+        .a_i({!c_dw && mem_rdata_i[8*L + 7], c_dw ^ mem_rdata_i[8*L + 7], mem_rdata_i[8*L +: 7]}),
+        .b_i(bufq[i / 4][8*L +: 8]), .p_o(p));
+    always_ff @(posedge clk_i) if (t2.mac) prod[i] <= p;
   end
 
   typedef struct packed {
     logic       mac, first, last;
     logic [1:0] nr, sel;
   } mtag_t;
-  mtag_t m1;             // psum valid
+  mtag_t m1;             // prod valid
   logic  m2_last;        // acc complete
   logic [1:0] m2_nr, m2_sel;
+  logic [1:0] m1_ch0;    // lane 0's channel: its bias
   always_ff @(posedge clk_i) begin
     if (!rst_ni) begin
       m1      <= '0;
@@ -461,13 +489,33 @@ module nn_accel #(
       m1      <= {t2.mac, t2.first, t2.last, t2.nr, t2.sel};
       m2_last <= m1.mac && m1.last;
     end
+    m1_ch0 <= c_dw ? 2'd0 : t2.sel;
     m2_nr  <= m1.nr;
     m2_sel <= m1.sel;
-    for (int i = 0; i < 16; i++) if (c_dw || i % 4 == 0) begin
-      if (t2.mac) psum[i] <= psum_d[i];
-      if (m1.mac)
-        acc[i] <= (m1.first ? p_bias[c_dw ? 2'(i % 4) : m1.sel] : acc[i]) + 24'(psum[i]);
-      if (m2_last) hold[i] <= acc[i];
+  end
+
+  for (genvar r = 0; r < 4; r++) begin : g_acc
+    // Lane 0 also adds the row's other three products (matmul).
+    logic [23:0] from0, s0, c0;
+    assign from0 = m1.first ? p_bias[m1_ch0] : acc[4*r];
+    nn_csa #(.N(5), .W(24)) u_csa (
+        .in_i({from0, 24'(prod[4*r]), c_dw ? 24'd0 : 24'(prod[4*r + 1]),
+               c_dw ? 24'd0 : 24'(prod[4*r + 2]), c_dw ? 24'd0 : 24'(prod[4*r + 3])}),
+        .s_o(s0), .c_o(c0));
+    for (genvar l = 0; l < 4; l++) begin : g_lane
+      logic [23:0] x, y, sum;
+      if (l == 0) begin : g_x
+        assign x = s0;
+        assign y = c0;
+      end else begin : g_x
+        assign x = m1.first ? p_bias[l] : acc[4*r + l];
+        assign y = 24'(prod[4*r + l]);
+      end
+      nn_add #(.W(24)) u_add (.a_i(x), .b_i(y), .cin_i(1'b0), .sum_o(sum));
+      always_ff @(posedge clk_i) if (c_dw || l == 0) begin
+        if (m1.mac)  acc[4*r + l]  <= sum;
+        if (m2_last) hold[4*r + l] <= acc[4*r + l];
+      end
     end
   end
 
@@ -478,7 +526,9 @@ module nn_accel #(
   // `single` (TFLite's fully-connected layer) one rounding: the first step
   // truncates and the second rounds ties up, which is exact, since nested
   // floors compose (with shift 0 there is no second step: the first rounds).
-  // The 24 x 31 multiply is two half products, added in the next cycle.
+  // The 24 x 31 multiply is four products with one byte of mul each, added in
+  // the next cycle. rdivpot() is the shift, plus 1 if what was shifted out is
+  // more than half, or exactly half and rounds up.
   //
   // Results leave hold in order {row, lane}: all of a row's 4 channels
   // (depthwise), or one channel per set (matmul). A row's first result waits
@@ -514,24 +564,34 @@ module nn_accel #(
   /* verilator lint_on UNUSEDSIGNAL */
   logic signed [23:0] qa;
   logic        [30:0] qm;
-  logic signed [40:0] qlo, qhi;
-  logic signed [23:0] qv;
+  logic        [31:0] qp [4], qp_d [4];    // hold * byte b of mul
+  logic signed [23:0] qv, q_shd;
+  logic               q_inc;
+  logic [31:0] qm8;
+  assign qm8 = {1'b0, qm};
+  for (genvar b = 0; b < 4; b++) begin : g_qmul
+    nn_mul24x8u u_mul (.a_i(qa), .b_i(qm8[8*b +: 8]), .p_o(qp_d[b]));
+  end
 
-  /* verilator lint_off UNUSEDSIGNAL */
-  logic signed [57:0] q_full;
-  /* verilator lint_on UNUSEDSIGNAL */
   logic q1_half;                           // the first step rounds
   assign q1_half = !c_single || q1.shr == 0;
-  assign q_full = 58'(qlo) + (58'(qhi) <<< 16) + (q1_half ? 58'sd1 <<< 30 : 58'sd0);
+  logic [54:0] q_s, q_c;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [54:0] q_full;
+  logic [24:0] q_zp;
+  /* verilator lint_on UNUSEDSIGNAL */
+  nn_csa #(.N(5), .W(55)) u_qcsa (
+      .in_i({55'($signed(qp[0])), 55'($signed(qp[1])) << 8, 55'($signed(qp[2])) << 16,
+             55'($signed(qp[3])) << 24, 24'b0, q1_half, 30'b0}),
+      .s_o(q_s), .c_o(q_c));
+  nn_add #(.W(55)) u_qadd (.a_i(q_s), .b_i(q_c), .cin_i(1'b0), .sum_o(q_full));
 
-  logic signed [24:0] q_rnd, q_shd, q_zp;   // q_shd: registered
+  logic signed [38:0] q_sh;                // qv >> shift, and what it shifts out
+  assign q_sh = $signed({qv, 15'b0}) >>> q2.shr;
+
+  nn_add #(.W(25)) u_qzp (.a_i(25'(q_shd)), .b_i(25'(c_yzp)), .cin_i(q_inc), .sum_o(q_zp));
   logic [7:0] q_byte;
-  always_comb begin
-    q_rnd = 25'(qv) + signed'((25'd1 << q2.shr) >> 1)
-            - signed'({24'b0, !c_single && qv[23] && q2.shr != 0});
-    q_zp  = q_shd + 25'(c_yzp);
-    q_byte = (q_zp < -25'sd128) ? 8'h80 : (q_zp > 25'sd127) ? 8'h7F : q_zp[7:0];
-  end
+  assign q_byte = (q_zp[24:7] == {18{q_zp[24]}}) ? q_zp[7:0] : {q_zp[24], {7{!q_zp[24]}}};
 
   always_ff @(posedge clk_i) begin
     if (!rst_ni) begin
@@ -562,10 +622,10 @@ module nn_accel #(
     end
     qa    <= hold[{rq_r, c_dw ? rq_l : 2'd0}];
     qm    <= p_mul[rq_ln];
-    qlo   <= 41'(qa * $signed({1'b0, qm[15:0]}));
-    qhi   <= 41'(qa * $signed({2'b0, qm[30:16]}));
+    for (int b = 0; b < 4; b++) qp[b] <= qp_d[b];
     qv    <= q_full[54:31];
-    q_shd <= q_rnd >>> q2.shr;
+    q_shd <= q_sh[38:15];
+    q_inc <= q_sh[14] && (c_single || !qv[23] || q_sh[13:0] != 0);
     if (q3.v) obuf[q3.word][8*q3.lane +: 8] <= q_byte;
   end
 
@@ -577,8 +637,16 @@ module nn_accel #(
   logic [15:0] w_left;                     // rows left, this group's included
   logic [7:0]  w_cnt;                      // channel group or column
   logic        w_gend, w_cend;
-  logic [15:0] w_pitch;
-  assign w_pitch = c_dw ? c_npx : c_opitch;
+  logic [15:0] w_pitch, w_step;            // row to row, group to group
+  logic [15:0] waddr_p, wg_s, wl_d, wl_nxt;
+  nn_add #(.W(16)) u_waddr (.a_i(waddr), .b_i(w_pitch),      .cin_i(1'b0), .sum_o(waddr_p));
+  nn_add #(.W(16)) u_wg    (.a_i(wg),    .b_i(w_step),       .cin_i(1'b0), .sum_o(wg_s));
+  nn_add #(.W(16)) u_wl    (.a_i(wl),    .b_i(w_pitch << 2), .cin_i(1'b0), .sum_o(wl_d));
+  always_ff @(posedge clk_i) begin
+    w_pitch <= c_dw ? c_npx : c_opitch;
+    w_step  <= c_dw ? c_opitch : 16'd4;
+    wl_nxt  <= wl_d;                       // used only after a group of 4 writes
+  end
   assign w_gend  = wptr == 2'd3 || 16'(wptr) == w_left - 16'd1;
   assign w_cend  = w_cnt == (c_dw ? c_nxm1 : c_ncgm1);
   always_ff @(posedge clk_i) begin
@@ -600,13 +668,13 @@ module nn_accel #(
         oready[wptr] <= 1'b0;
         if (!w_gend) begin
           wptr  <= wptr + 2'd1;
-          waddr <= waddr + w_pitch;
+          waddr <= waddr_p;
         end else begin
           wptr <= 2'd0;
           if (!w_cend) begin
             w_cnt <= w_cnt + 8'd1;
-            wg    <= wg + (c_dw ? c_opitch : 16'd4);
-            waddr <= wg + (c_dw ? c_opitch : 16'd4);
+            wg    <= wg_s;
+            waddr <= wg_s;
           end else begin
             w_cnt <= 8'd0;
             if (c_dw && w_left <= 16'd4) begin
@@ -617,9 +685,9 @@ module nn_accel #(
               waddr  <= wch + 16'd4;
             end else begin
               w_left <= w_left - 16'd4;
-              wl     <= wl + (w_pitch << 2);
-              wg     <= wl + (w_pitch << 2);
-              waddr  <= wl + (w_pitch << 2);
+              wl     <= wl_nxt;
+              wg     <= wl_nxt;
+              waddr  <= wl_nxt;
             end
           end
         end
@@ -640,4 +708,116 @@ module nn_accel #(
   end
 `endif
 
+endmodule
+
+// Sum of two numbers, no carry out. Han-Carlson parallel prefix: Kogge-Stone
+// on the odd bits only, and one more level for the even ones, so about half of
+// ks_adder's prefix cells. Yosys and ABC turn a plain `+` into a slow ripple
+// chain (15ns for 24 bits at the slow corner); (* keep *) on every level stops
+// them from restructuring this one (see ks_adder.sv).
+module nn_add #(
+    parameter int W = 16
+) (
+    input  logic [W-1:0] a_i, b_i,
+    input  logic         cin_i,
+    output logic [W-1:0] sum_o
+);
+  localparam int L = $clog2(W);
+  for (genvar l = 0; l <= L + 1; l++) begin : g_lv
+    /* verilator lint_off UNUSEDSIGNAL */
+    (* keep *) logic [W-1:0] g, p;         // carry out of the span ending here, if generated / passed on
+    /* verilator lint_on UNUSEDSIGNAL */
+    if (l == 0) begin : g_in
+      assign p = a_i ^ b_i;
+      assign g = {a_i[W-1:1] & b_i[W-1:1], (a_i[0] & b_i[0]) | (p[0] & cin_i)};
+    end else begin : g_l
+      localparam int D = (l == 1 || l == L + 1) ? 1 : 1 << (l - 1);
+      for (genvar i = 0; i < W; i++) begin : g_bit
+        if (i >= D && ((l <= L) ? i % 2 == 1 : i % 2 == 0)) begin : g_merge
+          assign g[i] = g_lv[l-1].g[i] | (g_lv[l-1].p[i] & g_lv[l-1].g[i-D]);
+          assign p[i] = g_lv[l-1].p[i] & g_lv[l-1].p[i-D];
+        end else begin : g_pass
+          assign g[i] = g_lv[l-1].g[i];
+          assign p[i] = g_lv[l-1].p[i];
+        end
+      end
+    end
+  end
+  assign sum_o = g_lv[0].p ^ {g_lv[L+1].g[W-2:0], cin_i};
+endmodule
+
+// N terms to a sum/carry pair (s_o + c_o = their sum, modulo 2^W), in layers
+// of 3:2 compressors.
+module nn_csa #(
+    parameter int N = 5,
+    parameter int W = 24
+) (
+    input  logic [N*W-1:0] in_i,
+    output logic [W-1:0]   s_o, c_o
+);
+  function automatic int left(input int l);     // terms left after l layers
+    left = N;
+    for (int i = 0; i < l; i++) left = left - left / 3;
+  endfunction
+  localparam int LV = (N <= 3) ? 1 : (N <= 4) ? 2 : (N <= 6) ? 3 : 4;   // N <= 9
+  for (genvar l = 0; l <= LV; l++) begin : g_lv
+    /* verilator lint_off UNUSEDSIGNAL */   // the terms already used up
+    logic [N*W-1:0] t;
+    /* verilator lint_on UNUSEDSIGNAL */
+    if (l == 0) begin : g_in
+      assign t = in_i;
+    end else begin : g_l
+      localparam int P = left(l - 1);
+      for (genvar g = 0; g < P / 3; g++) begin : g_fa
+        logic [W-1:0] x, y, z;
+        assign {z, y, x} = g_lv[l-1].t[3*g*W +: 3*W];
+        assign t[2*g*W +: W]       = x ^ y ^ z;
+        assign t[(2*g + 1)*W +: W] = {(x[W-2:0] & y[W-2:0]) | (x[W-2:0] & z[W-2:0]) | (y[W-2:0] & z[W-2:0]), 1'b0};
+      end
+      if (P % 3 != 0) begin : g_rest
+        assign t[2*(P/3)*W +: (P%3)*W] = g_lv[l-1].t[3*(P/3)*W +: (P%3)*W];
+      end
+      assign t[N*W-1 : left(l)*W] = '0;
+    end
+  end
+  assign {c_o, s_o} = g_lv[LV].t[2*W-1:0];
+endmodule
+
+// Signed 9 x 8. The rows' sign bits are inverted and the constant corrects
+// for it (Baugh-Wooley), so no row is sign-extended.
+module nn_mul9x8 (
+    input  logic [8:0]  a_i,
+    input  logic [7:0]  b_i,
+    output logic [16:0] p_o
+);
+  logic [16:0] row [8];
+  logic [16:0] s, c;
+  for (genvar j = 0; j < 8; j++) begin : g_row
+    logic [8:0] x;
+    assign x = a_i & {9{b_i[j]}};
+    // Row 7 counts negative.
+    assign row[j] = {8'b0, x ^ ((j == 7) ? 9'h0FF : 9'h100)} << j;
+  end
+  nn_csa #(.N(9), .W(17)) u_csa (
+      .in_i({row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], 17'h10180}), .s_o(s), .c_o(c));
+  nn_add #(.W(17)) u_add (.a_i(s), .b_i(c), .cin_i(1'b0), .sum_o(p_o));
+endmodule
+
+// Signed 24 times unsigned 8, same method.
+module nn_mul24x8u (
+    input  logic [23:0] a_i,
+    input  logic [7:0]  b_i,
+    output logic [31:0] p_o
+);
+  logic [31:0] row [8];
+  logic [31:0] s, c;
+  for (genvar j = 0; j < 8; j++) begin : g_row
+    logic [23:0] x;
+    assign x = a_i & {24{b_i[j]}};
+    assign row[j] = {8'b0, ~x[23], x[22:0]} << j;
+  end
+  // -2^23 for each row: -(255 << 23)
+  nn_csa #(.N(9), .W(32)) u_csa (
+      .in_i({row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], 32'h80800000}), .s_o(s), .c_o(c));
+  nn_add #(.W(32)) u_add (.a_i(s), .b_i(c), .cin_i(1'b0), .sum_o(p_o));
 endmodule
