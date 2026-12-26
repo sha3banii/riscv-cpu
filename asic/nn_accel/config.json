@@ -26,6 +26,7 @@
     "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 45,
     "DESIGN_REPAIR_MAX_CAP_PCT": 30,
     "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 30,
+    "KLAYOUT_DRC_THREADS": 4,
     "meta": {
         "version": 2,
         "flow": "Classic",
