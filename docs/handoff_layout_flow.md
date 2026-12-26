@@ -34,10 +34,14 @@ clean in DRC (Magic, KLayout), antennas and LVS (netgen):
 | Cell area | 0.426mm2 | 0.449mm2 |
 | Power running keyword spotting, typical, 100MHz | 33.7mW | 35.7mW |
 
-**Not tried on the full chip.** No setting for it was found in this repository's
-scripts at `7ad5432`; the unpushed commits were not visible here. The gain may
-differ: `asic/caravel_wrapper` repairs setup only at the typical and fast corners
-(`RSZ_CORNERS`), and the SRAMs cap the typical clock at 125MHz.
+**On the full chip** (core `c9` plus the accelerator, `asic/caravel_wrapper/run_accel.sh`)
+the slow corner went from `c9`'s 71.5MHz to **87.7MHz**, hold met in all corners.
+That is this setting together with section 5's recipe; the parts were not
+measured one by one. No setting for it was found in this repository's scripts at
+`7ad5432`; the unpushed commits were not visible here.
+
+With the right load, OpenLane's usual repair margins overcorrect: use 15%, not
+30 to 45% (`*_DESIGN_REPAIR_MAX_SLEW_PCT`, `*_MAX_CAP_PCT`).
 
 **Check it first on a finished chip run** (a minute, no layout): sum the wire
 load and divide by the length, then compare with 1.84e-4.
@@ -56,8 +60,10 @@ three finished accelerator layouts. The script uses Docker; with Nix, run the Tc
       PDK_LIB="<sky130_fd_sc_hd ss lib> <CF_SRAM ss lib>" \
       openroad -exit asic/flow/early_sta.tcl
 
-Use `...postcts` with `MODE=placed`. A second library (macros) is supported but
-not tested.
+Use `...postcts` with `MODE=placed`. On the full chip, with the SRAM library, it
+said 82.6MHz (routed) where the layout gave 86.4, and 84.6 where it gave 87.7. Its
+hold figure was 0.07 to 0.09ns too optimistic in the fast corner: leave at least
+0.12ns.
 
 ## 3. LVS in seconds: `asic/flow/fast_lvs.py`
 
@@ -65,9 +71,9 @@ not tested.
 
 Magic keeps the cell names, so the match only has to be checked, not searched for:
 3 seconds against netgen's 41 minutes, same verdict on three layouts, and 120 of 120
-planted errors found. Not tried with SRAM macros. Constants, buses on pins or
-`assign` in the netlist make it stop with a message. Keep netgen for the final
-signoff.
+planted errors found. The full chip with its 20 SRAMs (812,957 cells, 79,533 nets) takes 23
+seconds; netgen needs hours and gave the same verdict; 33 of 33 planted errors
+found. Keep netgen for the final signoff.
 
 ## 4. Smaller things
 
@@ -79,9 +85,32 @@ signoff.
   `openlane --run-tag new --with-initial-state <run>/<n>-riscvcpu-detailedroutingantennarepair/state_out.json --from RiscvCpu.DetailedRoutingAntennaRepair config.json`
 - `KLAYOUT_DRC_THREADS` is unset by default.
 
-## 5. The accelerator
+## 5. Recipe for the full chip
+
+What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json`):
+
+1. **Setup repair at the slow corner after global routing**, own step
+   `RiscvCpu.TimingPostGRT`. It copies cells after the electrical repair, so a few
+   pins then miss the slew limit.
+2. **A second, small repair pass** with the real limits (slew 1.2ns, capacitance
+   1.0pF, fanout 1000, margins 0) and hold only (`HOLD_ONLY=1`, margin 0.2ns). With
+   the default fanout limit of 10 this pass added 1,500 buffers and lost speed.
+3. **More hold uncertainty at the SRAMs** (0.30ns, `make_pnr_sdc.sh`).
+4. **One or two hold misses left after routing:** `ECO_SWAP="cell=master ..."`
+   swaps cells on the routed design and reroutes only their nets, about 10 minutes
+   instead of an hour.
+
+**Clock gates and `-balance_levels`:** with clock gates in the design, the CTS step
+could balance levels across them. It added 2,312 buffers and 51uJ per inference
+(18% on top of the chip's energy) and gained nothing. It is off by default in
+`run_accel.sh` (`CTS_BALANCE=0`); in `cts_sram.tcl` itself, without that variable, it
+is on when there are clock gates. `c9` has none.
+
+**Memory:** Magic takes about 7GB on this chip. Two at once ran out of 15GB.
+
+## 6. The accelerator
 
 `docs/nn_accel.md`. New files `rtl/nn_accel.sv` and `rtl/nn_accel_port.sv`; the changes
 to `core_pipelined.sv` and `riscv_soc.sv` are behind `ACCEL`, default 0. For the ASIC
 define `NN_CLKGATE`. It is based on `7ad5432`; moving it onto the newest core waits
-for that core to be pushed, and a full-chip layout for the owner's go-ahead.
+for that core to be pushed.

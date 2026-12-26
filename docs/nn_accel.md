@@ -1,24 +1,25 @@
 # Neural-network accelerator (2026-12-25)
 
 An INT8 accelerator for the chip's keyword-spotting network, on the data
-memory's port. RTL, simulation, a sky130 layout of the accelerator alone, and
-a power estimate. The chip with the accelerator has not been laid out.
+memory's port: RTL, simulation, and sky130 layouts of the accelerator alone and
+of the whole user area with it (core `c9`, 80KB SRAM, accelerator).
 
 ## Result
 
 MLPerf Tiny keyword spotting on the chip's configuration (16KB + 64KB SRAM
 banks), RTL simulation, cycles from "input ready" to "12 outputs stored":
 
-| | Cycles per inference | At 71.5MHz | At 125MHz | Speedup |
+| | Cycles per inference | At 87.7MHz | At 125MHz | Speedup |
 |---|---|---|---|---|
-| CPU, existing code (`bench/kws/kws.c`, -O2) | 37,428,582 | 523ms | 299ms | 1 |
-| CPU, same code at -O3 | 29,783,697 | 417ms | 238ms | 1.26 |
-| CPU, hand-tuned inner loops (new) | 19,178,790 | 268ms | 153ms | 1.95 |
-| **Accelerator** | **249,011** | **3.48ms** | **1.99ms** | **150** (77 against the tuned CPU code) |
+| CPU, existing code (`bench/kws/kws.c`, -O2) | 37,428,582 | 427ms | 299ms | 1 |
+| CPU, same code at -O3 | 29,783,697 | 340ms | 238ms | 1.26 |
+| CPU, hand-tuned inner loops (new) | 19,178,790 | 219ms | 153ms | 1.95 |
+| **Accelerator** | **249,011** | **2.84ms** | **1.99ms** | **150** (77 against the tuned CPU code) |
 
-- The times assume that the accelerator keeps `runs/c9`'s clock
-  (71.5MHz guaranteed, 125MHz typical, the SRAMs' limit). The accelerator's
-  own layout reaches 98.8MHz guaranteed; the whole chip is not shown yet.
+- 87.7MHz is guaranteed (slow corner) and 125MHz typical (the SRAMs' limit),
+  both from the whole-chip layout below. `runs/c9`, the same core without the
+  accelerator, guarantees 71.5MHz.
+- **282µJ per inference** for the whole user area, typical, from the final layout.
 - The unpushed PC version (`c13`, with 4-way INT8 dot-product instructions)
   takes 1,510,685 cycles, from that session's records: the accelerator needs
   **6.1 times fewer**.
@@ -66,7 +67,7 @@ and weight-stream formats), `rtl/nn_accel_port.sv` (the port sharing).
 - **No logic is added to the core's address and data paths.** `dmem_banked`
   already had a second multiplexer leg for the loader, idle while the core
   runs. Only that multiplexer's select changes, from a static signal to one
-  derived from two ID/EX register bits. It still needs checking in layout.
+  derived from two ID/EX register bits.
 - **Two operations:**
   - *Matrix multiply:* 4 output pixels at a time; each weight word goes to all
     four, so one memory word per cycle feeds 16 multipliers. It covers
@@ -89,9 +90,52 @@ output (matrix multiply).
 
 `ACCEL` in `core_pipelined` and `riscv_soc`, **default 0: the chip is as
 before**. The memory macros keep their hierarchical names, so the existing
-placement file fits either way. For the chip: set `ACCEL` on `riscv_soc` in
-`user_project_wrapper.sv`, and add both new files to `VERILOG_FILES` in
-`asic/caravel_wrapper/config.json`.
+placement file fits either way. For the chip: `WITH_ACCEL` in
+`user_project_wrapper.sv`, set by `asic/caravel_wrapper/config_accel.json`.
+
+## Layout of the whole user area (sky130)
+
+`asic/caravel_wrapper/run_accel.sh`, core `c9` (master `7ad5432`), 20 SRAM
+macros, the Caravel user area of 10.28mm²:
+
+| | `c9` alone | With accelerator, 1st | 2nd | **3rd (final)** |
+|---|---|---|---|---|
+| Guaranteed (slow corner) | 71.5MHz | 86.4MHz | 86.4MHz | **11.40ns, 87.7MHz** |
+| Typical | | 125MHz | 125MHz | **125MHz** (SRAM limit; logic alone 6.54ns) |
+| Worst hold, all corners (after 0.25ns uncertainty) | 0.018ns | missed, 0.059ns | 0.012ns | **0.035ns** |
+| Pins over the library's slew limit | | | 0 | **0** |
+| Routing / antenna / power-grid violations | | | 0 / 0 / 0 | **0 / 0 / 0** |
+| Energy per inference (typical) | | | 333µJ | **282µJ** |
+
+The accelerator doesn't slow the chip. The gain over `c9` alone comes from the
+flow (real wire load, repair after global routing at the slow corner,
+`docs/handoff_layout_flow.md`), not from the accelerator; the same flow should
+help the core without it, which was not tried. The slowest path is in the
+accelerator's requantizer, close to the core's own.
+
+Sign-off of the 3rd layout:
+
+- **Function:** the final netlist runs keyword spotting over Wishbone
+  (`bench/gls/run_accel_gls.sh`): 3 random power-up states, 4 inferences each, 0
+  wrong, 1,091,881 cycles as in RTL. Two netlists with one altered gate both fail.
+- **SRAM supply contacts** on the real GDS: 6,300 checked, 0 findings (1,381 with
+  planted errors).
+- **Still running when this was written:** Magic and KLayout design rules, LVS
+  (netgen and fast). The 1st layout passed both LVS tools, the 2nd passed
+  KLayout's rules and Magic's on the real GDS.
+
+What Magic reports on these layouts and why it is not an error:
+
+- About 130,000 "illegal overlaps" and 14,500 DRC reports on the simplified
+  view: the SRAM's abstract covers its own supply pins, as for `c9`. The real
+  GDS is the one that counts: `check_macro_contacts.py` for the SRAM contacts
+  and Magic's full rules.
+- On the real GDS, 168 reports of `nwell.5a`, all inside the 20 SRAMs. The
+  vendor's SRAM alone gives the same outlines. The foundry's precheck has to
+  accept them; that was not run.
+
+6 pins are over the 1.2ns slew that the repair aimed for, worst 1.37ns; the
+library allows 1.5ns.
 
 ## Layout of the accelerator alone (sky130)
 
@@ -121,7 +165,7 @@ Open points:
 
 - Hold at five output pins (`mem_addr_o`, `mem_wdata_o`) misses by up to 0.015ns
   in the fast corner. It depends on the assumed clock delay outside the block.
-- That and the timing at the pins need the whole-chip layout.
+- In the whole-chip layout hold is met everywhere.
 
 What the layouts led to:
 
@@ -163,41 +207,44 @@ extracted wires, typical corner, 1.8V, 25C):
 
 Idle power is 83% clock tree. The 3rd layout took 33.7mW and 1.8mW.
 
-**The whole user design, before layout** (`asic/power/`, crude wires): one
-inference, 251,702 cycles, outputs correct.
+**The whole user area, from its final layout** (`asic/power/chip_power.sh`,
+extracted wires, typical corner): one inference, 251,702 cycles, outputs correct.
 
-| | Energy per inference | Share |
-|---|---|---|
-| Flip-flops | 44.8µJ | 26% |
-| Program SRAM (the CPU polling, almost all of it) | 39.0µJ | 22% |
-| Data SRAM | 36.5µJ | 21% |
-| Logic gates | 32.4µJ | 19% |
-| Clock tree | 20.1µJ | 12% |
-| Idle SRAM | 1.6µJ | 1% |
-| **Total** | **174µJ** | |
+| | Before layout | 2nd layout | **3rd (final)** | Share |
+|---|---|---|---|---|
+| Logic gates | 32.4µJ | 97.4µJ | **97.9µJ** | 35% |
+| Clock tree | 20.1µJ | 110.4µJ | **59.5µJ** | 21% |
+| Flip-flops | 44.8µJ | 47.9µJ | **47.8µJ** | 17% |
+| Program SRAM (the CPU polling, almost all of it) | 39.0µJ | 39.0µJ | **39.0µJ** | 14% |
+| Data SRAM | 36.5µJ | 36.5µJ | **36.5µJ** | 13% |
+| Idle SRAM | 1.6µJ | 1.6µJ | **1.6µJ** | 1% |
+| **Total** | 174µJ | 333µJ | **282µJ** | |
 
-That is 50mW at 71.5MHz or 87mW at 125MHz while computing, 67pJ per
-multiply-accumulate, 0.030 TOPS/W (one multiply-accumulate counted as 2
-operations).
+That is 1,121pJ per cycle while computing: 80mW at 71.5MHz, 98mW at 87.7MHz, 140mW
+at 125MHz; 108pJ per multiply-accumulate, 0.019 TOPS/W (one multiply-accumulate
+counted as 2 operations).
 
-How: activity from 100 windows of 50 cycles spread over the inference, OpenSTA
+- **The estimate before layout was 38% too low.** It had crude wires and no
+  clock tree across the chip. Don't use 174µJ.
+- **The 2nd layout's clock tree wasted 51µJ.** CTS was told to even out the clock
+  levels across the clock gates, which took 2,312 extra buffers. Without them
+  (`CTS_BALANCE=0`) speed and hold came out slightly better.
+
+How: activity from 25 windows of 200 cycles spread over the inference, OpenSTA
 for the cells, exact access counts times the vendor's energy per access for the
 SRAMs. SRAM energy from the sampled windows agrees within 1%.
 
 What could move it:
 
-- The whole-design figure has no real wires; expect its cell part to rise.
 - Glitches are not simulated in either (zero-delay gates), so both read low.
 - The SRAM file gives 77.6pJ for each clock edge. This follows the format's
   definition, two edges per access (155pJ). If the vendor meant 77.6pJ per
-  access, the total is 136µJ.
-- About a sixth of the pins in the whole-design run have no recorded activity and
-  OpenSTA derives it. With 40% missing the total changed by 0.4%.
+  access, the total is about 38µJ lower.
 - Caravel's own circuits and the pads are not included.
 
-To run: put the sky130 and CF_SRAM liberty files in `build/power/`, then
-`synth.sh`, `buffer.sh`, `sim.sh accel 100 50`, `power.sh accel` (`STA=` path to
-OpenSTA). Layout: `PDK_ROOT=... asic/nn_accel/run.sh --run-tag x`, then
+To run: put the sky130 and CF_SRAM liberty files in `build/power/`, then before
+layout `synth.sh`, `buffer.sh`, `sim.sh accel 100 50`, `power.sh accel` (`STA=`
+path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_accel/run.sh --run-tag x`, then
 `asic/nn_accel/power.sh asic/nn_accel/runs/x`.
 
 ## Verification
@@ -225,7 +272,7 @@ OpenSTA). Layout: `PDK_ROOT=... asic/nn_accel/run.sh --run-tag x`, then
   38,012,550 cycles (both checked on the first version; the core side has not
   changed since). The six `tb_core_pipelined_*` tests pass.
 - **Not run:** Sail co-simulation and the arch tests (Sail is not installed
-  here), and a layout of the chip with the accelerator.
+  here), and ChipFoundry's precheck.
 
 ## Run
 
@@ -236,7 +283,7 @@ OpenSTA). Layout: `PDK_ROOT=... asic/nn_accel/run.sh --run-tag x`, then
 
 ## Possible next steps
 
-- **Whole-chip layout** with `ACCEL=1`, on the newest core.
+- **The same layout on the newest core** (`c13`), once it is pushed.
 - **Sleep instead of polling:** the core spins for about 96% of the inference,
   which is most of the 39.0µJ of program SRAM energy plus the core's own logic.
 - **Wider memory access** (two banks per cycle) is the way to a large further
