@@ -110,8 +110,8 @@ macros, the Caravel user area of 10.28mm²:
 The accelerator doesn't slow the chip. The gain over `c9` alone comes from the
 flow (real wire load, repair after global routing at the slow corner,
 `docs/handoff_layout_flow.md`), not from the accelerator; the same flow should
-help the core without it, which was not tried. The slowest path is in the
-accelerator's requantizer, close to the core's own.
+help the core without it, which was not tried. The slowest path is the
+data memory's read (SRAM to its output register), then the core's paths into it.
 
 Sign-off of the 3rd layout:
 
