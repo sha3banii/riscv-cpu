@@ -15,6 +15,8 @@ if { $::env(MODE) == "routed" } {
     estimate_parasitics -global_routing
 } else { estimate_parasitics -placement }
 puts "RESULT period $::env(CLOCK_PERIOD) setup [worst_slack -max] hold [worst_slack -min]"
+puts "SLEW"
+report_check_types -max_slew -violators
 puts "PATHS"
 report_checks -path_delay max -group_count 1500 -format full -fields {fanout slew cap net} -digits 6
 exit
