@@ -137,11 +137,11 @@ What the layouts led to:
 These adders suit the ASIC. On an FPGA they would not use the carry chains, so
 the LUT count is higher than the 2,200 estimated for the first version.
 
-**Before layout**, core, memories and accelerator together
-(`asic/power/soc_sta.sh`, crude wire model, done before the last two rounds of
-timing changes): the accelerator's slowest path was 8.6ns in the slow corner,
-the core's 10.8ns. Chip logic is 0.190mm² without the accelerator and 0.457mm²
-with it.
+**Before layout**, core (`c9`), memories and the final accelerator together
+(`asic/power/soc_sta.sh`, crude wire model that is several ns too fast): in the
+slow corner the core's slowest path is 10.7ns, the accelerator's 7.9ns, so the
+core sets the clock. Chip logic is 0.480mm² in this estimate; an earlier one had
+0.190mm² without the accelerator and 0.457mm² with it.
 
 ## Clock gating
 
