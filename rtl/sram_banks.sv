@@ -18,6 +18,12 @@
 //
 // Only the addressed bank is enabled, so an access costs one macro's power.
 //
+// MASK_TREE: each byte-write signal drives 8 pins of every bank, 128 in all.
+// Left to the layout tool that was one wire with 12 buffers in a row (4ns), so
+// the tree is built here: a branch per corner of the floorplan (16 banks as in
+// asic/caravel_wrapper/macro_placement.cfg: bits 2:1 of the bank number), then
+// a buffer per 4 pins.
+//
 // INIT_FILE (simulation only): $readmemh image of the whole memory, distributed
 // into the banks' model arrays at time 0.
 module sram_banks #(
@@ -25,6 +31,7 @@ module sram_banks #(
     parameter     INIT_FILE = "",
     // Distinguishes the output registers' keep_reg copies (see keep_dup.sv).
     parameter int COPY      = 2,
+    parameter bit MASK_TREE = 1'b0,
     localparam int BW       = (NBANKS > 1) ? $clog2(NBANKS) : 1,
     localparam int AW       = 10 + ((NBANKS > 1) ? $clog2(NBANKS) : 0)
 ) (
@@ -53,12 +60,30 @@ module sram_banks #(
   always_ff @(posedge clk_i) sel_q <= cs & {NBANKS{!we_i}};
 
   logic [NBANKS*32-1:0] bank_do;
+  logic [NBANKS*32-1:0] ben;
+  if (MASK_TREE) begin : g_mask_tree
+    logic [3:0][3:0] corner;   // [corner][byte]
+    for (genvar y = 0; y < 4; y++) begin : g_byte
+      for (genvar c = 0; c < 4; c++) begin : g_corner
+        keep_buf #(.BIG(1'b1)) u_c (.a_i(wmask_i[y]), .y_o(corner[c][y]));
+      end
+      for (genvar b = 0; b < NBANKS; b++) begin : g_leaf
+        for (genvar h = 0; h < 2; h++) begin : g_half
+          logic leaf;
+          keep_buf u_l (.a_i(corner[(b / 2) % 4][y]), .y_o(leaf));
+          assign ben[32*b + 8*y + 4*h +: 4] = {4{leaf}};
+        end
+      end
+    end
+  end else begin : g_mask_plain
+    assign ben = {NBANKS{{8{wmask_i[3]}}, {8{wmask_i[2]}}, {8{wmask_i[1]}}, {8{wmask_i[0]}}}};
+  end
   for (genvar b = 0; b < NBANKS; b++) begin : g_bank
     CF_SRAM_1024x32 u_macro (
         .CLKin    (clk_i),
         .EN       (cs[b]),
         .R_WB     (!we_i),
-        .BEN      ({{8{wmask_i[3]}}, {8{wmask_i[2]}}, {8{wmask_i[1]}}, {8{wmask_i[0]}}}),
+        .BEN      (ben[32*b +: 32]),
         .AD       (addr_i[9:0]),
         .DI       (din_i),
         .DO       (bank_do[32*b +: 32]),

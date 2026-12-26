@@ -22,6 +22,7 @@
         "dir::../../rtl/cp_bpred.sv",
         "dir::../../rtl/nn_accel.sv",
         "dir::../../rtl/core_pipelined.sv",
+        "dir::../../rtl/cycle_counter.sv",
         "dir::../../rtl/riscv_soc.sv",
         "dir::../../rtl/user_project_wrapper.sv",
         "dir::../cf_sram/CF_SRAM_1024x32_blackbox.v"

@@ -51,7 +51,9 @@ module cp_bpred #(
   logic             hit_ex;
   assign e        = btb[pc_i[2 +: BI]];
   assign ctr_if   = bht[pc_i[2 +: HI]];
-  assign hit_o    = valid_q[pc_i[2 +: BI]] && e[EW-1 -: TW] == pc_i[PC_W-1 -: TW] &&
+  logic tag_eq;
+  fast_eq #(.W(TW)) u_tag (.a_i(e[EW-1 -: TW]), .b_i(pc_i[PC_W-1 -: TW]), .eq_o(tag_eq));
+  assign hit_o    = valid_q[pc_i[2 +: BI]] && tag_eq &&
                     (e[0] || (e[1] ^ ctr_if[1]));
   assign target_o = {e[2 +: PC_W-2], 2'b00};
   assign dis_id_o = ctr_id[1];

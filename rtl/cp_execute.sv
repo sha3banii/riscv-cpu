@@ -298,7 +298,9 @@ module cp_execute #(
       .sum_o(cmp_diff_unused), .cout_o(cmp_cout));
   assign cmp_ltu   = !cmp_cout;
   assign cmp_lt    = (rdata1_ex_fwd[31] ^ rdata2_ex_fwd[31]) ? rdata1_ex_fwd[31] : cmp_ltu;
-  assign cmp_nz_ex = br_eq_ex_i ? (rdata1_ex_fwd != rdata2_ex_fwd) :
+  logic cmp_eq, ret_eq;
+  fast_eq #(.W(32)) u_cmp_eq (.a_i(rdata1_ex_fwd), .b_i(rdata2_ex_fwd), .eq_o(cmp_eq));
+  assign cmp_nz_ex = br_eq_ex_i ? !cmp_eq :
                      br_lt_ex_i ? cmp_lt : cmp_ltu;
 
   // taken = cmp_nz ^ taken_on_zero; mispredict = taken != predicted, with
@@ -322,7 +324,8 @@ module cp_execute #(
   // no adder in front. Only meaningful when ras_predict_ex is set.
   logic [31:0] jalr_target_ex;
   assign jalr_target_ex           = {agu_sum_ex[31:1], 1'b0};
-  assign ras_target_mismatch_ex_o = {rdata1_ex_fwd[PC_W-1:1], 1'b0} != ras_target_ex_i[PC_W-1:0];
+  fast_eq #(.W(PC_W)) u_ret_eq (.a_i({rdata1_ex_fwd[PC_W-1:1], 1'b0}), .b_i(ras_target_ex_i[PC_W-1:0]), .eq_o(ret_eq));
+  assign ras_target_mismatch_ex_o = !ret_eq;
 
   // ---- Redirect ----
   // A mispredicted branch's correct target is whichever path fetch did

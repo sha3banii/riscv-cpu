@@ -184,10 +184,12 @@ module riscv_soc #(
     end
   end
 
-  always_ff @(posedge core_clk_i) begin
-    if (rst_c || run_start)         cycles_c <= 64'b0;
-    else if (core_rst_n && !done_c) cycles_c <= cycles_c + 64'd1;
-  end
+  cycle_counter u_cycles (
+      .clk_i  (core_clk_i),
+      .clear_i(rst_c || run_start),
+      .en_i   (core_rst_n && !done_c),
+      .q_o    (cycles_c)
+  );
 
   logic        retired;
   logic [31:0] pc;

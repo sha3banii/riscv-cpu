@@ -78,7 +78,7 @@ module dmem_banked #(
   assign addr_m  = ld_en_i ? ld_addr_i : addr_i[AW+1:2];
   assign din_m   = ld_en_i ? ld_data_i : din;
 
-  sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(24)) u_banks (
+  sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(24), .MASK_TREE(1'b1)) u_banks (
       .clk_i    (clk_i),
       .en_i     (en_m),
       .we_i     (we_m),
