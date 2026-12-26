@@ -444,22 +444,28 @@ module nn_accel #(
   assign {c_pad, c_khm1, c_kwm1} = dw[7][16:0];
 
   // ---- Operand buffer: 4 rows of 16 words ------------------------------
-  // Written from the memory word (t2), read one cycle earlier (t1) into
-  // bufq, so a word is usable by any read issued two or more after its own.
+  // Written from the memory word (t2) and read in the same stage into bufq,
+  // while the memory word goes into memq: a word is usable by the next read.
   logic [3:0][15:0][31:0] obm;
   logic [3:0][31:0]       bufq;
+  logic [3:0][3:0][8:0]   memq;          // the memory word's bytes, 9 bits signed; a copy per row
+  logic [3:0][8:0]        memq_d;
+  for (genvar l = 0; l < 4; l++) begin : g_mqd
+    assign memq_d[l] = {!dw_m[l] && mem_rdata_i[8*l + 7], dw_m[l] ^ mem_rdata_i[8*l + 7], mem_rdata_i[8*l +: 7]};
+  end
   for (genvar r = 0; r < 4; r++) begin : g_buf
     logic [3:0] rdx, off;               // off: r kernel rows (depthwise)
     always_ff @(posedge cclk) off <= dw_b[r] ? 4'(r * (32'(c_kwm1[3:0]) + 1)) : 4'd0;
-    assign rdx = t1.idx - off;
+    assign rdx = t2.idx - off;
     for (genvar w = 0; w < 16; w++) begin : g_word
       nn_reg #(.W(32)) u_r (.clk_i(clk_i), .d_i(mem_rdata_i), .q_o(obm[r][w]),
                             .en_i(t2.bufw && (dw_b[r] || t2.sel == 2'(r)) && t2.idx == 4'(w)));
     end
     // Depthwise: row r is r output pixels further down, so its weight is r
     // kernel rows further up; 0 where its kernel does not reach.
-    nn_reg #(.W(32)) u_q (.clk_i(clk_i), .en_i(t1.mac), .q_o(bufq[r]),
-                          .d_i((dw_b[r] && !t1.rv[r]) ? 32'b0 : obm[r][rdx]));
+    nn_reg #(.W(32)) u_q (.clk_i(clk_i), .en_i(t2.mac), .q_o(bufq[r]),
+                          .d_i((dw_b[r] && !t2.rv[r]) ? 32'b0 : obm[r][rdx]));
+    nn_keep #(.W(36), .COPY(r)) u_mq (.clk_i(clk_i), .en_i(t2.mac), .d_i(memq_d), .q_o(memq[r]));
   end
 
   // ---- Per-channel parameters: 4 sets ----------------------------------
@@ -484,7 +490,7 @@ module nn_accel #(
     localparam int L = i % 4;
     logic [16:0] p;
     nn_mul9x8 u_mul (
-        .a_i({!dw_m[L] && mem_rdata_i[8*L + 7], dw_m[L] ^ mem_rdata_i[8*L + 7], mem_rdata_i[8*L +: 7]}),
+        .a_i(memq[i / 4][L]),
         .b_i(bufq[i / 4][8*L +: 8]), .p_o(p));
     assign prod_d[i] = p;
   end
@@ -493,26 +499,29 @@ module nn_accel #(
     logic       mac, first, last;
     logic [1:0] nr, sel;
   } mtag_t;
+  mtag_t m0;             // bufq, memq valid
   mtag_t m1;             // prod valid
   logic  m2_last;        // acc complete
   logic [1:0] m2_nr, m2_sel;
   logic [1:0] m1_ch0;    // lane 0's channel: its bias
   always_ff @(posedge cclk) begin
     if (!rst_ni) begin
+      m0      <= '0;
       m1      <= '0;
       m2_last <= 1'b0;
     end else begin
-      m1      <= {t2.mac, t2.first, t2.last, t2.nr, t2.sel};
+      m0      <= {t2.mac, t2.first, t2.last, t2.nr, t2.sel};
+      m1      <= m0;
       m2_last <= m1.mac && m1.last;
     end
-    m1_ch0 <= c_dw ? 2'd0 : t2.sel;
+    m1_ch0 <= c_dw ? 2'd0 : m0.sel;
     m2_nr  <= m1.nr;
     m2_sel <= m1.sel;
   end
 
   for (genvar r = 0; r < 4; r++) begin : g_acc
     // One gate per row, and one more for lanes 1..3 (depthwise only).
-    nn_reg #(.W(68)) u_prod (.clk_i(clk_i), .en_i(t2.mac),
+    nn_reg #(.W(68)) u_prod (.clk_i(clk_i), .en_i(m0.mac),
         .d_i(prod_d[4*r +: 4]), .q_o(prod[4*r +: 4]));
     nn_reg #(.W(24)) u_acc0  (.clk_i(clk_i), .en_i(m1.mac),  .d_i(acc_d[4*r]), .q_o(acc[4*r]));
     nn_reg #(.W(24)) u_hold0 (.clk_i(clk_i), .en_i(m2_last), .d_i(acc[4*r]),   .q_o(hold[4*r]));
@@ -562,7 +571,7 @@ module nn_accel #(
   assign rq_on = rq_rem != 0;
   assign rq_go = rq_on && !(rq_ln == 2'd0 && opend[rq_r]);
 
-  // A new set lands in hold 6 cycles or more after its last read is issued,
+  // A new set lands in hold 7 cycles or more after its last read is issued,
   // so it may be issued once at most 6 results are left that cannot be held
   // up: those of rows whose output words are free.
   logic last_fly;                          // a set is on its way to hold
@@ -584,8 +593,8 @@ module nn_accel #(
     logic [1:0] word, lane;                // output word buffer position
     logic [3:0] shr;
   } qtag_t;
-  /* verilator lint_off UNUSEDSIGNAL */   // q3's shift
-  qtag_t q0, q1, q2, q3;
+  /* verilator lint_off UNUSEDSIGNAL */   // q3's and q4's shift
+  qtag_t q0, q1, q2, q3, q4;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [3:0][31:0] qp, qp_d;             // hold * byte b of mul
   logic signed [23:0] qv, q_shd;
@@ -600,6 +609,7 @@ module nn_accel #(
     nn_keep #(.W(8), .COPY(3*b + 1)) u_qm0 (.clk_i(clk_i), .en_i(rq_go), .d_i(qm8_d[8*b +: 8]), .q_o(qm0));
     nn_keep #(.W(8), .COPY(3*b + 2)) u_qm1 (.clk_i(clk_i), .en_i(rq_go), .d_i(qm8_d[8*b +: 8]), .q_o(qm1));
     nn_mul24x8u u_mul (.a_i(qa), .b0_i(qm0), .b1_i(qm1), .p_o(qp_d[b]));
+    nn_reg #(.W(32)) u_q1 (.clk_i(clk_i), .en_i(q0.v), .d_i(qp_d[b]), .q_o(qp[b]));
   end
 
   logic q1_half;                           // the first step rounds
@@ -619,7 +629,7 @@ module nn_accel #(
   assign q_sh = $signed({qv, 15'b0}) >>> q2.shr;
 
   nn_add #(.W(25)) u_qzp (.a_i(25'(q_shd)), .b_i(25'(c_yzp)), .cin_i(q_inc), .sum_o(q_zp));
-  logic [7:0] q_byte;
+  logic [7:0] q_byte, q_out;
   assign q_byte = (q_zp[24:7] == {18{q_zp[24]}}) ? q_zp[7:0] : {q_zp[24], {7{!q_zp[24]}}};
 
   always_ff @(posedge cclk) begin
@@ -630,6 +640,7 @@ module nn_accel #(
       q1 <= '0;
       q2 <= '0;
       q3 <= '0;
+      q4 <= '0;
     end else begin
       if (m2_last)    rq_rem <= dw_q ? {1'b0, m2_nr, 2'b0} + 5'd4 : 5'(m2_nr) + 5'd1;
       else if (rq_go) rq_rem <= rq_rem - 5'd1;
@@ -639,6 +650,7 @@ module nn_accel #(
       q1 <= q0;
       q2 <= q1;
       q3 <= q2;
+      q4 <= q3;
     end
     if (m2_last) begin
       rq_r   <= 2'd0;
@@ -651,14 +663,14 @@ module nn_accel #(
     end
   end
 
-  nn_reg #(.W(128)) u_q1 (.clk_i(clk_i), .en_i(q0.v), .d_i(qp_d), .q_o(qp));
   nn_reg #(.W(24)) u_q2 (.clk_i(clk_i), .en_i(q1.v), .d_i(q_full[54:31]), .q_o(qv));
   nn_reg #(.W(25)) u_q3 (.clk_i(clk_i), .en_i(q2.v), .q_o({q_shd, q_inc}),
                          .d_i({q_sh[38:15], q_sh[14] && (c_single || !qv[23] || q_sh[13:0] != 0)}));
+  nn_reg #(.W(8)) u_q4 (.clk_i(clk_i), .en_i(q3.v), .d_i(q_byte), .q_o(q_out));
   for (genvar w = 0; w < 4; w++) begin : g_obuf
     for (genvar l = 0; l < 4; l++) begin : g_byte
-      nn_reg #(.W(8)) u_r (.clk_i(clk_i), .en_i(q3.v && q3.word == 2'(w) && q3.lane == 2'(l)),
-                           .d_i(q_byte), .q_o(obuf[w][8*l +: 8]));
+      nn_reg #(.W(8)) u_r (.clk_i(clk_i), .en_i(q4.v && q4.word == 2'(w) && q4.lane == 2'(l)),
+                           .d_i(q_out), .q_o(obuf[w][8*l +: 8]));
     end
   end
 
@@ -695,7 +707,7 @@ module nn_accel #(
       w_cnt  <= 8'd0;
     end else begin
       if (rq_go && rq_ln == 2'd0) opend[rq_r] <= 1'b1;
-      if (q3.v && q3.lane == 2'd3) oready[q3.word] <= 1'b1;
+      if (q4.v && q4.lane == 2'd3) oready[q4.word] <= 1'b1;
       if (take_wr) begin
         opend[wptr]  <= 1'b0;
         oready[wptr] <= 1'b0;
@@ -734,7 +746,7 @@ module nn_accel #(
       $error("nn_accel: descriptor with K < 2 or no pixels");
     if (m2_last && !(rq_rem == 0 || (rq_rem == 5'd1 && rq_go)))
       $error("nn_accel: accumulators overwritten before requantization");
-    if (q3.v && oready[q3.word])
+    if (q4.v && oready[q4.word])
       $error("nn_accel: output word overwritten before it was written");
     if (go && state != S_IDLE)
       $error("nn_accel: doorbell while busy (ignored)");
