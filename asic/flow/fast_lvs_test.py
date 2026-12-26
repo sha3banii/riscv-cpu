@@ -1,4 +1,4 @@
-"""Planted errors for fast_lvs.py:  fast_lvs_test.py layout.spice netlist.pnl.v top"""
+"""Planted errors for fast_lvs.py:  fast_lvs_test.py layout.spice netlist.pnl.v top [tries per kind, default 12]"""
 import copy, random, sys
 from fast_lvs import spice, verilog, compare
 (a, ap), (b, bp) = spice(sys.argv[1], sys.argv[3]), verilog(sys.argv[2], sys.argv[3])
@@ -13,6 +13,10 @@ sig = lambda n: sorted(a[n][1].keys() - sup)
 def edit(kind):
     """-> {cell: new entry or None}, ports"""
     n = rnd.choice(logic); t, c = a[n]; c = dict(c)
+    if kind == 'macro pins':
+        n = rnd.choice([m for m in names if a[m][0].startswith('CF_')]); t, c = a[n]; c = dict(c)
+        p, q = rnd.choice([(p, q) for p in c for q in c if p[:2] == q[:2] in ('AD', 'DI', 'DO') and c[p] != c[q]])
+        c[p], c[q] = c[q], c[p]; return {n: (t, c)}, ap
     if kind == 'swapped pins':
         while True:
             p, q = rnd.sample(sig(n), 2)
@@ -32,8 +36,8 @@ def edit(kind):
     if kind == 'filler power': n = rnd.choice([m for m in names if m.startswith('FILLER')]); return {n: (a[n][0], {**a[n][1], 'VGND': 'loose'})}, ap
     if kind == 'missing port': return {}, ap - {rnd.choice(sorted(ap))}
 bad = 0
-for kind in ('swapped pins', 'open', 'short', 'wrong size', 'missing cell', 'extra cell', 'power pin', 'floating well', 'filler power', 'missing port'):
-    k = 0; num = 12
+for kind in ('swapped pins', 'open', 'short', 'wrong size', 'missing cell', 'extra cell', 'power pin', 'floating well', 'filler power', 'missing port') + (('macro pins',) if any(a[m][0].startswith('CF_') for m in names) else ()):
+    k = 0; num = int(sys.argv[4]) if len(sys.argv) > 4 else 12
     for _ in range(num):
         e, ports = edit(kind); m = {**a, **e}; m = {n: v for n, v in m.items() if v}
         k += bool(compare(m, ports, b, bp)[0])

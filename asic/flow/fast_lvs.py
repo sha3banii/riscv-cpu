@@ -40,21 +40,30 @@ def verilog(path, top):
     t = open(path).read()
     t = re.sub(r'//[^\n]*|/\*.*?\*/|\(\*.*?\*\)', '', t, flags=re.S)
     if re.findall(r'\bmodule\s+(\S+)', t) != [top]: sys.exit('expected the single flat module ' + top)
-    if re.search(r'^\s*assign\b', t, re.M): sys.exit('assign statements: not supported')
-    ports = set()
+    ports, alias = set(), {}          # assign port = net: one net, under the port's name
     for m in re.finditer(r'^\s*(?:input|output|inout)\s+(?:wire\s+)?(?:\[(\d+):(\d+)\]\s*)?([^;]+);', t, re.M):
         for n in m[3].split(','):
             n = clean(n.strip())
             if m[1] is None: ports.add(n)
             else: ports |= {f'{n}[{i}]' for i in range(min(int(m[1]), int(m[2])), max(int(m[1]), int(m[2])) + 1)}
+    for m in re.finditer(r'^\s*assign\s+(.*?)\s*=\s*(.*?)\s*;', t, re.M):
+        x, y = (clean(re.sub(r'\s', '', g)) for g in m.groups())
+        if x not in ports or y in ports or y in alias or not re.fullmatch(r'[^{}\':]+', y):
+            sys.exit('assign not understood: ' + m[0].strip())
+        alias[y] = x
     cells = {}
     for m in re.finditer(r'^\s*(sky130_\w+|CF_\w+)\s+(\\\S+|\w+)\s*\((.*?)\)\s*;', t, re.M | re.S):
         n = clean(m[2]).replace('/', '_')         # as Magic writes it
         if n in cells: sys.exit('cell twice in the netlist: ' + n)
         c = {}
-        for p, x in re.findall(r'\.(\w+)\s*\(\s*(\\\S+\s*(?:\[\d+\])?|[^()]*?)\s*\)', m[3]):
-            if '{' in x or "'" in x: sys.exit(f'bus or constant on {n}.{p}: not supported')
-            c[p] = clean(re.sub(r'\s', '', x)) or None
+        for p, x in re.findall(r'\.(\w+)\s*\(\s*(\{.*?\}|\\\S+\s*(?:\[\d+\])?|[^(){}]*?)\s*\)(?=\s*(?:,|$))', m[3], re.S):
+            bits = [x]
+            if x[:1] == '{':         # bus pin of a macro, highest bit first
+                bits = [y.strip() for y in re.split(r',(?=\s)', x[1:-1])]
+            for i, y in enumerate(reversed(bits)):
+                if "'" in y or ':' in y or not y and x[:1] == '{': sys.exit(f'constant or range on {n}.{p}: not supported')
+                y = clean(re.sub(r'\s', '', y))
+                c[p if x[:1] != '{' else f'{p}[{i}]'] = alias.get(y, y) or None
         cells[n] = (m[1], c)
     kinds = len(re.findall(r'^\s*[A-Za-z_]\w*\s+(?:\\\S+|\w+)\s*\(\s*\.', t, re.M))
     if kinds != len(cells): sys.exit(f'{kinds} instances in the netlist, {len(cells)} understood')
