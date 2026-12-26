@@ -120,9 +120,10 @@ Sign-off of the 3rd layout:
   wrong, 1,091,881 cycles as in RTL. Two netlists with one altered gate both fail.
 - **SRAM supply contacts** on the real GDS: 6,300 checked, 0 findings (1,381 with
   planted errors).
-- **Still running when this was written:** Magic and KLayout design rules, LVS
-  (netgen and fast). The 1st layout passed both LVS tools, the 2nd passed
-  KLayout's rules and Magic's on the real GDS.
+- **Design rules:** KLayout 0. Magic on the real GDS: 0 outside the SRAMs, 168
+  reports inside them (below).
+- **LVS:** the fast check passes (813,967 cells, 79,625 nets). Netgen was still
+  running when this was written; both tools passed the 1st layout.
 
 What Magic reports on these layouts and why it is not an error:
 
