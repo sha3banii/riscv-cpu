@@ -24,13 +24,15 @@ such config variable and does not warn. It has to be in the environment:
 "openlane ..."`. In a container: `docker run -e LAYERS_RC=...`
 (`asic/nn_accel/run.sh`). `nix-shell --pure` would drop it.
 
-Same accelerator RTL, same 10.5ns target, accelerator alone, before signoff:
+Same accelerator RTL, same 10.5ns target, accelerator alone, both layouts
+clean in DRC (Magic, KLayout), antennas and LVS (netgen):
 
 | | Default | With `LAYERS_RC` |
 |---|---|---|
 | Slow corner | 11.26ns, 88.8MHz | 10.12ns, 98.8MHz |
 | Pins over the slew limit, slow corner | 291 | 0 |
 | Cell area | 0.426mm2 | 0.449mm2 |
+| Power running keyword spotting, typical, 100MHz | 33.7mW | 35.7mW |
 
 **Not tried on the full chip.** No setting for it was found in this repository's
 scripts at `7ad5432`; the unpushed commits were not visible here. The gain may
@@ -62,7 +64,7 @@ not tested.
     python3 asic/flow/fast_lvs.py <run>/final/spice/<top>.spice <run>/final/pnl/<top>.pnl.v <top>
 
 Magic keeps the cell names, so the match only has to be checked, not searched for:
-3 seconds against netgen's 41 minutes, same verdict on two layouts, and 120 of 120
+3 seconds against netgen's 41 minutes, same verdict on three layouts, and 120 of 120
 planted errors found. Not tried with SRAM macros. Constants, buses on pins or
 `assign` in the netlist make it stop with a message. Keep netgen for the final
 signoff.
@@ -71,7 +73,8 @@ signoff.
 
 - `RUN_HEURISTIC_DIODE_INSERTION: false`: 24,200 antenna diodes became 2,400, and
   the cell area fell by 0.05mm2 (with other changes). Routing repair fixed the
-  antennas in two of three runs; the third had one pin 2% over.
+  antennas in two of three runs; the third had one pin 2% over, fixed
+  by continuing as below.
 - To continue antenna repair without routing again:
   `openlane --run-tag new --with-initial-state <run>/<n>-riscvcpu-detailedroutingantennarepair/state_out.json --from RiscvCpu.DetailedRoutingAntennaRepair config.json`
 - `KLAYOUT_DRC_THREADS` is unset by default.

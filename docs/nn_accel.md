@@ -18,7 +18,7 @@ banks), RTL simulation, cycles from "input ready" to "12 outputs stored":
 
 - The times assume that the accelerator keeps `runs/c9`'s clock
   (71.5MHz guaranteed, 125MHz typical, the SRAMs' limit). The accelerator's
-  own layout reaches 88.8MHz guaranteed; the whole chip is not shown yet.
+  own layout reaches 98.8MHz guaranteed; the whole chip is not shown yet.
 - The unpushed PC version (`c13`, with 4-way INT8 dot-product instructions)
   takes 1,510,685 cycles, from that session's records: the accelerator needs
   **6.1 times fewer**.
@@ -95,30 +95,33 @@ placement file fits either way. For the chip: set `ACCEL` on `riscv_soc` in
 
 ## Layout of the accelerator alone (sky130)
 
-`asic/nn_accel/`: OpenLane 2.3.10, target 10.5ns (missed by 0.76ns), clock gates included
+`asic/nn_accel/`: OpenLane 2.3.10, target 10.5ns (met), clock gates included
 (`NN_CLKGATE`). The pins are timed against assumptions about the rest of the
 chip (`nn_accel.sdc`).
 
-| | 1st layout | 2nd | **3rd (final)** |
-|---|---|---|---|
-| Guaranteed (slow corner) | 14.0ns, 71.6MHz | 11.9ns, 84.2MHz | **11.26ns, 88.8MHz** |
-| Typical | 8.8ns | 8.5ns | **8.1ns, 123MHz** (between registers: 5.8ns) |
-| Cells | 0.482mm² | 0.429mm² | **0.426mm²** |
-| Block | 0.824mm² | 0.840mm² | **0.836mm²** (53% filled) |
-| Routing / antenna violations | 0 / 0 | 0 / 0 | **0 / 0** |
-| DRC (Magic, KLayout), LVS | clean | not run | **clean** |
-| Hold between registers | met | missed by 0.07ns | **met at all corners** |
+| | 1st layout | 2nd | 3rd | **4th (final)** |
+|---|---|---|---|---|
+| Guaranteed (slow corner) | 14.0ns, 71.6MHz | 11.9ns, 84.2MHz | 11.26ns, 88.8MHz | **10.12ns, 98.8MHz** |
+| Typical | 8.8ns | 8.5ns | 8.1ns, 123MHz | **8.1ns, 124MHz** (between registers: 5.3ns) |
+| Cells | 0.482mm² | 0.429mm² | 0.426mm² | **0.449mm²** |
+| Block | 0.824mm² | 0.840mm² | 0.836mm² | **0.836mm²** |
+| Routing / antenna violations | 0 / 0 | 0 / 0 | 0 / 0 | **0 / 0** |
+| Pins over the 0.75ns slew limit, slow corner | | | 291 | **0** |
+| DRC (Magic, KLayout), LVS | clean | not run | clean | **clean** |
+| Hold between registers | met | missed by 0.07ns | met | **met at all corners** |
 
 For comparison: `c9` guarantees 71.5MHz, the unpushed `c13` 86.3MHz. The
-accelerator would not limit either, with little margin for `c13`.
+accelerator would not limit either.
+
+The 4th layout has the same RTL as the 3rd. The difference is `LAYERS_RC` in
+`run.sh`: OpenROAD by default assumes half the real wire load and stops
+repairing too early (`docs/handoff_layout_flow.md`).
 
 Open points:
 
-- 291 pins switch slower than the 0.75ns limit in the slow corner (worst
-  0.94ns).
-- Hold at one input, `core_req_i`, misses by 0.25ns in the slow corner. It
-  depends on the assumed clock delay outside the block.
-- Both, and the timing at the pins, need the whole-chip layout.
+- Hold at five output pins (`mem_addr_o`, `mem_wdata_o`) misses by up to 0.015ns
+  in the fast corner. It depends on the assumed clock delay outside the block.
+- That and the timing at the pins need the whole-chip layout.
 
 What the layouts led to:
 
@@ -155,10 +158,10 @@ extracted wires, typical corner, 1.8V, 25C):
 
 | | At 100MHz | Per cycle |
 |---|---|---|
-| Running keyword spotting | 33.7mW | 337pJ (85µJ per inference) |
-| Idle, the core running | 1.8mW | 18pJ |
+| Running keyword spotting | 35.7mW | 357pJ (90µJ per inference) |
+| Idle, the core running | 1.9mW | 19pJ |
 
-Idle power is 86% clock tree.
+Idle power is 83% clock tree. The 3rd layout took 33.7mW and 1.8mW.
 
 **The whole user design, before layout** (`asic/power/`, crude wires): one
 inference, 251,702 cycles, outputs correct.
