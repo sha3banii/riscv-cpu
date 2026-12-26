@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # docs/nn_accel.md. Build and time keyword spotting: run.sh <cpu|cpu_tuned|accel> [n vectors]
 # run.sh soc: the accelerated program on the whole user design, over Wishbone
-# (env OPT: compiler level, default -O2; OUT: work directory; HW_ACCEL=0/1:
+# (env OPT: compiler level, default -O2; CDEFS=-DPOLL: poll, no sleep; OUT: work directory; HW_ACCEL=0/1:
 # accelerator in the RTL, default only for `accel`.)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; root="$here/../.."
@@ -13,7 +13,7 @@ hw="${HW_ACCEL:-$([ "$mode" = accel ] && echo 1 || echo 0)}"
 python3 "$here/make_model.py" "$here/../kws/kws_model.h" "$o/kws_accel_model.h"
 gcc -O2 -w "$here/make_vectors.c" -o "$o/mkvec"; "$o/mkvec" "$n" > "$o/vectors.hex"
 riscv64-unknown-elf-gcc -march=rv32im -mabi=ilp32 $opt -w -nostdlib -nostartfiles -ffreestanding \
-    -ffunction-sections -fdata-sections -Wl,--gc-sections -D"${mode^^}" "${flags[@]}" -I"$o" \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -D"${mode^^}" "${flags[@]}" ${CDEFS:-} -I"$o" \
     -T "$root/sw/coremark/link.ld" "$root/sw/coremark/crt0.S" "$here/kws_bench.c" -lgcc -o "$o/kws.elf"
 riscv64-unknown-elf-size "$o/kws.elf" | tail -1 | awk '{print "  code+const " $1 ", data " $2 ", bss " $3}'
 hex() { python3 -c "
@@ -24,7 +24,7 @@ riscv64-unknown-elf-objcopy -O binary -j .rodata -j .data "$o/kws.elf" "$o/d.bin
 [ "$(wc -l < "$o/imem.hex")" -le 4096 ] || { echo "code exceeds 16KB"; exit 2; }
 if [ $tb = tb_kws_soc ]; then par=(-GIWORDS="$(wc -l < "$o/imem.hex")" -GDWORDS="$(wc -l < "$o/dmem.hex")")
 else par=(-GACCEL="$hw" -GNVEC="$n" -GVEC_HEX="\"$o/vectors.hex\""); fi
-verilator --binary --timing -Wno-fatal -Wno-WIDTH -O3 -CFLAGS -O2 -j 2 --Mdir "$o/obj" \
+verilator --binary --timing ${VDEFS:-} -Wno-fatal -Wno-WIDTH -O3 -CFLAGS -O2 -j 2 --Mdir "$o/obj" \
     -GIMEM_HEX="\"$o/imem.hex\"" -GDMEM_HEX="\"$o/dmem.hex\"" "${par[@]}" \
     -I"$root/rtl" "$root"/rtl/*.sv "$root/sim/models/CF_SRAM_1024x32.v" "$here/$tb.sv" \
     --top-module $tb > "$o/build.log" 2>&1 || { grep -A4 Error "$o/build.log"; exit 2; }

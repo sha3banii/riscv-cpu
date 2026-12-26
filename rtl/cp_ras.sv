@@ -26,17 +26,28 @@ module cp_ras #(
 
   localparam int IDX_BITS = $clog2(DEPTH);
   logic [31:0]         ras [0:DEPTH-1];
+  logic                push;
+  assign push = (jal_ex_i || jalr_ex_i) && rd_ex_i == 5'd1;
   logic [IDX_BITS-1:0] ras_sp;
 
   initial begin
     ras_sp = '0;
+`ifndef NN_CLKGATE
     for (int i = 0; i < DEPTH; i++) ras[i] = 32'b0;
+`endif
   end
 
+`ifdef NN_CLKGATE   // one clock gate per entry (nn_accel.sv)
+  for (genvar i = 0; i < DEPTH; i++) begin : g_ras
+    nn_reg #(.W(32)) u_e (.clk_i(clk_i), .en_i(push && ras_sp == IDX_BITS'(i)), .d_i(pc_plus_4_ex_i), .q_o(ras[i]));
+  end
+`else
+  always_ff @(posedge clk_i) if (push) ras[ras_sp] <= pc_plus_4_ex_i;
+`endif
+
   always_ff @(posedge clk_i) begin
-    if ((jal_ex_i || jalr_ex_i) && rd_ex_i == 5'd1) begin
-      ras[ras_sp] <= pc_plus_4_ex_i;
-      ras_sp      <= ras_sp + 1'b1;
+    if (push) begin
+      ras_sp <= ras_sp + 1'b1;
     end else if (jalr_ex_i && rd_ex_i == 5'd0 && rs1_ex_i == 5'd1) begin
       ras_sp <= ras_sp - 1'b1;
     end

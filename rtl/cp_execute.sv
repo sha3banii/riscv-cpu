@@ -204,6 +204,7 @@ module cp_execute #(
   if (M_EXT) begin : g_mul
     mul_unit #(.TILED(FAST_ADDERS), .FINAL_LATE(MUL_LATE)) u_mul (
         .clk_i     (clk_i),
+        .en_i      (mul_ex_i),
         .a_i       (rdata1_mul_ex),
         .b_i       (rdata2_mul_ex),
         .a2_i      (rdata1_mul2_ex),

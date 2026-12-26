@@ -84,8 +84,12 @@ static void infer(const int8_t *x, int8_t *y) {
     MARK(1);
     asm volatile("" ::: "memory");       // the buffers are the accelerator's now
     DOORBELL = 0xACCE0000u | (A(net) & 0xFFFFu);
-    while (DOORBELL)                     // poll rarely: every load takes a cycle from it
+    while (DOORBELL)
+#ifdef POLL                              // rarely: every load takes a cycle from it
         for (int i = 0; i < 64; i++) asm volatile("");
+#else
+        asm volatile("wfi");             // sleeps until the accelerator is idle
+#endif
     asm volatile("" ::: "memory");
     MARK(2);
     softmax((const int8_t *)logits_w, y);

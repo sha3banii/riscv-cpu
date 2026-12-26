@@ -14,6 +14,6 @@ module mul_timing_wrap (
   always_ff @(posedge clk_i) begin
     a_q <= a_i; b_q <= b_i; as_q <= as_i; bs_q <= bs_i; hi_q <= hi_i; r_o <= r;
   end
-  mul_unit #(.TILED(1'b1)) u_mul (.clk_i(clk_i), .a_i(a_q), .b_i(b_q), .a_signed_i(as_q),
+  mul_unit #(.TILED(1'b1)) u_mul (.clk_i(clk_i), .en_i(1'b1), .a_i(a_q), .b_i(b_q), .a_signed_i(as_q),
                                   .b_signed_i(bs_q), .hi_i(hi_q), .result_o(r));
 endmodule

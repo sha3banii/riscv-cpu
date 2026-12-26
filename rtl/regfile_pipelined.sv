@@ -31,6 +31,19 @@ module regfile_pipelined #(
   /* verilator lint_on UNUSEDSIGNAL */
 
   // Flip-flop storage. x0 is never written (and is reset), so reads 0.
+`ifdef NN_CLKGATE   // one clock gate per register (nn_accel.sv)
+  logic [31:0] wd;
+  assign wd = rst_ni ? wdata_i : 32'b0;
+  assign reg_out[0] = 32'b0;
+  for (genvar i = 1; i < 32; i++) begin : gen_regs
+    nn_reg #(.W(32)) reg_inst (
+        .clk_i(clk_i),
+        .en_i (!rst_ni || (we_i && waddr_i == 5'(i))),
+        .d_i  (wd),
+        .q_o  (reg_out[i])
+    );
+  end
+`else
   for (genvar i = 0; i < 32; i++) begin : gen_regs
     d_ff #(.WIDTH(32)) reg_inst (
         .clk_i (clk_i),
@@ -40,6 +53,7 @@ module regfile_pipelined #(
         .q_o   (reg_out[i])
     );
   end
+`endif
 
   // LUTRAM mode (FPGA, stage 3u). The flop array's read is a 32:1 LUT
   // mux tree in which every address bit drives ~264 LUTs; on the Arty

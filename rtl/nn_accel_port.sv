@@ -31,10 +31,11 @@ module nn_accel_port (
     output logic          p_we_o,
     output logic          p_re_o,
     output logic [15:2]   p_addr_o,
-    output logic [31:0]   p_data_o
+    output logic [31:0]   p_data_o,
+    output logic          busy_o     // working, registered (the core's WFI)
 );
 
-  logic        a_re, a_we, core_req;
+  logic        a_re, a_we, core_req, busy;
   logic [15:2] a_addr;
   logic [31:0] a_wdata;
   assign core_req = re_i || we_i;
@@ -51,10 +52,9 @@ module nn_accel_port (
       .mem_addr_o    (a_addr),
       .mem_wdata_o   (a_wdata),
       .mem_rdata_i   (rdata_wb_i),
-      /* verilator lint_off PINCONNECTEMPTY */
-      .busy_o        ()
-      /* verilator lint_on PINCONNECTEMPTY */
+      .busy_o        (busy)
   );
+  always_ff @(posedge clk_i) busy_o <= busy && rst_ni;
 
   assign p_en_o   = ld_en_i || !core_req;
   assign p_we_o   = ld_en_i ? ld_we_i   : a_we;

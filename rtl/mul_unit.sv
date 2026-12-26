@@ -47,6 +47,9 @@ module mul_unit #(
     parameter bit FINAL_LATE = 1'b0
 ) (
     input  logic        clk_i,
+    /* verilator lint_off UNUSEDSIGNAL */   // NN_CLKGATE and TILED only
+    input  logic        en_i,   // a multiply is in stage 1; else its registers may keep their value
+    /* verilator lint_on UNUSEDSIGNAL */
     // Stage 1 (EX)
     input  logic [31:0] a_i,
     input  logic [31:0] b_i,
@@ -124,7 +127,15 @@ module mul_unit #(
     // FINAL_LATE was tried on 2026-12-20: the routed TT path got worse,
     // 6.06ns vs 5.64ns -- the stage-1 limit is the operand fan-out, not
     // the layer count -- so it was reverted.)
+`ifdef NN_CLKGATE   // clocked only for multiplies (nn_accel.sv)
+    logic en_q;
+    always_ff @(posedge clk_i) en_q <= en_i;
+    for (genvar g = 0; g < 11; g++) begin : g_r11
+      nn_reg #(.W(64)) u_r (.clk_i(clk_i), .en_i(en_i), .d_i(r11[64*g +: 64]), .q_o(r11_q[64*g +: 64]));
+    end
+`else
     always_ff @(posedge clk_i) r11_q <= r11;
+`endif
 
     logic [8*64-1:0] r8;
     logic [6*64-1:0] r6;
@@ -140,7 +151,13 @@ module mul_unit #(
     logic [2*64-1:0] r2_add;
     if (FINAL_LATE) begin : g_r2_q
       logic [2*64-1:0] r2_q;
+`ifdef NN_CLKGATE
+      for (genvar g = 0; g < 2; g++) begin : g_r2
+        nn_reg #(.W(64)) u_r (.clk_i(clk_i), .en_i(en_q), .d_i(r2[64*g +: 64]), .q_o(r2_q[64*g +: 64]));
+      end
+`else
       always_ff @(posedge clk_i) r2_q <= r2;
+`endif
       assign r2_add = r2_q;
     end else begin : g_r2
       assign r2_add = r2;

@@ -51,6 +51,7 @@ module imem_pipelined #(
     // stall_data_hazard.
     input  logic        hold_i,
     /* verilator lint_off UNUSEDSIGNAL */
+    input  logic        sleep_i,       // USE_SRAM: skip this cycle's read
     input  logic [31:0] addr_i,
     input  logic [31:0] addr_next_i,   // REG_OUT only: next cycle's addr_i
     /* verilator lint_on UNUSEDSIGNAL */
@@ -117,7 +118,7 @@ module imem_pipelined #(
   if (USE_SRAM) begin : g_instr_sram
     sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(2)) u_banks (
         .clk_i    (clk_i),
-        .en_i     (ld_en_i ? (ld_we_i || ld_re_i) : 1'b1),
+        .en_i     (ld_en_i ? (ld_we_i || ld_re_i) : !sleep_i),
         .we_i     (ld_en_i && ld_we_i),
         .wmask_i  (4'b1111),
         .addr_i   (ld_en_i ? ld_addr_i : addr_next_i[SAW+1:2]),

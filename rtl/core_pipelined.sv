@@ -76,7 +76,8 @@ module core_pipelined #(
     parameter int IMEM_BANKS = 4,    // 16KB (Caravel: see docs/caravel_soc.md)
     parameter int DMEM_BANKS = 16,   // 64KB
     // The neural-network accelerator (nn_accel) on the data memory's port:
-    // USE_SRAM_DMEM with 16 banks only. docs/nn_accel.md.
+    // USE_SRAM_DMEM with 16 banks only. WFI then sleeps while it works
+    // (without it, WFI is a no-op). docs/nn_accel.md.
     parameter bit ACCEL = 1'b0
 ) (
     input logic clk_i,
@@ -126,7 +127,8 @@ module core_pipelined #(
   /* verilator lint_off UNUSEDSIGNAL */   // read by the testbenches' statistics
   logic        load_use_stall;  // a load/multiply consumer waits
   /* verilator lint_on UNUSEDSIGNAL */
-  logic        stall;           // freeze fetch/decode: load_use_stall or the divide hold
+  logic        stall;           // freeze fetch/decode: load_use_stall, the divide hold or WFI
+  logic        acc_busy, asleep;  // ACCEL: WFI sleeps while the accelerator works
 
   cp_fetch #(.FAST_ADDERS(FAST_ADDERS)) u_fetch (
       .clk_i                  (clk_i),
@@ -156,6 +158,7 @@ module core_pipelined #(
   ) u_imem (
       .clk_i      (clk_i),
       .hold_i     (stall),
+      .sleep_i    (asleep),
       .addr_i     (pc),
       .addr_next_i(pc_d),
       .instr_o    (instr_id),
@@ -194,7 +197,7 @@ module core_pipelined #(
   logic [31:0] mul_result_mem; // its product (a WB value with LOAD_FMT_WB)
   logic        ld_res_mem;
 
-  cp_decode #(.LOAD_FMT_WB(LOAD_FMT_WB), .M_EXT(M_EXT)) u_decode (
+  cp_decode #(.LOAD_FMT_WB(LOAD_FMT_WB), .M_EXT(M_EXT), .WFI_EN(ACCEL)) u_decode (
       .clk_i                  (clk_i),
       .rst_ni                 (rst_ni),
       .instr_id_i             (instr_id),
@@ -216,6 +219,8 @@ module core_pipelined #(
       .id_stale_i             (id_stale),
       .div_busy_i             (div_busy),
       .div_done_i             (div_done),
+      .acc_busy_i             (acc_busy),
+      .sleep_o                (asleep),
       .rs1_o                  (rs1),
       .rs2_o                  (rs2),
       .load_use_stall_o       (load_use_stall),
@@ -407,9 +412,11 @@ module core_pipelined #(
             .p_we_o    (p_we),
             .p_re_o    (p_re),
             .p_addr_o  (p_addr),
-            .p_data_o  (p_data)
+            .p_data_o  (p_data),
+            .busy_o    (acc_busy)
         );
       end else begin : g_no_accel
+        assign acc_busy = 1'b0;
         assign p_en   = ld_en_i;
         assign p_we   = ld_we_i && !ld_imem_i;
         assign p_re   = ld_re_i && !ld_imem_i;
@@ -432,6 +439,7 @@ module core_pipelined #(
       );
       assign dmem_word_mem = 32'b0;   // no MEM-stage word (LOAD_FMT_WB only)
     end else begin : gen_dmem_ff
+      assign acc_busy = 1'b0;
       assign dmem_word_wb = 32'b0;
       dmem #(.DEPTH_BYTES(DMEM_DEPTH_BYTES), .INIT_FILE(DMEM_INIT_FILE)) u_dmem (
           .clk_i       (clk_i),
