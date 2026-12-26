@@ -122,8 +122,12 @@ Sign-off of the 3rd layout:
   planted errors).
 - **Design rules:** KLayout 0. Magic on the real GDS: 0 outside the SRAMs, 168
   reports inside them (below).
-- **LVS:** the fast check passes (813,967 cells, 79,625 nets). Netgen was still
-  running when this was written; both tools passed the 1st layout.
+- **LVS:** netgen "Circuits match uniquely", 0 differences (95 minutes); the
+  fast check agrees (813,967 cells, 79,625 nets, 20 seconds).
+
+OpenLane still ends the run with an error: the overlaps below, and setup against
+the 6ns that it was given as a target to push the tools (the chip needs 8ns at the
+typical corner because of the SRAMs).
 
 What Magic reports on these layouts and why it is not an error:
 
