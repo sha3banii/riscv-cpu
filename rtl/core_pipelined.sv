@@ -78,7 +78,10 @@ module core_pipelined #(
     // The neural-network accelerator (nn_accel) on the data memory's port:
     // USE_SRAM_DMEM with 16 banks only. WFI then sleeps while it works
     // (without it, WFI is a no-op). docs/nn_accel.md.
-    parameter bit ACCEL = 1'b0
+    parameter bit ACCEL = 1'b0,
+    // Branch prediction at fetch (cp_bpred.sv). Off on the FPGA, where the PC
+    // is the BRAM address path.
+    parameter bit BPRED = USE_SRAM_IMEM
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -108,6 +111,8 @@ module core_pipelined #(
 );
 
   localparam int IAW = 10 + ((IMEM_BANKS > 1) ? $clog2(IMEM_BANKS) : 0);
+  // The program counter: the bits that address the 16KB memory of the chip.
+  localparam int PC_W = USE_SRAM_IMEM ? IAW + 2 : 32;
   localparam int DAW = 10 + ((DMEM_BANKS > 1) ? $clog2(DMEM_BANKS) : 0);
   logic [31:0] dmem_word_wb;   // USE_SRAM_DMEM: the banks' WB-stage word
 
@@ -120,7 +125,9 @@ module core_pipelined #(
   // ---- Fetch ----
   logic [31:0] pc, pc_d, pc_id, instr_id, ras_target_id;
   logic [9:0]  rs_hz_id;   // {rs2, rs1}: the load-use compare's own copy
-  logic [2:0]  pd_id;      // predecode: {any prediction, ret, jal}
+  logic [3:0]  pd_id;      // predecode: {branch, any static prediction, ret, jal}
+  logic        bp_hit, bp_hit_id, bp_dis_id;
+  logic [31:0] bp_target;
   logic        predict_redirect_id, predict_redirect_id_d;
   logic        flush, flush_d, flush_d2;
   logic [31:0] pc_redirect_target_d;
@@ -130,7 +137,7 @@ module core_pipelined #(
   logic        stall;           // freeze fetch/decode: load_use_stall, the divide hold or WFI
   logic        acc_busy, asleep;  // ACCEL: WFI sleeps while the accelerator works
 
-  cp_fetch #(.FAST_ADDERS(FAST_ADDERS)) u_fetch (
+  cp_fetch #(.PC_W(PC_W), .BPRED(BPRED), .FAST_ADDERS(FAST_ADDERS)) u_fetch (
       .clk_i                  (clk_i),
       .rst_ni                 (rst_ni),
       .flush_d_i              (flush_d),
@@ -142,6 +149,10 @@ module core_pipelined #(
       .instr_id_i             (instr_id),
       .rs_hz_id_i             (rs_hz_id),
       .pd_id_i                (pd_id),
+      .bp_hit_i               (bp_hit),
+      .bp_target_i            (bp_target),
+      .bp_hit_id_i            (bp_hit_id),
+      .bp_dis_id_i            (bp_dis_id),
       .ras_target_id_i        (ras_target_id),
       .pc_o                   (pc),
       .pc_d_o                 (pc_d),
@@ -211,12 +222,14 @@ module core_pipelined #(
       .rd_mem_i               (rd_mem),
       // A "late" result in MEM: a load, or with LOAD_FMT_WB a multiply too
       // (its final add is in WB), so the same two-cycle stall covers both.
-      .load_mem_i             (!ld_res_mem || (LOAD_FMT_WB && mul_mem)),
+      // An aligned word load (ld_hi_mem) is ready at the start of WB.
+      .load_mem_i             ((!ld_res_mem && !ld_hi_mem) || (LOAD_FMT_WB && mul_mem)),
       .flush_i                (flush),
       .flush_d_i              (flush_d),
       .flush_d2_i             (flush_d2),
       .predict_redirect_id_d_i(predict_redirect_id_d),
       .id_stale_i             (id_stale),
+      .bp_dis_id_i            (bp_dis_id),
       .div_busy_i             (div_busy),
       .div_done_i             (div_done),
       .acc_busy_i             (acc_busy),
@@ -282,7 +295,39 @@ module core_pipelined #(
       .rdata2_o(rdata2_id)
   );
 
-  cp_ras u_ras (
+  /* verilator lint_off UNUSEDSIGNAL */   // observed by testbenches
+  logic        mispredict_ex, ras_target_mismatch_ex;
+  /* verilator lint_on UNUSEDSIGNAL */
+  /* verilator lint_off UNUSEDSIGNAL */   // BPRED only
+  logic [31:0] pc_plus_imm_ex;
+  /* verilator lint_on UNUSEDSIGNAL */
+  if (BPRED) begin : g_bpred
+    logic [PC_W-1:0] target;
+    cp_bpred #(.PC_W(PC_W)) u_bpred (
+        .clk_i      (clk_i),
+        .rst_ni     (rst_ni),
+        .stall_i    (stall),
+        .pc_i       (pc[PC_W-1:0]),
+        .hit_o      (bp_hit),
+        .target_o   (target),
+        .hit_id_o   (bp_hit_id),
+        .dis_id_o   (bp_dis_id),
+        .branch_ex_i(branch_ex),
+        .jal_ex_i   (jal_ex),
+        .taken_ex_i (branch_ex && (mispredict_ex ^ predict_taken_ex)),
+        .back_ex_i  (imm_ex[31]),
+        .pc_ex_i    (pc_ex[PC_W-1:0]),
+        .target_ex_i(pc_plus_imm_ex[PC_W-1:0])
+    );
+    assign bp_target = 32'(target);
+  end else begin : g_no_bpred
+    assign bp_hit    = 1'b0;
+    assign bp_target = 32'b0;
+    assign bp_hit_id = 1'b0;
+    assign bp_dis_id = 1'b0;
+  end
+
+  cp_ras #(.DEPTH(4), .PC_W(PC_W)) u_ras (
       .clk_i         (clk_i),
       .jal_ex_i      (jal_ex),
       .jalr_ex_i     (jalr_ex),
@@ -294,15 +339,12 @@ module core_pipelined #(
 
   // ---- Execute ----
   logic [31:0] agu_sum_ex, rdata2_ex_fwd, result_mem;
-  /* verilator lint_off UNUSEDSIGNAL */   // observed by testbenches
-  logic        mispredict_ex, ras_target_mismatch_ex;
-  /* verilator lint_on UNUSEDSIGNAL */
   logic        ld_hi_mem;
   logic [3:0]  ld_b0_mem, ld_sgn_b_mem;
   logic [2:0]  ld_b1_mem, ld_sgn_h_mem;
 
   cp_execute #(.FAST_ADDERS(FAST_ADDERS), .DUP_CRITICAL(DUP_CRITICAL), .M_EXT(M_EXT),
-               .MUL_LATE(LOAD_FMT_WB)) u_execute (
+               .PC_W(PC_W), .MUL_LATE(LOAD_FMT_WB)) u_execute (
       .clk_i                   (clk_i),
       .rst_ni                  (rst_ni),
       .reg_we_ex_i             (reg_we_ex),
@@ -356,6 +398,7 @@ module core_pipelined #(
       .flush_d2_o              (flush_d2),
       .pc_redirect_target_d_o  (pc_redirect_target_d),
       .predict_redirect_id_d_o (predict_redirect_id_d),
+      .pc_plus_imm_ex_o        (pc_plus_imm_ex),
       .result_mem_o            (result_mem),
       .reg_we_mem_o            (reg_we_mem),
       .rd_mem_o                (rd_mem),
@@ -525,9 +568,9 @@ module core_pipelined #(
     // Register the raw word (nothing between dout0 and this flop), the
     // non-load result and the selects; format in WB, which has a full
     // cycle before the register-file write. The MEM/WB bypass into EX uses
-    // the registered non-load result: loads are never forwarded from WB
-    // (cp_decode's stall holds their consumers until the register file
-    // has the value), so it never needs the formatted word.
+    // the registered non-load result, or for an aligned word load the raw
+    // word: other loads are never forwarded from WB (cp_decode's stall holds
+    // their consumers until the register file has the value).
     logic [31:0] word_wb, result_wb, res_fmt_wb;
     logic        ld_res_wb, ld_hi_wb, mul_wb;
     logic [3:0]  ld_b0_wb, ld_sgn_b_wb;
@@ -561,13 +604,13 @@ module core_pipelined #(
     // A multiply's product arrives here from mul_unit's WB stage (the
     // final add): it takes the non-load input of the formatter.
     assign res_fmt_wb = mul_wb ? mul_result_mem : result_wb;
-    assign fwd_wb = result_wb;
+    assign fwd_wb = ld_hi_wb ? word_wb : result_wb;
 
 `ifndef SYNTHESIS
     // The invariant that makes fwd_wb = result_wb correct (ex_valid: a
     // real instruction is in EX, see above).
     always @(posedge clk_i) begin
-      if (rst_ni && ex_valid && reg_we_wb && (!ld_res_wb || mul_wb) && (fwd1_wb_ex || fwd2_wb_ex || fwd2a_wb_ex))
+      if (rst_ni && ex_valid && reg_we_wb && ((!ld_res_wb && !ld_hi_wb) || mul_wb) && (fwd1_wb_ex || fwd2_wb_ex || fwd2a_wb_ex))
         $error("core_pipelined: load or multiply forwarded from WB (LOAD_FMT_WB invariant broken)");
     end
 `endif

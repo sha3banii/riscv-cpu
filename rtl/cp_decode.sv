@@ -23,7 +23,9 @@
 //     WB, so the stall also covers a matching load in MEM: the consumer
 //     waits in ID until the load is in WB and reads the value through the
 //     register file's write-through bypass (2 cycles right after a load,
-//     1 cycle one instruction later). A multiply's product likewise only
+//     1 cycle one instruction later). An aligned word needs no formatting:
+//     it forwards from WB straight off the memory's register, one cycle
+//     less (the core then keeps load_mem_i low). A multiply's product likewise only
 //     exists at the end of MEM (mul_unit), so a multiply in EX stalls its
 //     immediate consumer one cycle too; the product is a registered value
 //     in WB, so it then forwards normally. With LOAD_FMT_WB the product
@@ -60,7 +62,7 @@ module cp_decode #(
     input  logic        reg_we_mem_i,
     input  logic [4:0]  rd_mem_i,
     /* verilator lint_off UNUSEDSIGNAL */   // LOAD_FMT_WB only
-    input  logic        load_mem_i,       // the instruction in MEM is a load
+    input  logic        load_mem_i,       // the instruction in MEM is a load whose value comes late
     /* verilator lint_on UNUSEDSIGNAL */
     // Squash controls (see header).
     input  logic        flush_i,
@@ -68,6 +70,7 @@ module cp_decode #(
     input  logic        flush_d2_i,
     input  logic        predict_redirect_id_d_i,
     input  logic        id_stale_i,
+    input  logic        bp_dis_id_i,      // cp_bpred: this branch goes against the static guess
     // The divider (cp_execute): working, or presenting its result.
     /* verilator lint_off UNUSEDSIGNAL */   // M_EXT only
     input  logic        div_busy_i,
@@ -187,7 +190,7 @@ module cp_decode #(
 
   // Static branch prediction: backward (negative offset) predicts taken.
   logic predict_taken_id;
-  assign predict_taken_id = branch_id && imm_id[31];
+  assign predict_taken_id = branch_id && (imm_id[31] ^ bp_dis_id_i);
 
   // ---- Forwarding selects (compared now, registered for EX) ----
   // reg_we_ex/rd_ex: the instruction now in EX, which will be in MEM when

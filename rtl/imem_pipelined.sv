@@ -58,10 +58,11 @@ module imem_pipelined #(
     output logic [31:0] instr_o,
     output logic [9:0]  rs_hz_o,   // {rs2, rs1} of instr_o, same timing
     // Fetch-redirect predecode of instr_o, same timing (stage 3s):
-    // {any of the three, ret, jal} -- the third, a predicted-taken
+    // {a valid branch, either direction (cp_bpred),
+    // any of the three, ret, jal} -- the third, a predicted-taken
     // branch, is what's left when "any" holds without ret or jal. See
     // predecode.
-    output logic [2:0]  pd_o,
+    output logic [3:0]  pd_o,
     // USE_SRAM: the loader (core held in reset): word writes, and reads
     // (ld_re_i; the word appears on instr_o two edges later).
     /* verilator lint_off UNUSEDSIGNAL */
@@ -78,13 +79,14 @@ module imem_pipelined #(
   // (funct3 not 010/011) whose B-immediate is negative (static
   // backward-taken prediction, imm sign = instr[31]); and a RAS-
   // predictable return, JALR (funct3 000) with rd=x0, rs1=x1, imm=0.
-  function automatic logic [2:0] predecode(input logic [31:0] w);
-    logic jal, br_taken, ret;
+  function automatic logic [3:0] predecode(input logic [31:0] w);
+    logic jal, br, br_taken, ret;
     jal      = w[6:0] == 7'b1101111;
-    br_taken = w[6:0] == 7'b1100011 && w[14:13] != 2'b01 && w[31];
+    br       = w[6:0] == 7'b1100011 && w[14:13] != 2'b01;
+    br_taken = br && w[31];
     ret      = w[6:0] == 7'b1100111 && w[14:12] == 3'b000 && w[11:7] == 5'd0 &&
                w[19:15] == 5'd1 && w[31:20] == 12'd0;
-    predecode = {jal || br_taken || ret, ret, jal};
+    predecode = {br, jal || br_taken || ret, ret, jal};
   endfunction
 
   localparam int ADDR_BITS = $clog2(DEPTH_WORDS);
@@ -162,20 +164,21 @@ module imem_pipelined #(
     // byte at a time in parallel: synthesis maps the 32-bit compare as a
     // chain of or4 cells, 5.6ns at SS behind the SRAM (runs/c1).
     logic [3:0] ret_b;
-    logic       ret_d, jal_d, br_d;
+    logic       ret_d, jal_d, brv_d, br_d;
     keep_match #(.VAL(8'h67)) u_m0 (.d_i(sram_d[7:0]),   .hit_o(ret_b[0]));
     keep_match #(.VAL(8'h80)) u_m1 (.d_i(sram_d[15:8]),  .hit_o(ret_b[1]));
     keep_match #(.VAL(8'h00)) u_m2 (.d_i(sram_d[23:16]), .hit_o(ret_b[2]));
     keep_match #(.VAL(8'h00)) u_m3 (.d_i(sram_d[31:24]), .hit_o(ret_b[3]));
     assign ret_d = &ret_b;
     assign jal_d = sram_d[6:0] == 7'b1101111;
-    assign br_d  = sram_d[6:0] == 7'b1100011 && sram_d[14:13] != 2'b01 && sram_d[31];
-    keep_reg #(.W(3), .COPY(3)) u_pd (
-        .clk_i(clk_i), .en_i(!hold_i), .d_i({jal_d || br_d || ret_d, ret_d, jal_d}), .q_o(pd_o)
+    assign brv_d = sram_d[6:0] == 7'b1100011 && sram_d[14:13] != 2'b01;
+    assign br_d  = brv_d && sram_d[31];
+    keep_reg #(.W(4), .COPY(3)) u_pd (
+        .clk_i(clk_i), .en_i(!hold_i), .d_i({brv_d, jal_d || br_d || ret_d, ret_d, jal_d}), .q_o(pd_o)
     );
 `ifndef SYNTHESIS
     always_ff @(posedge clk_i)
-      if (!$isunknown(sram_d) && {jal_d || br_d || ret_d, ret_d, jal_d} != predecode(sram_d))
+      if (!$isunknown(sram_d) && {brv_d, jal_d || br_d || ret_d, ret_d, jal_d} != predecode(sram_d))
         $error("imem_pipelined: SRAM predecode differs from predecode() on %h", sram_d);
 `endif
   end else if (DUP_RS) begin : g_rs_dup
@@ -188,7 +191,7 @@ module imem_pipelined #(
     // pc_next's selects start from flops instead of an opcode/12-bit-
     // zero decode tree on the instruction register (the complete core's
     // worst path, 2026-10-29).
-    keep_reg #(.W(3), .COPY(3)) u_pd (
+    keep_reg #(.W(4), .COPY(3)) u_pd (
         .clk_i(clk_i), .en_i(!hold_i), .d_i(predecode(rdata_dup)), .q_o(pd_o)
     );
   end else begin : g_rs_shared

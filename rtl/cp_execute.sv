@@ -27,6 +27,7 @@ module cp_execute #(
     parameter bit FAST_ADDERS  = 1'b1,
     parameter bit DUP_CRITICAL = 1'b1,
     parameter bit M_EXT        = 1'b1,  // multiplier (see core_pipelined.sv)
+    parameter int PC_W         = 32,    // see cp_fetch
     parameter bit MUL_LATE     = 1'b0   // product ready in WB, not MEM (LOAD_FMT_WB)
 ) (
     input  logic        clk_i,
@@ -94,6 +95,7 @@ module cp_execute #(
     output logic        flush_d2_o,
     output logic [31:0] pc_redirect_target_d_o,
     output logic        predict_redirect_id_d_o,
+    output logic [31:0] pc_plus_imm_ex_o,   // a branch's or JAL's target, for cp_bpred
     // EX/MEM register.
     output logic [31:0] result_mem_o,
     output logic        reg_we_mem_o,
@@ -320,7 +322,7 @@ module cp_execute #(
   // no adder in front. Only meaningful when ras_predict_ex is set.
   logic [31:0] jalr_target_ex;
   assign jalr_target_ex           = {agu_sum_ex[31:1], 1'b0};
-  assign ras_target_mismatch_ex_o = {rdata1_ex_fwd[31:1], 1'b0} != ras_target_ex_i;
+  assign ras_target_mismatch_ex_o = {rdata1_ex_fwd[PC_W-1:1], 1'b0} != ras_target_ex_i[PC_W-1:0];
 
   // ---- Redirect ----
   // A mispredicted branch's correct target is whichever path fetch did
@@ -335,6 +337,8 @@ module cp_execute #(
       predict_taken_ex_i ? pc_plus_4_ex_i :
                            pc_plus_imm_ex;
   assign flush_o = flush;
+  assign pc_plus_imm_ex_o = pc_plus_imm_ex;
+  localparam logic [31:0] PC_MASK = 32'((33'd1 << PC_W) - 33'd1);
 
   always_ff @(posedge clk_i) begin
     if (!rst_ni) begin
@@ -343,7 +347,7 @@ module cp_execute #(
       predict_redirect_id_d_o <= 1'b0;
     end else begin
       flush_d_o               <= flush;
-      pc_redirect_target_d_o  <= pc_redirect_target_ex;
+      pc_redirect_target_d_o  <= pc_redirect_target_ex & PC_MASK;
       flush_d2_o              <= flush_d_o;
       predict_redirect_id_d_o <= predict_redirect_id_i;
     end

@@ -17,12 +17,20 @@
 //      squashing the wrong path (flush_d, flush_d2, predict_redirect_id_d)
 //      and in the first cycle after reset (id_stale), when ID holds no
 //      real instruction;
-//   3. pc + 4.
+//   3. the branch predictor's hit on the PC being fetched (cp_bpred, BPRED):
+//      the instruction fetched now is a jump last seen going to btb_target.
+//      Instructions predicted here don't redirect again in ID; the rest do,
+//      in the direction the predictor's counters say;
+//   4. pc + 4.
+// PC_W: the program counter keeps the bits that address the instruction
+// memory; beyond it, fetch has always wrapped.
 // A load-use stall holds the PC through its write enable rather than as
 // a mux level, so the late stall signal is the last gate before the flop.
 //
 // Design history and measurements: docs/design-notes.md (stages 3c-3s).
 module cp_fetch #(
+    parameter int PC_W        = 32,
+    parameter bit BPRED       = 1'b0,
     parameter bit FAST_ADDERS = 1'b1   // ks_adder implementation, see ks_adder.sv
 ) (
     input  logic        clk_i,
@@ -39,7 +47,13 @@ module cp_fetch #(
     input  logic [31:0] instr_id_i,
     /* verilator lint_on UNUSEDSIGNAL */
     input  logic [9:0]  rs_hz_id_i,      // instr_id[24:15], low-fanout copy
-    input  logic [2:0]  pd_id_i,         // {any prediction, ret, jal}
+    input  logic [3:0]  pd_id_i,         // {branch, any prediction, ret, jal}
+    /* verilator lint_off UNUSEDSIGNAL */   // BPRED only
+    input  logic        bp_hit_i,        // cp_bpred: pc_o jumps to bp_target_i
+    input  logic [31:0] bp_target_i,
+    input  logic        bp_hit_id_i,     // the instruction in ID was predicted at fetch
+    input  logic        bp_dis_id_i,     // a branch in ID goes against the static guess
+    /* verilator lint_on UNUSEDSIGNAL */
     input  logic [31:0] ras_target_id_i, // return-address stack top
     output logic [31:0] pc_o,
     output logic [31:0] pc_d_o,          // pc's next state (imem REG_OUT read address)
@@ -81,15 +95,22 @@ module cp_fetch #(
   // flush = 1 and flush_d = 0, a wrong-path instruction in ID may steer
   // fetch -- harmlessly, since everything fetched is still wrong-path and
   // is squashed on schedule.
-  assign predict_redirect_raw  = pd_id_i[2] && !(flush_d_i || flush_d2_i || predict_redirect_id_d_i || id_stale_i);
+  logic want_redirect;
+  if (BPRED) begin : g_bp_id
+    assign want_redirect = (pd_id_i[1] || pd_id_i[0] || (pd_id_i[3] && (instr_id_i[31] ^ bp_dis_id_i))) && !bp_hit_id_i;
+  end else begin : g_static
+    assign want_redirect = pd_id_i[2];
+  end
+  assign predict_redirect_raw  = want_redirect && !(flush_d_i || flush_d2_i || predict_redirect_id_d_i || id_stale_i);
   // The stall-gated copy feeds predict_redirect_id_d (in cp_execute): a
   // stalled instruction's prediction must not be recorded as taken yet.
   assign predict_redirect_id_o = predict_redirect_raw && !stall_i;
   assign pc_we   = flush_d_i || !stall_i;
-  assign pc_next = flush_d_i ? pc_redirect_target_d_i :
+  localparam logic [31:0] PC_MASK = 32'((33'd1 << PC_W) - 33'd1);
+  assign pc_next = PC_MASK & (flush_d_i ? pc_redirect_target_d_i :
                    predict_redirect_raw ? (pd_id_i[1] ? ras_target_id_i :
                                            pd_id_i[0] ? jal_target_id : br_target_id) :
-                   pc + 32'd4;
+                   (BPRED && bp_hit_i) ? bp_target_i : pc + 32'd4);
 
   // IF/ID PC: held with the instruction register during a load-use stall,
   // so the stalled instruction keeps its own PC for its pc-relative work.
