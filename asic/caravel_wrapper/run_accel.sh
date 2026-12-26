@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Layout of the whole user area with the accelerator (config_accel.json) in
 # OpenLane 2's container:   PDK_ROOT=<dir with sky130A> run_accel.sh [openlane arguments]
-# Two passes, because the last setup repair copies cells after the electrical
-# repair and some then miss the slew limit:
+# Two passes. The last setup repair copies cells after the electrical repair, and
+# a few then miss the library's slew limit. The second pass repairs only those
+# (real limits; with the default fanout of 10 it adds 1,500 buffers) and hold:
 #   run_accel.sh --run-tag x --to RiscvCpu.TimingPostGRT
 #   HOLD_ONLY=1 run_accel.sh --run-tag y --from RiscvCpu.AllCornerRepairDesignPostGRT \
-#       --with-initial-state /work/asic/caravel_wrapper/runs/x/<n>-riscvcpu-timingpostgrt/state_out.json
+#       --with-initial-state /work/asic/caravel_wrapper/runs/x/<n>-riscvcpu-timingpostgrt/state_out.json \
+#       --skip OpenROAD.RepairAntennas -c MAX_FANOUT_CONSTRAINT=1000 -c MAX_TRANSITION_CONSTRAINT=1.2 \
+#       -c MAX_CAPACITANCE_CONSTRAINT=1.0 -c GRT_DESIGN_REPAIR_MAX_SLEW_PCT=0 -c GRT_DESIGN_REPAIR_MAX_CAP_PCT=0
 # Needs asic/cf_sram/fetch.sh first. Wire load: asic/nn_accel/run.sh.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
