@@ -72,7 +72,7 @@ hold figure was 0.07 to 0.09ns too optimistic in the fast corner: leave at least
 Magic keeps the cell names, so the match only has to be checked, not searched for:
 3 seconds against netgen's 41 minutes, same verdict on three layouts, and 120 of 120
 planted errors found. The full chip with its 20 SRAMs (812,957 cells, 79,533 nets) takes 23
-seconds; netgen took 95 minutes or more; same verdict on two layouts; 33 of 33 planted errors
+seconds; netgen took 90 to 95 minutes; same verdict on two layouts; 33 of 33 planted errors
 found. Keep netgen for the final signoff.
 
 ## 4. Smaller things
