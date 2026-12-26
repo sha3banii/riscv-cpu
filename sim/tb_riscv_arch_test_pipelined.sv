@@ -22,7 +22,10 @@ module tb_riscv_arch_test_pipelined #(
     // register file. 0 = the defaults (ASIC). Run with -GFPGA_CFG=1.
     parameter int FPGA_CFG = 0,
     // 1: load formatting in WB (core LOAD_FMT_WB), the ASIC SRAM read fix.
-    parameter int    LOAD_FMT_WB = 0);
+    parameter int    LOAD_FMT_WB = 0,
+    // 1: the chip's memories (banked 4KB SRAM macros) and with them its branch
+    // prediction and short PC. Run with -GSRAM=1 -GLOAD_FMT_WB=1.
+    parameter int    SRAM = 0);
 
   localparam int IMEM_WORDS = 'h10000;
   localparam int DMEM_BYTES = 'h10000;
@@ -40,7 +43,11 @@ module tb_riscv_arch_test_pipelined #(
       .DUP_CRITICAL    (FPGA_CFG == 0),
       .LUTRAM_RF       (FPGA_CFG != 0),
       .IMEM_REG_OUT    (FPGA_CFG != 0),
-      .LOAD_FMT_WB     (LOAD_FMT_WB != 0)
+      .LOAD_FMT_WB     (LOAD_FMT_WB != 0),
+      .USE_SRAM_IMEM   (SRAM != 0),
+      .USE_SRAM_DMEM   (SRAM != 0),
+      .IMEM_BANKS      (IMEM_WORDS / 1024),
+      .DMEM_BANKS      (DMEM_BYTES / 4096)
   ) DUT (
       .clk_i  (clk),
       .rst_ni (rst_n)
@@ -55,7 +62,26 @@ module tb_riscv_arch_test_pipelined #(
   // HALT_INDEX is a word-aligned byte address, so /4 gives the word
   // index directly.
   logic [31:0] halt_word;
-  assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX/4];
+  logic [31:0] image_i [IMEM_WORDS];
+  logic [31:0] image_d [DMEM_BYTES/4];
+  event load;
+  if (SRAM != 0) begin : g_sram
+    assign halt_word = DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[HALT_INDEX/4096].u_macro.mem[(HALT_INDEX/4) % 1024];
+    for (genvar b = 0; b < IMEM_WORDS / 1024; b++) begin : g_i
+      always @(load) for (int w = 0; w < 1024; w++)
+        DUT.u_imem.g_instr_sram.u_banks.g_bank[b].u_macro.mem[w] = image_i[1024*b + w];
+    end
+    for (genvar b = 0; b < DMEM_BYTES / 4096; b++) begin : g_d
+      always @(load) for (int w = 0; w < 1024; w++)
+        DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[b].u_macro.mem[w] = image_d[1024*b + w];
+    end
+  end else begin : g_ff
+    assign halt_word = DUT.gen_dmem_ff.u_dmem.mem[HALT_INDEX/4];
+    always @(load) begin
+      for (int w = 0; w < IMEM_WORDS; w++) DUT.u_imem.mem[w] = image_i[w];
+      for (int w = 0; w < DMEM_BYTES/4; w++) DUT.gen_dmem_ff.u_dmem.mem[w] = image_d[w];
+    end
+  end
 
   int cycles;
   localparam int MAX_CYCLES = 200_000;
@@ -79,8 +105,12 @@ module tb_riscv_arch_test_pipelined #(
     // $readmemh(INIT_FILE, mem) -- always overwritten with the real
     // content right after regardless.
     #0;
-    $readmemh(imem_hex, DUT.u_imem.mem);
-    $readmemh(dmem_hex, DUT.gen_dmem_ff.u_dmem.mem);
+    for (int w = 0; w < IMEM_WORDS; w++) image_i[w] = 32'b0;
+    for (int w = 0; w < DMEM_BYTES/4; w++) image_d[w] = 32'b0;
+    $readmemh(imem_hex, image_i);
+    $readmemh(dmem_hex, image_d);
+    -> load;
+    #1;
 
     rst_n = 0;
     @(posedge clk); #1;

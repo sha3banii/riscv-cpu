@@ -1,0 +1,207 @@
+{
+    "DESIGN_NAME": "user_project_wrapper",
+    "VERILOG_FILES": [
+        "dir::../../rtl/keep_dup.sv",
+        "dir::../../rtl/d_ff.sv",
+        "dir::../../rtl/decoder.sv",
+        "dir::../../rtl/regfile_pipelined.sv",
+        "dir::../../rtl/sram_banks.sv",
+        "dir::../../rtl/dmem_banked.sv",
+        "dir::../../rtl/imem_pipelined.sv",
+        "dir::../../rtl/dmem.sv",
+        "dir::../../rtl/ks_adder.sv",
+        "dir::../../rtl/ex_alu.sv",
+        "dir::../../rtl/ex_alu_decode.sv",
+        "dir::../../rtl/load_fmt.sv",
+        "dir::../../rtl/mul_unit.sv",
+        "dir::../../rtl/div_unit.sv",
+        "dir::../../rtl/cp_fetch.sv",
+        "dir::../../rtl/cp_decode.sv",
+        "dir::../../rtl/cp_execute.sv",
+        "dir::../../rtl/cp_ras.sv",
+        "dir::../../rtl/cp_bpred.sv",
+        "dir::../../rtl/nn_accel.sv",
+        "dir::../../rtl/nn_accel_port.sv",
+        "dir::../../rtl/core_pipelined.sv",
+        "dir::../../rtl/cycle_counter.sv",
+        "dir::../../rtl/riscv_soc.sv",
+        "dir::../../rtl/user_project_wrapper.sv",
+        "dir::../cf_sram/CF_SRAM_1024x32_blackbox.v"
+    ],
+    "CLOCK_PORT": [
+        "user_clock2",
+        "wb_clk_i"
+    ],
+    "CLOCK_PERIOD": 10.4,
+    "STA_CORNERS": [
+        "nom_tt_025C_1v80",
+        "max_ss_100C_1v60",
+        "min_ff_n40C_1v95"
+    ],
+    "FP_SIZING": "absolute",
+    "DIE_AREA": [
+        0,
+        0,
+        2920,
+        3520
+    ],
+    "PL_TARGET_DENSITY_PCT": 50,
+    "PL_TIME_DRIVEN": true,
+    "PL_ROUTABILITY_DRIVEN": true,
+    "MACRO_PLACEMENT_CFG": "dir::macro_placement.cfg",
+    "VDD_NETS": [
+        "vccd1",
+        "vccd2",
+        "vdda1",
+        "vdda2"
+    ],
+    "GND_NETS": [
+        "vssd1",
+        "vssd2",
+        "vssa1",
+        "vssa2"
+    ],
+    "GRT_ANTENNA_ITERS": 25,
+    "GRT_ANTENNA_MARGIN": 50,
+    "MAGIC_DRC_USE_GDS": false,
+    "QUIT_ON_MAGIC_DRC": false,
+    "RUN_KLAYOUT_XOR": false,
+    "SYNTH_STRATEGY": "AREA 0",
+    "EXTRA_EXCLUDED_CELLS": [
+        "sky130_fd_sc_hd__or3_1",
+        "sky130_fd_sc_hd__or3_2",
+        "sky130_fd_sc_hd__or3_4",
+        "sky130_fd_sc_hd__or3b_1",
+        "sky130_fd_sc_hd__or3b_2",
+        "sky130_fd_sc_hd__or3b_4",
+        "sky130_fd_sc_hd__or4_1",
+        "sky130_fd_sc_hd__or4_2",
+        "sky130_fd_sc_hd__or4_4",
+        "sky130_fd_sc_hd__or4b_1",
+        "sky130_fd_sc_hd__or4b_2",
+        "sky130_fd_sc_hd__or4b_4",
+        "sky130_fd_sc_hd__or4bb_1",
+        "sky130_fd_sc_hd__or4bb_2",
+        "sky130_fd_sc_hd__or4bb_4",
+        "sky130_fd_sc_hd__nor3_1",
+        "sky130_fd_sc_hd__nor3_2",
+        "sky130_fd_sc_hd__nor3_4",
+        "sky130_fd_sc_hd__nor3b_1",
+        "sky130_fd_sc_hd__nor3b_2",
+        "sky130_fd_sc_hd__nor3b_4",
+        "sky130_fd_sc_hd__nor4_1",
+        "sky130_fd_sc_hd__nor4_2",
+        "sky130_fd_sc_hd__nor4_4",
+        "sky130_fd_sc_hd__nor4b_1",
+        "sky130_fd_sc_hd__nor4b_2",
+        "sky130_fd_sc_hd__nor4b_4",
+        "sky130_fd_sc_hd__nor4bb_1",
+        "sky130_fd_sc_hd__nor4bb_2",
+        "sky130_fd_sc_hd__nor4bb_4",
+        "sky130_fd_sc_hd__a2111o_1",
+        "sky130_fd_sc_hd__a2111o_2",
+        "sky130_fd_sc_hd__a2111o_4",
+        "sky130_fd_sc_hd__a2111oi_1",
+        "sky130_fd_sc_hd__a2111oi_2",
+        "sky130_fd_sc_hd__a2111oi_4",
+        "sky130_fd_sc_hd__a311o_1",
+        "sky130_fd_sc_hd__a311o_2",
+        "sky130_fd_sc_hd__a311o_4",
+        "sky130_fd_sc_hd__a311oi_1",
+        "sky130_fd_sc_hd__a311oi_2",
+        "sky130_fd_sc_hd__a311oi_4",
+        "sky130_fd_sc_hd__o41a_1",
+        "sky130_fd_sc_hd__o41a_2",
+        "sky130_fd_sc_hd__o41a_4",
+        "sky130_fd_sc_hd__o41ai_1",
+        "sky130_fd_sc_hd__o41ai_2",
+        "sky130_fd_sc_hd__o41ai_4",
+        "sky130_fd_sc_hd__dlymetal6s2s_1",
+        "sky130_fd_sc_hd__dlymetal6s4s_1",
+        "sky130_fd_sc_hd__dlymetal6s6s_1"
+    ],
+    "RUN_POST_GRT_DESIGN_REPAIR": true,
+    "PNR_SDC_FILE": "dir::pnr_accel.sdc",
+    "SIGNOFF_SDC_FILE": "dir::user_project_wrapper.sdc",
+    "RSZ_CORNERS": [
+        "max_ss_100C_1v60",
+        "min_ff_n40C_1v95"
+    ],
+    "CTS_CORNERS": [
+        "max_ss_100C_1v60"
+    ],
+    "meta": {
+        "version": 2,
+        "flow": "Classic",
+        "substituting_steps": {
+            "OpenROAD.RepairDesignPostGPL": "RiscvCpu.AllCornerRepairDesignPostGPL",
+            "OpenROAD.RepairDesignPostGRT": "RiscvCpu.AllCornerRepairDesignPostGRT",
+            "OpenROAD.DetailedRouting": "RiscvCpu.DetailedRoutingAntennaRepair",
+            "OpenROAD.CTS": "RiscvCpu.SRAMClockCTS",
+            "OpenROAD.ResizerTimingPostGRT": "RiscvCpu.TimingPostGRT"
+        }
+    },
+    "DESIGN_REPAIR_MAX_SLEW_PCT": 15,
+    "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 15,
+    "DESIGN_REPAIR_MAX_CAP_PCT": 15,
+    "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 15,
+    "RUN_HEURISTIC_DIODE_INSERTION": false,
+    "PDN_MACRO_CONNECTIONS": [
+        "u_soc.u_core.*u_macro vccd1 vssd1 vpwra vgnd",
+        "u_soc.u_core.*u_macro vccd1 vssd1 vpwrp vgnd",
+        "u_soc.u_core.*u_macro vccd1 vssd1 vpwrm vgnd",
+        "u_soc.u_core.*u_macro vccd1 vssd1 vpb vnb"
+    ],
+    "LINTER_DEFINES": [
+        "SYNTHESIS",
+        "WITH_ACCEL",
+        "NN_CLKGATE"
+    ],
+    "FP_DEF_TEMPLATE": "dir::user_project_wrapper_template.def",
+    "FP_PDN_CORE_RING": true,
+    "FP_PDN_CORE_RING_VWIDTH": 3.1,
+    "FP_PDN_CORE_RING_HWIDTH": 3.1,
+    "FP_PDN_CORE_RING_VOFFSET": 12.45,
+    "FP_PDN_CORE_RING_HOFFSET": 12.45,
+    "FP_PDN_CORE_RING_VSPACING": 1.7,
+    "FP_PDN_CORE_RING_HSPACING": 1.7,
+    "FP_PDN_VWIDTH": 3.1,
+    "FP_PDN_HWIDTH": 3.1,
+    "FP_PDN_VSPACING": 5,
+    "FP_PDN_HSPACING": 15.5,
+    "FP_PDN_VPITCH": 144.44,
+    "FP_PDN_HPITCH": 180,
+    "FP_PDN_VOFFSET": 6.03,
+    "FP_PDN_HOFFSET": 5,
+    "MAGIC_ZEROIZE_ORIGIN": false,
+    "MAGIC_DEF_LABELS": false,
+    "CTS_CLK_MAX_WIRE_LENGTH": 600,
+    "MACROS": {
+        "CF_SRAM_1024x32": {
+            "gds": [
+                "dir::../cf_sram/vendor/gds/CF_SRAM_1024x32.gds"
+            ],
+            "lef": [
+                "dir::../cf_sram/flow.lef"
+            ],
+            "lib": {
+                "*_tt_025C_1v80": "dir::../cf_sram/vendor/lib/CF_SRAM_1024x32_tt_180V_25C.lib",
+                "*_ss_100C_1v60": "dir::../cf_sram/vendor/lib/CF_SRAM_1024x32_ss_160V_100C.lib",
+                "*_ff_n40C_1v95": "dir::../cf_sram/vendor/lib/CF_SRAM_1024x32_ff_195V_n40C.lib"
+            }
+        }
+    },
+    "FP_PDN_CFG": "dir::pdn_cfg.tcl",
+    "MAGIC_EXT_ABSTRACT_CELLS": [
+        "^CF_SRAM_1024x32$"
+    ],
+    "MAGIC_CAPTURE_ERRORS": false,
+    "PL_RESIZER_HOLD_SLACK_MARGIN": 0.06,
+    "VERILOG_DEFINES": [
+        "WITH_ACCEL",
+        "NN_CLKGATE"
+    ],
+    "RUN_POST_GRT_RESIZER_TIMING": true,
+    "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.15,
+    "KLAYOUT_DRC_THREADS": 4
+}

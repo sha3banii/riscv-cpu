@@ -76,3 +76,76 @@ module keep_fwd #(
                              ({SW{sel_b_i[k]}} & b_i[SW*k +: SW]) | c_i[SW*k +: SW];
   end
 endmodule
+
+// Equality of two words, compared in groups of 4 bits that synthesis keeps
+// apart: tuned for area it would build one serial chain of gates.
+(* keep_hierarchy *)
+module keep_eq4 #(
+    parameter int W = 4
+) (
+    input  logic [W-1:0] a_i,
+    input  logic [W-1:0] b_i,
+    output logic         eq_o
+);
+  assign eq_o = a_i == b_i;
+endmodule
+
+module fast_eq #(
+    parameter int W = 32
+) (
+    input  logic [W-1:0] a_i,
+    input  logic [W-1:0] b_i,
+    output logic         eq_o
+);
+  localparam int N = (W + 3) / 4;
+  logic [N-1:0] eq;
+  for (genvar k = 0; k < N; k++) begin : g_k
+    localparam int B = (4*k + 4 > W) ? W - 4*k : 4;
+    keep_eq4 #(.W(B)) u_eq (.a_i(a_i[4*k +: B]), .b_i(b_i[4*k +: B]), .eq_o(eq[k]));
+  end
+  assign eq_o = &eq;
+endmodule
+
+// A buffer of our own, for trees the layout tool builds badly. A plain wire
+// unless NN_CLKGATE is defined (the ASIC).
+module keep_buf #(
+    /* verilator lint_off UNUSEDPARAM */
+    parameter bit BIG = 1'b0
+    /* verilator lint_on UNUSEDPARAM */
+) (
+    input  logic a_i,
+    output logic y_o
+);
+`ifdef NN_CLKGATE
+  if (BIG) begin : g_big
+    sky130_fd_sc_hd__buf_12 u_buf (.A(a_i), .X(y_o));
+  end else begin : g_small
+    sky130_fd_sc_hd__buf_4 u_buf (.A(a_i), .X(y_o));
+  end
+`else
+  assign y_o = a_i;
+`endif
+endmodule
+
+// AND of W inputs that synthesis keeps as a gate of its own.
+(* keep_hierarchy *)
+module keep_and #(
+    parameter int W = 2
+) (
+    input  logic [W-1:0] a_i,
+    output logic         y_o
+);
+  assign y_o = &a_i;
+endmodule
+
+// y = (hit && use) ? a : b, one gate of its own per output.
+(* keep_hierarchy *)
+module keep_sel (
+    input  logic hit_i,
+    input  logic use_i,
+    input  logic a_i,
+    input  logic b_i,
+    output logic y_o
+);
+  assign y_o = (hit_i && use_i) ? a_i : b_i;
+endmodule

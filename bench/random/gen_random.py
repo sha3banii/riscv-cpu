@@ -27,7 +27,12 @@ project's memory map, and is built to stress the pipeline:
     by zero and by -1 (x0 and a register just set to -1 as divisor),
     divides whose result the next instruction uses, and divides fed by a
     load just before. Divides in code a taken forward branch skips are
-    killed on the wrong path.
+    killed on the wrong path;
+  * with RANDOM_EXT containing "jump": what trains and fools the branch
+    predictors -- calls nested up to 7 deep (more than the return stack
+    holds), functions that return past the call, loops around branches whose
+    direction follows a random bit pattern, calls in loops, and the
+    functions placed above 8KB. Needs "mul" too.
 
 Reserved: x1 (ra), x29 (indirect target), x30 (loop counter), x31 (data
 region pointer). Termination: the halt word 0xC001C0DE at 0x8FFF8, then
@@ -178,8 +183,58 @@ def call_block():
     return [f"jal x1, {name}"]
 
 
+def nested_calls():
+    """A chain of calls 2-7 deep; x16-x22 keep the return addresses. A
+    function may return one instruction further than it was called from."""
+    names = [new_label("nest") for _ in range(rng.randint(2, 7))]
+    for d, name in enumerate(names):
+        f = [f"{name}:", f"mv x{16 + d}, x1"] + straight(rng.randint(0, 3))
+        if d + 1 < len(names):
+            f += [f"jal x1, {names[d + 1]}"] + straight(rng.randint(1, 3))
+        skip = rng.random() < 0.25
+        f += [f"addi x1, x{16 + d}, {4 if skip else 0}"] + straight(rng.randint(0, 2))
+        functions.append(f + ["ret"])
+    return [f"jal x1, {names[0]}", f"addi {rd()}, {rs()}, 1"]
+
+
+def clash(bit):
+    """A branch that waits for its operand, a jump right behind it, and
+    another jump 32 bytes on, which takes the branch's place in an 8-entry
+    target memory: fetch knows the second jump but not the first."""
+    a, b, c = new_label("ca"), new_label("cb"), new_label("cc")
+    op = lambda: f"addi {rd()}, {rs()}, {imm12()}"
+    return (bit + ["mul x24, x24, x24", f"{rng.choice(['bnez', 'beqz'])} x24, {a}", f"j {b}", op(), f"{a}:", op(), op(),
+            f"{b}:", op(), op(), op(), f"j {c}", op(), f"{c}:"])
+
+
+def pattern_loop():
+    """8-24 rounds over branches (either way, or a jump) steered by a random
+    pattern in x23; sometimes calls inside."""
+    top, body = new_label("pat"), []
+    for _ in range(rng.randint(1, 4)):
+        t = rng.choice(["fwd", "fwd", "back", "jump", "call", "clash"])
+        skip = new_label()
+        bit = [f"srli x24, x23, {rng.randint(0, 7)}", "andi x24, x24, 1"]
+        if t == "fwd":
+            body += bit + [f"{rng.choice(['bnez', 'beqz'])} x24, {skip}"] + straight(rng.randint(1, 3)) + [f"{skip}:"]
+        elif t == "back":     # at most one extra round of its own
+            body += [f"{skip}:"] + straight(1) + ["andi x24, x23, 1", "xor x23, x23, x24", f"bnez x24, {skip}"]
+        elif t == "clash":
+            body += clash(bit)
+        elif t == "jump":
+            body += [f"j {skip}"] + straight(rng.randint(1, 2)) + [f"{skip}:"]
+        else:
+            body += nested_calls() if rng.random() < 0.3 else call_block()
+    pattern = rng.choice([0x55555555, 0x33333333, 0xFFFF0000, 0x77777777, rng.randint(0, 2**32 - 1)])
+    return ([f"li x23, {pattern:#x}", f"li x30, {rng.randint(8, 24)}", f"{top}:"] + body +
+            ["srli x25, x23, 1", "slli x23, x23, 31", "or x23, x23, x25", "addi x30, x30, -1", f"bnez x30, {top}"])
+
+
 body = []
 for _ in range(n_blocks):
+    if "jump" in EXT and rng.random() < 0.3:
+        body += nested_calls() if rng.random() < 0.4 else pattern_loop()
+        continue
     kind = rng.choices(["straight", "fwd", "loop", "call"], [45, 25, 15, 15])[0]
     if kind == "straight":
         body += straight(rng.randint(1, 10))
@@ -197,6 +252,8 @@ prog += [f"li {r}, {rng.randint(-2**31, 2**31 - 1)}" for r in POOL]
 prog += body
 prog += ["li x28, 0xC001C0DE", "li x27, 0x8FFF8", "sw x28, 0(x27)",
          "self_loop_pass:", "j self_loop_pass"]
+if "jump" in EXT:
+    prog += [".balign 8192"]
 for f in functions:
     prog += f
 prog += [".section .data"] + [f".word {rng.randint(0, 2**32 - 1):#010x}" for _ in range(DATA_BYTES // 4)]

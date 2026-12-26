@@ -115,3 +115,23 @@ class DetailedRoutingAntennaRepair(DetailedRouting):
 
     def get_script_path(self):
         return os.path.join(os.path.dirname(__file__), "drt_antenna.tcl")
+
+
+# --- Hold repair without setup repair --------------------------------------
+from openlane.steps.openroad import ResizerTimingPostGRT
+
+
+@Step.factory.register()
+class TimingPostGRT(ResizerTimingPostGRT):
+    """
+    OpenROAD.ResizerTimingPostGRT; with HOLD_ONLY=1 in the environment only its
+    hold repair (timing_postgrt.tcl). The setup repair copies cells after the
+    electrical repair, and some then miss the slew limit
+    (asic/caravel_wrapper/run_accel.sh).
+    """
+
+    id = "RiscvCpu.TimingPostGRT"
+    name = "Resizer Timing (Post-Global Routing, hold only on request)"
+
+    def get_script_path(self):
+        return os.path.join(os.path.dirname(__file__), "timing_postgrt.tcl")

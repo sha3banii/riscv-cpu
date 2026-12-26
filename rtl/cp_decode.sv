@@ -23,7 +23,9 @@
 //     WB, so the stall also covers a matching load in MEM: the consumer
 //     waits in ID until the load is in WB and reads the value through the
 //     register file's write-through bypass (2 cycles right after a load,
-//     1 cycle one instruction later). A multiply's product likewise only
+//     1 cycle one instruction later). An aligned word needs no formatting:
+//     it forwards from WB straight off the memory's register, one cycle
+//     less (the core then keeps load_mem_i low). A multiply's product likewise only
 //     exists at the end of MEM (mul_unit), so a multiply in EX stalls its
 //     immediate consumer one cycle too; the product is a registered value
 //     in WB, so it then forwards normally. With LOAD_FMT_WB the product
@@ -44,7 +46,8 @@
 // Design history and measurements: docs/design-notes.md (stages 3c-3s).
 module cp_decode #(
     parameter bit LOAD_FMT_WB = 1'b0,  // see core_pipelined.sv
-    parameter bit M_EXT       = 1'b1   // see core_pipelined.sv
+    parameter bit M_EXT       = 1'b1,  // see core_pipelined.sv
+    parameter bit WFI_EN      = 1'b0   // WFI sleeps while acc_busy_i (else it is a no-op)
 ) (
     input  logic        clk_i,
     input  logic        rst_ni,
@@ -59,7 +62,7 @@ module cp_decode #(
     input  logic        reg_we_mem_i,
     input  logic [4:0]  rd_mem_i,
     /* verilator lint_off UNUSEDSIGNAL */   // LOAD_FMT_WB only
-    input  logic        load_mem_i,       // the instruction in MEM is a load
+    input  logic        load_mem_i,       // the instruction in MEM is a load whose value comes late
     /* verilator lint_on UNUSEDSIGNAL */
     // Squash controls (see header).
     input  logic        flush_i,
@@ -67,11 +70,15 @@ module cp_decode #(
     input  logic        flush_d2_i,
     input  logic        predict_redirect_id_d_i,
     input  logic        id_stale_i,
+    input  logic        bp_dis_id_i,      // cp_bpred: this branch goes against the static guess
     // The divider (cp_execute): working, or presenting its result.
     /* verilator lint_off UNUSEDSIGNAL */   // M_EXT only
     input  logic        div_busy_i,
     input  logic        div_done_i,
+    input  logic        acc_busy_i,       // WFI_EN: the accelerator works (registered)
     /* verilator lint_on UNUSEDSIGNAL */
+    // WFI_EN: asleep, and not in the last cycle of it: no fetch is needed.
+    output logic        sleep_o,
 
     output logic [4:0]  rs1_o,
     output logic [4:0]  rs2_o,
@@ -183,7 +190,7 @@ module cp_decode #(
 
   // Static branch prediction: backward (negative offset) predicts taken.
   logic predict_taken_id;
-  assign predict_taken_id = branch_id && imm_id[31];
+  assign predict_taken_id = branch_id && (imm_id[31] ^ bp_dis_id_i);
 
   // ---- Forwarding selects (compared now, registered for EX) ----
   // reg_we_ex/rd_ex: the instruction now in EX, which will be in MEM when
@@ -274,14 +281,39 @@ module cp_decode #(
   // cycle later, when the divide is in WB, and takes the value from the
   // WB bypass. No redirect can occur in the hold: EX holds only bubbles,
   // and a prediction in ID is gated by the stall.
-  logic div_ex, div_hold;
+  logic div_ex, div_hold, ex_killed;
   assign div_hold = div_ex || div_busy_i || div_done_i;
-  assign stall_o  = load_use_stall_o || div_hold;
+
+  // ---- Sleep (WFI, WFI_EN) ----
+  // The divide hold's mechanism again: from the cycle WFI is in EX until
+  // the accelerator is idle, the instruction after it waits in ID and EX
+  // receives bubbles. So the core makes no memory access, and with the
+  // fetch off (sleep_o) nothing in it switches but the clock. In the last
+  // cycle (acc_busy_i low) the instruction memory reads again: the word
+  // at pc, which the instruction register takes when the hold drops. If
+  // the accelerator is idle already, WFI costs two cycles. It is a level,
+  // not an event, so there is nothing to miss; as RISC-V allows wakeups
+  // without a reason, software waits in a loop.
+  logic wfi_id, wfi_ex_q, sleep_q, sleep_hold;
+  if (WFI_EN) begin : g_wfi
+    assign wfi_id = instr_id_i == 32'h1050_0073;
+    always_ff @(posedge clk_i) begin
+      if (!rst_ni) sleep_q <= 1'b0;
+      else         sleep_q <= (wfi_ex_q && !ex_killed) || (sleep_q && acc_busy_i);
+    end
+    assign sleep_hold = (wfi_ex_q && !ex_killed) || sleep_q;
+    assign sleep_o    = sleep_q && acc_busy_i;
+  end else begin : g_no_wfi
+    assign wfi_id     = 1'b0;
+    assign sleep_q    = 1'b0;
+    assign sleep_hold = 1'b0;
+    assign sleep_o    = 1'b0;
+  end
+  assign stall_o  = load_use_stall_o || div_hold || sleep_hold;
 
   // ---- ID/EX register: control fields ----
   logic reg_we_ex_q, mem_write_ex_q, jal_ex_q, jalr_ex_q;
   logic branch_ex_q, ras_predict_ex_q, mem_read_ex_q, mul_ex_q, div_ex_q;
-  logic ex_killed;
 
   always_ff @(posedge clk_i) begin
     if (!rst_ni || id_stale_i || flush_d_i || flush_d2_i || predict_redirect_id_d_i || stall_o) begin
@@ -294,6 +326,7 @@ module cp_decode #(
       mem_read_ex_q    <= 1'b0;
       mul_ex_q         <= 1'b0;
       div_ex_q         <= 1'b0;
+      wfi_ex_q         <= 1'b0;
     end else begin
       reg_we_ex_q      <= reg_we_id;
       jal_ex_q         <= jal_id;
@@ -304,6 +337,7 @@ module cp_decode #(
       mem_write_ex_q   <= mem_write_id;
       mul_ex_q         <= mul_id;
       div_ex_q         <= div_id;
+      wfi_ex_q         <= wfi_id;
     end
   end
 

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Power of the laid-out user area running keyword spotting, from its final
+# netlist and extracted wires:   chip_power.sh <run dir>    (STA=path to OpenSTA)
+# As sim.sh and power.sh: one inference, 25 windows of 200 cycles traced, SRAM
+# accesses counted. No delays, so no glitches. Needs sim.sh accel's program.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"; cd "$here/../.."; run=$1; o=build/power; w=$o/chip; mkdir -p $w
+L=$o/sky130_fd_sc_hd__tt_025C_1v80.lib; top=user_project_wrapper
+nl=$(ls $run/*-openroad-fillinsertion/$top.nl.v | tail -1); spef=$(ls $run/*-openroad-rcx/nom/$top.nom.spef | tail -1)
+python3 - $nl $w/sim.v <<'P'
+import re, sys      # without fill, taps and diodes: nothing to simulate
+s = open(sys.argv[1]).read()
+s = re.sub(r'^\s*sky130_\w+__(?:fill|tap|decap|diode|tapvpwrvgnd|fakediode)\w*\s+(?:\\\S+|\w+)\s*\([^;]*\)\s*;', '', s, flags=re.M)
+s = re.sub(r'^\s*sky130_ef_\w+\s+(?:\\\S+|\w+)\s*\([^;]*\)\s*;', '', s, flags=re.M)
+open(sys.argv[2], 'w').write(s)
+P
+cells=$(grep -oE '^ *sky130_fd_sc_hd__\w+' $w/sim.v | sort -u | tr -d ' ' | grep -v dlclkp | tr '\n' ' ')
+"${YOSYS:-yowasp-yosys}" -q -p "read_liberty -ignore_miss_func $L; select -set u $cells; delete =* @u %d; write_verilog -noattr $w/cells.v" 2> /dev/null
+: > $w/gates.v; for s in 1 2 4; do sed "s/dlclkp_2/dlclkp_$s/" asic/power/dlclkp_model.v >> $w/gates.v; done
+cat > $w/shim.v <<'V'
+module riscv_soc (input wb_clk_i, wb_rst_i, wbs_stb_i, wbs_cyc_i, wbs_we_i, input [3:0] wbs_sel_i, input [31:0] wbs_adr_i, wbs_dat_i,
+    output wbs_ack_o, output [31:0] wbs_dat_o, input core_clk_i, output [127:0] la_data_out, output done_o);
+  wire [37:0] io_out; assign done_o = io_out[16];
+  user_project_wrapper u (.wb_clk_i(wb_clk_i), .wb_rst_i(wb_rst_i), .wbs_stb_i(wbs_stb_i), .wbs_cyc_i(wbs_cyc_i), .wbs_we_i(wbs_we_i),
+    .wbs_sel_i(wbs_sel_i), .wbs_adr_i(wbs_adr_i), .wbs_dat_i(wbs_dat_i), .wbs_ack_o(wbs_ack_o), .wbs_dat_o(wbs_dat_o),
+    .la_data_in(128'b0), .la_oenb(128'b0), .la_data_out(la_data_out), .io_in(38'b0), .io_out(io_out), .user_clock2(core_clk_i));
+endmodule
+V
+printf '`verilator_config\ntracing_off -file "*/cells.v"\ntracing_off -file "*/gates.v"\ntracing_off -file "*/sram_count.v"\n' > $w/t.vlt
+verilator --cc --exe --build -j ${JOBS:-2} --trace --trace-underscore -O3 -MAKEFLAGS "OPT_FAST=-O1 OPT_SLOW=-O0" -Wno-fatal -Wno-lint -Wno-style --top-module riscv_soc \
+    --Mdir $w/obj $w/t.vlt $w/shim.v $w/sim.v $w/cells.v $w/gates.v "$here/sram_count.v" "$here/sim_gates.cpp" > $w/ver.log 2>&1 || { grep -A3 -i error $w/ver.log | head -20; exit 2; }
+pc=$(riscv64-unknown-elf-nm $o/accel/kws.elf | awk '$3=="infer_entry"{print $1}')
+$w/obj/Vriscv_soc $o/accel/i.hex $o/accel/d.hex "$pc" 247000 $o/chip.vcd 25 200 | tee $o/chip.txt
+sed -i '1,30s/\$timescale.*/$timescale 1ns $end/' $o/chip.vcd
+cat > $w/p.tcl <<T
+read_liberty $L
+read_liberty $o/CF_SRAM_1024x32_tt_180V_25C.lib
+read_verilog $nl
+link_design $top
+create_clock -name core -period 10 [get_ports user_clock2]
+create_clock -name wb -period 40 [get_ports wb_clk_i]
+set_clock_groups -asynchronous -group core -group wb
+set_propagated_clock [all_clocks]
+read_spef $spef
+read_vcd -scope TOP/riscv_soc/u $o/chip.vcd
+report_activity_annotation
+report_power -digits 6
+T
+"${STA:-sta}" -no_splash -exit $w/p.tcl > $o/power_chip.txt 2>&1
+grep -A2 Annotated $o/power_chip.txt
+python3 asic/power/energy.py chip

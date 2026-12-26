@@ -24,7 +24,9 @@
 // Memory reads and writes are performed only while run = 0 (the firmware
 // stops the core before reading results); otherwise writes are acked and
 // ignored and reads return 0, as do unmapped reads.
-module riscv_soc (
+module riscv_soc #(
+    parameter bit ACCEL = 1'b0   // the neural-network accelerator (docs/nn_accel.md)
+) (
     // Wishbone slave (wb_clk_i)
     input  logic         wb_clk_i,
     input  logic         wb_rst_i,
@@ -129,13 +131,12 @@ module riscv_soc (
   // Memory access while run_c = 0. The core leaves reset two cycles after
   // the loader lets go of the memories, so the instruction SRAM can read
   // address 0 before the first fetch (as after any reset).
-  logic ld_en, run_d1, run_d2, core_rst_n, run_start;
+  logic ld_en, run_d1, core_rst_n, run_start;
   assign ld_en = !run_c;
   always_ff @(posedge core_clk_i) begin
     run_d1 <= run_c;
-    run_d2 <= run_d1;
+    core_rst_n <= run_c && run_d1;   // straight from a flop: it reaches every corner
   end
-  assign core_rst_n = run_c && run_d2;
   assign run_start  = run_c && !run_d1;
 
   // A new request (its toggle differs from the last one seen) becomes a
@@ -182,10 +183,15 @@ module riscv_soc (
     end
   end
 
-  always_ff @(posedge core_clk_i) begin
-    if (rst_c || run_start)         cycles_c <= 64'b0;
-    else if (core_rst_n && !done_c) cycles_c <= cycles_c + 64'd1;
-  end
+  // Enabled a cycle late at both ends: the reset release is slow to arrive.
+  logic count_q;
+  always_ff @(posedge core_clk_i) count_q <= core_rst_n && !done_c && !rst_c;
+  cycle_counter #(.W(8), .N(8)) u_cycles (
+      .clk_i  (core_clk_i),
+      .clear_i(rst_c || run_start),
+      .en_i   (count_q),
+      .q_o    (cycles_c)
+  );
 
   logic        retired;
   logic [31:0] pc;
@@ -195,7 +201,8 @@ module riscv_soc (
       .USE_SRAM_IMEM(1'b1),
       .USE_SRAM_DMEM(1),
       .IMEM_BANKS   (4),
-      .DMEM_BANKS   (16)
+      .DMEM_BANKS   (16),
+      .ACCEL        (ACCEL)
   ) u_core (
       .clk_i      (core_clk_i),
       .rst_ni     (core_rst_n),

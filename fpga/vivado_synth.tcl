@@ -50,7 +50,7 @@ if {$top eq "fpga_top"} {
 } elseif {$top eq "fpga_top_pipelined"} {
     set srcs [list "$rtl/d_ff.sv" "$rtl/alu.sv" "$rtl/decoder.sv" \
                     "$rtl/regfile.sv" "$rtl/imem_pipelined.sv" "$rtl/dmem.sv" \
-                    "$rtl/ks_adder.sv" "$rtl/ex_alu.sv" "$rtl/ex_alu_decode.sv" "$rtl/load_fmt.sv" "$rtl/mul_unit.sv" "$rtl/div_unit.sv" "$rtl/keep_dup.sv" "$rtl/regfile_pipelined.sv" "$rtl/cp_fetch.sv" "$rtl/cp_decode.sv" "$rtl/cp_execute.sv" "$rtl/cp_ras.sv" \
+                    "$rtl/ks_adder.sv" "$rtl/ex_alu.sv" "$rtl/ex_alu_decode.sv" "$rtl/load_fmt.sv" "$rtl/mul_unit.sv" "$rtl/div_unit.sv" "$rtl/keep_dup.sv" "$rtl/regfile_pipelined.sv" "$rtl/cp_fetch.sv" "$rtl/cp_decode.sv" "$rtl/cp_execute.sv" "$rtl/cp_ras.sv "$rtl/cp_bpred.sv "$rtl/nn_accel.sv" \
                     "$rtl/core_pipelined.sv" "$rtl/rst_sync.sv" "$rtl/fpga_top_pipelined.sv"]
 } elseif {$top eq "fpga_top_picorv32" || $top eq "fpga_top_picorv32_bs"} {
     # Same-flow reference build (bench/refcores): PicoRV32 from

@@ -15,3 +15,5 @@ cd "$(dirname "$0")"
   awk '/^set_input_delay -min/ && /wbs_/ { $3 = sprintf("%.2f", $3 - 0.6) } { print }' user_project_wrapper.sdc
   echo 'set_clock_uncertainty -hold 0.45 [get_pins *u_macro/CLKin]'
 } > pnr.sdc
+# With the realistic wire load of run_accel.sh the estimates need less margin.
+sed 's/set_clock_uncertainty -hold 0.45/set_clock_uncertainty -hold 0.30/' pnr.sdc > pnr_accel.sdc

@@ -58,7 +58,11 @@ module user_project_wrapper #(
 
   wire done;
 
+`ifdef WITH_ACCEL   // the neural-network accelerator (docs/nn_accel.md)
+  riscv_soc #(.ACCEL(1'b1)) u_soc (
+`else
   riscv_soc u_soc (
+`endif
       .wb_clk_i   (wb_clk_i),
       .wb_rst_i   (wb_rst_i),
       .wbs_stb_i  (wbs_stb_i),

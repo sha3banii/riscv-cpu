@@ -16,6 +16,8 @@
         "dir::../../rtl/cp_decode.sv",
         "dir::../../rtl/cp_execute.sv",
         "dir::../../rtl/cp_ras.sv",
+        "dir::../../rtl/cp_bpred.sv",
+        "dir::../../rtl/nn_accel.sv",
         "dir::../../rtl/core_pipelined.sv",
         "dir::../../rtl/rst_sync.sv",
         "dir::../../rtl/asic_core_pipelined_top.sv",

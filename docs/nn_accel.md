@@ -1,0 +1,295 @@
+# Neural-network accelerator (2026-12-25)
+
+An INT8 accelerator for the chip's keyword-spotting network, on the data
+memory's port: RTL, simulation, and sky130 layouts of the accelerator alone and
+of the whole user area with it (core `c9`, 80KB SRAM, accelerator).
+
+## Result
+
+MLPerf Tiny keyword spotting on the chip's configuration (16KB + 64KB SRAM
+banks), RTL simulation, cycles from "input ready" to "12 outputs stored":
+
+| | Cycles per inference | At 87.7MHz | At 125MHz | Speedup |
+|---|---|---|---|---|
+| CPU, existing code (`bench/kws/kws.c`, -O2) | 37,428,582 | 427ms | 299ms | 1 |
+| CPU, same code at -O3 | 29,783,697 | 340ms | 238ms | 1.26 |
+| CPU, hand-tuned inner loops (new) | 19,178,790 | 219ms | 153ms | 1.95 |
+| **Accelerator** | **249,011** | **2.84ms** | **1.99ms** | **150** (77 against the tuned CPU code) |
+
+- 87.7MHz is guaranteed (slow corner) and 125MHz typical (the SRAMs' limit),
+  both from the whole-chip layout below. `runs/c9`, the same core without the
+  accelerator, guarantees 71.5MHz.
+- **282µJ per inference** for the whole user area, typical, from the final layout.
+- The unpushed PC version (`c13`, with 4-way INT8 dot-product instructions)
+  takes 1,510,685 cycles, from that session's records: the accelerator needs
+  **6.1 times fewer**.
+- Outputs are bit-exact: 60 inferences, all 720 outputs as expected. Four of
+  the inputs are TFLite's own vectors; the rest are synthetic (noise, smooth,
+  low-contrast and flat inputs), with expected values from `kws.c`, which
+  matches TFLite. So the published accuracy (90.10% / 91.62%) carries over. The
+  4,890 real clips were not rerun through the accelerator.
+- The first row is the documented run, reproduced here to the cycle
+  (149,714,328 for four). The new harness gives 38,012,550 for the same code.
+
+Where the cycles go (first inference of the 247,211-cycle version, rounded; the
+timing changes since then add 1,800 cycles, spread over the operations):
+
+| Step | Cycles | Share |
+|---|---|---|
+| 4 pointwise convolutions | 164,400 | 67% |
+| 4 depthwise convolutions | 42,700 | 17% |
+| First convolution | 28,000 | 11% |
+| CPU: lay out the input patches | 5,700 | 2% |
+| CPU: softmax, store the result | 3,400 | 1% |
+| Average pool, fully connected | 2,900 | 1% |
+
+2.62M multiply-accumulates: 10.5 per cycle on average, out of 16.
+
+The first version took 282,611 cycles. It computed one depthwise output pixel
+at a time, using 4 of the 16 multipliers.
+
+## How it works
+
+```
+ core (EX) ──────────────┐
+                         ├─ dmem_banked (64KB, one 32-bit port)
+ loader ──┐              │
+          ├─ second leg ─┘   used when the core makes no access
+ nn_accel ┘
+   sequencer ─ 256-byte operand buffer ─ 4x4 multipliers ─ 16 accumulators ─ requantize
+```
+
+Files: `rtl/nn_accel.sv` (the accelerator; its header defines the descriptor
+and weight-stream formats), `rtl/nn_accel_port.sv` (the port sharing).
+
+- **It uses the existing data memory,** so it adds no SRAM. The core always
+  has priority and never waits.
+- **No logic is added to the core's address and data paths.** `dmem_banked`
+  already had a second multiplexer leg for the loader, idle while the core
+  runs. Only that multiplexer's select changes, from a static signal to one
+  derived from two ID/EX register bits.
+- **Two operations:**
+  - *Matrix multiply:* 4 output pixels at a time; each weight word goes to all
+    four, so one memory word per cycle feeds 16 multipliers. It covers
+    pointwise, fully connected, and the first convolution once the CPU has laid
+    out its patches.
+  - *Depthwise:* 4 channels of 4 vertically adjacent output pixels at a time.
+    Each input word serves every one of those pixels whose window covers it, so
+    up to 12 multipliers are busy with a 3x3 kernel. It also does the average
+    pool.
+- **Requantization** is TFLite's, both rounding variants, one result per cycle.
+- **It runs the whole network from one store.** The program writes
+  `0xACCE0000 | descriptor address` to data address `0xFFBC` and polls that word
+  until it reads 0. The accelerator reads its 11 descriptors itself.
+
+Limits: depthwise needs stride 1 and an input zero point of -128 (any layer
+after a ReLU); output channels must be a multiple of 4; at most 64 inputs per
+output (matrix multiply).
+
+## Turning it on
+
+`ACCEL` in `core_pipelined` and `riscv_soc`, **default 0: the chip is as
+before**. The memory macros keep their hierarchical names, so the existing
+placement file fits either way. For the chip: `WITH_ACCEL` in
+`user_project_wrapper.sv`, set by `asic/caravel_wrapper/config_accel.json`.
+
+## Layout of the whole user area (sky130)
+
+`asic/caravel_wrapper/run_accel.sh`, core `c9` (master `7ad5432`), 20 SRAM
+macros, the Caravel user area of 10.28mm²:
+
+| | `c9` alone | With accelerator, 1st | 2nd | **3rd (final)** |
+|---|---|---|---|---|
+| Guaranteed (slow corner) | 71.5MHz | 86.4MHz | 86.4MHz | **11.40ns, 87.7MHz** |
+| Typical | | 125MHz | 125MHz | **125MHz** (SRAM limit; logic alone 6.54ns) |
+| Worst hold, all corners (after 0.25ns uncertainty) | 0.018ns | missed, 0.059ns | 0.012ns | **0.035ns** |
+| Pins over the library's slew limit | | | 0 | **0** |
+| Routing / antenna / power-grid violations | | | 0 / 0 / 0 | **0 / 0 / 0** |
+| Energy per inference (typical) | | | 333µJ | **282µJ** |
+
+The accelerator doesn't slow the chip. The gain over `c9` alone comes from the
+flow (real wire load, repair after global routing at the slow corner,
+`docs/handoff_layout_flow.md`), not from the accelerator; the same flow should
+help the core without it, which was not tried. The slowest path is the
+data memory's read (SRAM to its output register), then the core's paths into it.
+
+Sign-off of the 3rd layout:
+
+- **Function:** the final netlist runs keyword spotting over Wishbone
+  (`bench/gls/run_accel_gls.sh`): 3 random power-up states, 4 inferences each, 0
+  wrong, 1,091,881 cycles as in RTL. Two netlists with one altered gate both fail.
+- **SRAM supply contacts** on the real GDS: 6,300 checked, 0 findings (1,381 with
+  planted errors).
+- **Design rules:** KLayout 0. Magic on the real GDS: 0 outside the SRAMs, 168
+  reports inside them (below).
+- **LVS:** netgen "Circuits match uniquely", 0 differences (95 minutes); the
+  fast check agrees (813,967 cells, 79,625 nets, 20 seconds).
+
+OpenLane still ends the run with an error: the overlaps below, and setup against
+the 6ns that it was given as a target to push the tools (the chip needs 8ns at the
+typical corner because of the SRAMs).
+
+What Magic reports on these layouts and why it is not an error:
+
+- About 130,000 "illegal overlaps" and 14,500 DRC reports on the simplified
+  view: the SRAM's abstract covers its own supply pins, as for `c9`. The real
+  GDS is the one that counts: `check_macro_contacts.py` for the SRAM contacts
+  and Magic's full rules.
+- On the real GDS, 168 reports of `nwell.5a`, all inside the 20 SRAMs. The
+  vendor's SRAM alone gives the same outlines. The foundry's precheck has to
+  accept them; that was not run.
+
+6 pins are over the 1.2ns slew that the repair aimed for, worst 1.37ns; the
+library allows 1.5ns.
+
+## Layout of the accelerator alone (sky130)
+
+`asic/nn_accel/`: OpenLane 2.3.10, target 10.5ns (met), clock gates included
+(`NN_CLKGATE`). The pins are timed against assumptions about the rest of the
+chip (`nn_accel.sdc`).
+
+| | 1st layout | 2nd | 3rd | **4th (final)** |
+|---|---|---|---|---|
+| Guaranteed (slow corner) | 14.0ns, 71.6MHz | 11.9ns, 84.2MHz | 11.26ns, 88.8MHz | **10.12ns, 98.8MHz** |
+| Typical | 8.8ns | 8.5ns | 8.1ns, 123MHz | **8.1ns, 124MHz** (between registers: 5.3ns) |
+| Cells | 0.482mm² | 0.429mm² | 0.426mm² | **0.449mm²** |
+| Block | 0.824mm² | 0.840mm² | 0.836mm² | **0.836mm²** |
+| Routing / antenna violations | 0 / 0 | 0 / 0 | 0 / 0 | **0 / 0** |
+| Pins over the 0.75ns slew limit, slow corner | | | 291 | **0** |
+| DRC (Magic, KLayout), LVS | clean | not run | clean | **clean** |
+| Hold between registers | met | missed by 0.07ns | met | **met at all corners** |
+
+For comparison: `c9` guarantees 71.5MHz, the unpushed `c13` 86.3MHz. The
+accelerator would not limit either.
+
+The 4th layout has the same RTL as the 3rd. The difference is `LAYERS_RC` in
+`run.sh`: OpenROAD by default assumes half the real wire load and stops
+repairing too early (`docs/handoff_layout_flow.md`).
+
+Open points:
+
+- Hold at five output pins (`mem_addr_o`, `mem_wdata_o`) misses by up to 0.015ns
+  in the fast corner. It depends on the assumed clock delay outside the block.
+- In the whole-chip layout hold is met everywhere.
+
+What the layouts led to:
+
+- One signal (`c_dw`, depthwise or not) took 7ns through a chain of buffers.
+  It and the requantizer's operands now have local copies (`nn_keep`).
+- The memory word and the finished output byte are registered, and the check
+  whether the next set may start is worked out a cycle early. Together 0.7% more
+  cycles.
+- Earlier, before layout: carry-save trees and Han-Carlson adders (`nn_add`,
+  since Yosys and ABC turn a plain `+` into a ripple chain), and comparisons a
+  cycle early.
+
+These adders suit the ASIC. On an FPGA they would not use the carry chains, so
+the LUT count is higher than the 2,200 estimated for the first version.
+
+**Before layout**, core (`c9`), memories and the final accelerator together
+(`asic/power/soc_sta.sh`, crude wire model that is several ns too fast): in the
+slow corner the core's slowest path is 10.7ns, the accelerator's 7.9ns, so the
+core sets the clock. Chip logic is 0.480mm² in this estimate; an earlier one had
+0.190mm² without the accelerator and 0.457mm² with it.
+
+## Clock gating
+
+With `NN_CLKGATE` defined, the control logic's clock stops while there is
+nothing to do, and each group of data registers is clocked only when it stores.
+158 clock gates (`sky130_fd_sc_hd__dlclkp_2`). Without the define the registers
+have enables and behave the same, for simulation and FPGA. When first added:
+228µJ down to 172µJ per inference (whole chip), and 0.310mm² down to 0.273mm².
+
+## Power
+
+**The accelerator alone, from the final layout** (`asic/nn_accel/power.sh`:
+extracted wires, typical corner, 1.8V, 25C):
+
+| | At 100MHz | Per cycle |
+|---|---|---|
+| Running keyword spotting | 35.7mW | 357pJ (90µJ per inference) |
+| Idle, the core running | 1.9mW | 19pJ |
+
+Idle power is 83% clock tree. The 3rd layout took 33.7mW and 1.8mW.
+
+**The whole user area, from its final layout** (`asic/power/chip_power.sh`,
+extracted wires, typical corner): one inference, 251,702 cycles, outputs correct.
+
+| | Before layout | 2nd layout | **3rd (final)** | Share |
+|---|---|---|---|---|
+| Logic gates | 32.4µJ | 97.4µJ | **97.9µJ** | 35% |
+| Clock tree | 20.1µJ | 110.4µJ | **59.5µJ** | 21% |
+| Flip-flops | 44.8µJ | 47.9µJ | **47.8µJ** | 17% |
+| Program SRAM (the CPU polling, almost all of it) | 39.0µJ | 39.0µJ | **39.0µJ** | 14% |
+| Data SRAM | 36.5µJ | 36.5µJ | **36.5µJ** | 13% |
+| Idle SRAM | 1.6µJ | 1.6µJ | **1.6µJ** | 1% |
+| **Total** | 174µJ | 333µJ | **282µJ** | |
+
+That is 1,121pJ per cycle while computing: 80mW at 71.5MHz, 98mW at 87.7MHz, 140mW
+at 125MHz; 108pJ per multiply-accumulate, 0.019 TOPS/W (one multiply-accumulate
+counted as 2 operations).
+
+- **The estimate before layout was 38% too low.** It had crude wires and no
+  clock tree across the chip. Don't use 174µJ.
+- **The 2nd layout's clock tree wasted 51µJ.** CTS was told to even out the clock
+  levels across the clock gates, which took 2,312 extra buffers. Without them
+  (`CTS_BALANCE=0`) speed and hold came out slightly better.
+
+How: activity from 25 windows of 200 cycles spread over the inference, OpenSTA
+for the cells, exact access counts times the vendor's energy per access for the
+SRAMs. SRAM energy from the sampled windows agrees within 1%.
+
+What could move it:
+
+- Glitches are not simulated in either (zero-delay gates), so both read low.
+- The SRAM file gives 77.6pJ for each clock edge. This follows the format's
+  definition, two edges per access (155pJ). If the vendor meant 77.6pJ per
+  access, the total is about 38µJ lower.
+- Caravel's own circuits and the pads are not included.
+
+To run: put the sky130 and CF_SRAM liberty files in `build/power/`, then before
+layout `synth.sh`, `buffer.sh`, `sim.sh accel 100 50`, `power.sh accel` (`STA=`
+path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_accel/run.sh --run-tag x`, then
+`asic/nn_accel/power.sh asic/nn_accel/runs/x`.
+
+## Verification
+
+- **Random operations against a reference model** (`sim/run_nn_accel.sh`):
+  - about 3,700 random operations per seed, 4 seeds: shapes, strides, zero
+    points, shifts 0–15, rounding ties;
+  - a random "core" competes for the port, and its loads are checked;
+  - all 64KB of memory are compared after every test, which also catches stray
+    writes.
+- **It found one bug,** fixed: single rounding with shift 0 did not round.
+  Keyword spotting never uses that combination.
+- **Planted bugs:** in the depthwise and requantize logic 8 of 8 found; after the
+  timing changes 9 of 10. The tenth showed that some logic was not needed; it
+  was removed. Clock gating 4 of 4, the changes after the layouts 6 of 6.
+- **Adders and multipliers** against `+` and `*`: 200,000 cases each, 0 wrong.
+- **Synthesized gates** (Yosys, generic, clock gates included) pass the same
+  test: 274 operations. A whole keyword-spotting inference is also correct on
+  the chip's sky130 gates and on the accelerator's netlist after layout.
+- **Whole user design over Wishbone** (`run.sh soc`), unrelated clocks:
+  load, run, read back. Includes stopping the chip in the middle of an
+  inference and starting again.
+- **The core is undisturbed:** with ACCEL=0, the documented run is unchanged.
+  With ACCEL=1 and the accelerator unused, the CPU-only program takes the same
+  38,012,550 cycles (both checked on the first version; the core side has not
+  changed since). The six `tb_core_pipelined_*` tests pass.
+- **Not run:** Sail co-simulation and the arch tests (Sail is not installed
+  here), and ChipFoundry's precheck.
+
+## Run
+
+    sim/run_nn_accel.sh                      # the accelerator alone
+    bench/kws_accel/run.sh accel 60          # keyword spotting, 60 inputs
+    bench/kws_accel/run.sh cpu | cpu_tuned   # the CPU versions
+    bench/kws_accel/run.sh soc               # the whole user design
+
+## Possible next steps
+
+- **The same layout on the newest core** (`c13`), once it is pushed.
+- **Sleep instead of polling:** the core spins for about 96% of the inference,
+  which is most of the 39.0µJ of program SRAM energy plus the core's own logic.
+- **Wider memory access** (two banks per cycle) is the way to a large further
+  speed gain, since the single 32-bit port is now busy 95% of the time.
