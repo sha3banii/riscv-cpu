@@ -2,7 +2,7 @@
 source $::env(STEP)/_env.tcl
 set ::env(SCRIPTS_DIR) [exec python3 -c "import openlane, os; print(os.path.dirname(openlane.__file__))"]/scripts
 set top $::env(DESIGN_NAME)
-read_liberty $::env(PDK_LIB)
+foreach l $::env(PDK_LIB) { read_liberty $l }      ;# cells, then macros
 read_db $::env(STEP)/$top.odb
 read_sdc $::env(STEP)/$top.sdc
 set_propagated_clock [all_clocks]
