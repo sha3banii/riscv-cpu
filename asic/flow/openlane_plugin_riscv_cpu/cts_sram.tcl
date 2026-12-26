@@ -57,6 +57,10 @@ if { $::env(CTS_DISABLE_POST_PROCESSING) } {
     lappend arg_list -post_cts_disable
 }
 
+# riscv-cpu: with clock gates (the accelerator's), balance the levels across them.
+foreach inst [[ord::get_db_block] getInsts] {
+    if { [string match "*__dlclkp_*" [[$inst getMaster] getName]] } { lappend arg_list -balance_levels; break }
+}
 clock_tree_synthesis {*}$arg_list
 
 set_propagated_clock [all_clocks]
