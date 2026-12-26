@@ -82,7 +82,8 @@
             "OpenROAD.RepairDesignPostGPL": "RiscvCpu.AllCornerRepairDesignPostGPL",
             "OpenROAD.RepairDesignPostGRT": "RiscvCpu.AllCornerRepairDesignPostGRT",
             "OpenROAD.DetailedRouting": "RiscvCpu.DetailedRoutingAntennaRepair",
-            "OpenROAD.CTS": "RiscvCpu.SRAMClockCTS"
+            "OpenROAD.CTS": "RiscvCpu.SRAMClockCTS",
+            "OpenROAD.ResizerTimingPostGRT": "RiscvCpu.TimingPostGRT"
         }
     },
     "DESIGN_REPAIR_MAX_SLEW_PCT": 15,
@@ -146,6 +147,6 @@
         "NN_CLKGATE"
     ],
     "RUN_POST_GRT_RESIZER_TIMING": true,
-    "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.06,
+    "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.15,
     "KLAYOUT_DRC_THREADS": 4
 }

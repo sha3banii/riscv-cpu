@@ -9,7 +9,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"; run=$(realpath --relative-to="$root" "$1"); mode=${2:-routed}
 rc=$(sed -n 's/^rc="\(.*\)"$/\1/p' "$root/asic/nn_accel/run.sh")       # wire load, see there
 [ "$mode" = placed ] && s=postcts || s=postgrt
-step=$(cd "$root"; ls -d "$run"/*-openroad-resizertiming$s | tail -1)
+step=$(cd "$root"; ls -d "$run"/*-openroad-resizertiming$s "$run"/*-riscvcpu-timing$s 2>/dev/null | tail -1 || true)
+[ -n "$step" ] || { echo "no $s timing step in $run"; exit 1; }
 out="$root/$run/early_$mode.rpt"
 docker run --rm -v "$root":/work -v "$PDK_ROOT":/pdk:ro -e STEP="/work/$step" -e MODE="$mode" -e RC="${RC-$rc}" \
     -e PDK_LIB="${PDK_LIB:-/pdk/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__ss_100C_1v60.lib}" \
