@@ -604,7 +604,13 @@ module core_pipelined #(
     // A multiply's product arrives here from mul_unit's WB stage (the
     // final add): it takes the non-load input of the formatter.
     assign res_fmt_wb = mul_wb ? mul_result_mem : result_wb;
-    assign fwd_wb = ld_hi_wb ? word_wb : result_wb;
+    // One copy of the select per byte: it settles late and is on the way to the
+    // data memory's address.
+    for (genvar y = 0; y < 4; y++) begin : g_sel
+      logic hi;
+      keep_reg #(.W(1), .COPY(60 + y)) u_hi (.clk_i(clk_i), .en_i(1'b1), .d_i(ld_hi_mem), .q_o(hi));
+      assign fwd_wb[8*y +: 8] = hi ? word_wb[8*y +: 8] : result_wb[8*y +: 8];
+    end
 
 `ifndef SYNTHESIS
     // The invariant that makes fwd_wb = result_wb correct (ex_valid: a

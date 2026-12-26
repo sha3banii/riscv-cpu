@@ -46,13 +46,35 @@ module sram_banks #(
     output logic [31:0]   rdata_o
 );
 
-  logic [NBANKS-1:0] cs;
+  logic [NBANKS-1:0] cs, cs_en;
   if (NBANKS > 1) begin : g_dec
+    // The bank number is the last address bit to settle, and its decoder drives
+    // wires across the chip: left to synthesis it was the chip's slowest path
+    // after routing. So: the upper bits with the enable and the lower two are
+    // decoded apart, then one AND and one large buffer per bank.
+    localparam int HW = (BW > 2) ? BW - 2 : 0;
+    localparam int LW = BW - HW;
+    logic [(1<<HW)-1:0] hi;
+    logic [(1<<LW)-1:0] lo;
+    for (genvar h = 0; h < (1 << HW); h++) begin : g_hi
+      if (HW > 0) begin : g_and
+        localparam logic [HW-1:0] INV = ~HW'(h);
+        keep_and #(.W(HW + 1)) u_hi (.a_i({en_i, addr_i[AW-1 -: HW] ^ INV}), .y_o(hi[h]));
+      end else begin : g_en
+        assign hi[h] = en_i;
+      end
+    end
+    for (genvar l = 0; l < (1 << LW); l++) begin : g_lo
+      localparam logic [LW-1:0] INV = ~LW'(l);
+      keep_and #(.W(LW)) u_lo (.a_i(addr_i[10 +: LW] ^ INV), .y_o(lo[l]));
+    end
     for (genvar b = 0; b < NBANKS; b++) begin : g_cs
-      assign cs[b] = en_i && addr_i[AW-1:10] == BW'(b);
+      keep_and #(.W(2)) u_cs (.a_i({hi[b >> LW], lo[b % (1 << LW)]}), .y_o(cs[b]));
+      keep_buf #(.BIG(1'b1)) u_buf (.a_i(cs[b]), .y_o(cs_en[b]));
     end
   end else begin : g_dec1
     assign cs = en_i;
+    assign cs_en = cs;
   end
 
   // The bank whose read the macros captured at the last edge.
@@ -81,7 +103,7 @@ module sram_banks #(
   for (genvar b = 0; b < NBANKS; b++) begin : g_bank
     CF_SRAM_1024x32 u_macro (
         .CLKin    (clk_i),
-        .EN       (cs[b]),
+        .EN       (cs_en[b]),
         .R_WB     (!we_i),
         .BEN      (ben[32*b +: 32]),
         .AD       (addr_i[9:0]),

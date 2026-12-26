@@ -126,3 +126,14 @@ module keep_buf #(
   assign y_o = a_i;
 `endif
 endmodule
+
+// AND of W inputs that synthesis keeps as a gate of its own.
+(* keep_hierarchy *)
+module keep_and #(
+    parameter int W = 2
+) (
+    input  logic [W-1:0] a_i,
+    output logic         y_o
+);
+  assign y_o = &a_i;
+endmodule
