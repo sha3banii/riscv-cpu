@@ -447,9 +447,13 @@ module core_pipelined #(
       logic [DAW-1:0] p_addr;
       logic [31:0]    p_data;
       if (ACCEL) begin : g_accel
+        // Its own copy: its flops are clocked late, and the hold fix for them
+        // would delay the core's reset too.
+        logic rst_n_q;
+        always_ff @(posedge clk_i) rst_n_q <= rst_ni;
         nn_accel_port u_accel_port (
             .clk_i     (clk_i),
-            .rst_ni    (rst_ni),
+            .rst_ni    (rst_n_q),
             .addr_i    (agu_sum_ex),
             .re_i      (mem_read_ex),
             .we_i      (mem_write_ex),

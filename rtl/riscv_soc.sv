@@ -131,13 +131,12 @@ module riscv_soc #(
   // Memory access while run_c = 0. The core leaves reset two cycles after
   // the loader lets go of the memories, so the instruction SRAM can read
   // address 0 before the first fetch (as after any reset).
-  logic ld_en, run_d1, run_d2, core_rst_n, run_start;
+  logic ld_en, run_d1, core_rst_n, run_start;
   assign ld_en = !run_c;
   always_ff @(posedge core_clk_i) begin
     run_d1 <= run_c;
-    run_d2 <= run_d1;
+    core_rst_n <= run_c && run_d1;   // straight from a flop: it reaches every corner
   end
-  assign core_rst_n = run_c && run_d2;
   assign run_start  = run_c && !run_d1;
 
   // A new request (its toggle differs from the last one seen) becomes a
