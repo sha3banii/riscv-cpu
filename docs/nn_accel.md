@@ -95,7 +95,7 @@ placement file fits either way. For the chip: set `ACCEL` on `riscv_soc` in
 
 ## Layout of the accelerator alone (sky130)
 
-`asic/nn_accel/`: OpenLane 2.3.10, target 10.5ns, clock gates included
+`asic/nn_accel/`: OpenLane 2.3.10, target 10.5ns (missed by 0.76ns), clock gates included
 (`NN_CLKGATE`). The pins are timed against assumptions about the rest of the
 chip (`nn_accel.sdc`).
 
@@ -106,7 +106,7 @@ chip (`nn_accel.sdc`).
 | Cells | 0.482mm² | 0.429mm² | **0.426mm²** |
 | Block | 0.824mm² | 0.840mm² | **0.836mm²** (53% filled) |
 | Routing / antenna violations | 0 / 0 | 0 / 0 | **0 / 0** |
-| DRC (Magic, KLayout), LVS | clean | not run | **Magic clean; KLayout and LVS still running** |
+| DRC (Magic, KLayout), LVS | clean | not run | **clean** |
 | Hold between registers | met | missed by 0.07ns | **met at all corners** |
 
 For comparison: `c9` guarantees 71.5MHz, the unpushed `c13` 86.3MHz. The
