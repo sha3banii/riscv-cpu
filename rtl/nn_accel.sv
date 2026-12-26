@@ -422,6 +422,16 @@ module nn_accel #(
     nn_reg #(.W(32)) u_r (.clk_i(clk_i), .en_i(t2.desc && t2.idx[2:0] == 3'(i)), .d_i(mem_rdata_i), .q_o(dw[i]));
   end
   assign {c_rewind, c_last, c_single, c_dw} = dw[0][3:0];
+  // c_dw steers most of the datapath: local copies, so that no path waits for a
+  // chain of buffers. They follow a cycle later, long before the first use.
+  logic [3:0] dw_b, dw_a, dw_m;             // rows: buffer, accumulators; lanes: multipliers
+  logic       dw_q;                         // requantizer
+  for (genvar i = 0; i < 4; i++) begin : g_dwc
+    nn_keep #(.W(1), .COPY(3*i))     u_b (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_b[i]));
+    nn_keep #(.W(1), .COPY(3*i + 1)) u_a (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_a[i]));
+    nn_keep #(.W(1), .COPY(3*i + 2)) u_m (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_m[i]));
+  end
+  nn_keep #(.W(1), .COPY(12)) u_dwq (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_q));
   assign c_km1    = dw[0][7:4];
   assign c_ncgm1  = dw[0][15:8];
   assign c_yzp    = dw[0][23:16];
@@ -440,16 +450,16 @@ module nn_accel #(
   logic [3:0][31:0]       bufq;
   for (genvar r = 0; r < 4; r++) begin : g_buf
     logic [3:0] rdx, off;               // off: r kernel rows (depthwise)
-    always_ff @(posedge cclk) off <= c_dw ? 4'(r * (32'(c_kwm1[3:0]) + 1)) : 4'd0;
+    always_ff @(posedge cclk) off <= dw_b[r] ? 4'(r * (32'(c_kwm1[3:0]) + 1)) : 4'd0;
     assign rdx = t1.idx - off;
     for (genvar w = 0; w < 16; w++) begin : g_word
       nn_reg #(.W(32)) u_r (.clk_i(clk_i), .d_i(mem_rdata_i), .q_o(obm[r][w]),
-                            .en_i(t2.bufw && (c_dw || t2.sel == 2'(r)) && t2.idx == 4'(w)));
+                            .en_i(t2.bufw && (dw_b[r] || t2.sel == 2'(r)) && t2.idx == 4'(w)));
     end
     // Depthwise: row r is r output pixels further down, so its weight is r
     // kernel rows further up; 0 where its kernel does not reach.
     nn_reg #(.W(32)) u_q (.clk_i(clk_i), .en_i(t1.mac), .q_o(bufq[r]),
-                          .d_i((c_dw && !t1.rv[r]) ? 32'b0 : obm[r][rdx]));
+                          .d_i((dw_b[r] && !t1.rv[r]) ? 32'b0 : obm[r][rdx]));
   end
 
   // ---- Per-channel parameters: 4 sets ----------------------------------
@@ -474,7 +484,7 @@ module nn_accel #(
     localparam int L = i % 4;
     logic [16:0] p;
     nn_mul9x8 u_mul (
-        .a_i({!c_dw && mem_rdata_i[8*L + 7], c_dw ^ mem_rdata_i[8*L + 7], mem_rdata_i[8*L +: 7]}),
+        .a_i({!dw_m[L] && mem_rdata_i[8*L + 7], dw_m[L] ^ mem_rdata_i[8*L + 7], mem_rdata_i[8*L +: 7]}),
         .b_i(bufq[i / 4][8*L +: 8]), .p_o(p));
     assign prod_d[i] = p;
   end
@@ -506,16 +516,16 @@ module nn_accel #(
         .d_i(prod_d[4*r +: 4]), .q_o(prod[4*r +: 4]));
     nn_reg #(.W(24)) u_acc0  (.clk_i(clk_i), .en_i(m1.mac),  .d_i(acc_d[4*r]), .q_o(acc[4*r]));
     nn_reg #(.W(24)) u_hold0 (.clk_i(clk_i), .en_i(m2_last), .d_i(acc[4*r]),   .q_o(hold[4*r]));
-    nn_reg #(.W(72)) u_acc   (.clk_i(clk_i), .en_i(m1.mac && c_dw),
+    nn_reg #(.W(72)) u_acc   (.clk_i(clk_i), .en_i(m1.mac && dw_a[r]),
         .d_i(acc_d[4*r + 1 +: 3]), .q_o(acc[4*r + 1 +: 3]));
-    nn_reg #(.W(72)) u_hold  (.clk_i(clk_i), .en_i(m2_last && c_dw),
+    nn_reg #(.W(72)) u_hold  (.clk_i(clk_i), .en_i(m2_last && dw_a[r]),
         .d_i(acc[4*r + 1 +: 3]), .q_o(hold[4*r + 1 +: 3]));
     // Lane 0 also adds the row's other three products (matmul).
     logic [23:0] from0, s0, c0;
     assign from0 = m1.first ? p_bias[m1_ch0] : acc[4*r];
     nn_csa #(.N(5), .W(24)) u_csa (
-        .in_i({from0, 24'($signed(prod[4*r])), c_dw ? 24'd0 : 24'($signed(prod[4*r + 1])),
-               c_dw ? 24'd0 : 24'($signed(prod[4*r + 2])), c_dw ? 24'd0 : 24'($signed(prod[4*r + 3]))}),
+        .in_i({from0, 24'($signed(prod[4*r])), dw_a[r] ? 24'd0 : 24'($signed(prod[4*r + 1])),
+               dw_a[r] ? 24'd0 : 24'($signed(prod[4*r + 2])), dw_a[r] ? 24'd0 : 24'($signed(prod[4*r + 3]))}),
         .s_o(s0), .c_o(c0));
     for (genvar l = 0; l < 4; l++) begin : g_lane
       logic [23:0] x, y, sum;
@@ -548,7 +558,7 @@ module nn_accel #(
   logic       rq_on, rq_go;
   logic [1:0] rq_r, rq_l, rq_nr, rq_sel, rq_ln;
   logic [4:0] rq_rem;                      // results still in hold
-  assign rq_ln = c_dw ? rq_l : rq_sel;     // channel: parameter set, output byte
+  assign rq_ln = dw_q ? rq_l : rq_sel;     // channel: parameter set, output byte
   assign rq_on = rq_rem != 0;
   assign rq_go = rq_on && !(rq_ln == 2'd0 && opend[rq_r]);
 
@@ -563,7 +573,10 @@ module nn_accel #(
       if (opend[r] && 2'(r) <= rq_nr && (2'(r) > rq_r || (2'(r) == rq_r && rq_ln == 2'd0)))
         rows_free = 1'b0;
   end
-  assign last_ok      = !last_fly && (!rq_on || (rq_rem <= 5'd6 && rows_free));
+  // From a cycle earlier; once true it stays true until the next set lands.
+  logic set_ok;
+  always_ff @(posedge cclk) set_ok <= rst_ni && !m2_last && (!rq_on || (rq_rem <= 5'd6 && rows_free));
+  assign last_ok      = !last_fly && set_ok;
   assign results_done = !last_fly && !rq_on && opend == 0;
 
   typedef struct packed {
@@ -574,15 +587,19 @@ module nn_accel #(
   /* verilator lint_off UNUSEDSIGNAL */   // q3's shift
   qtag_t q0, q1, q2, q3;
   /* verilator lint_on UNUSEDSIGNAL */
-  logic signed [23:0] qa;
-  logic        [30:0] qm;
   logic [3:0][31:0] qp, qp_d;             // hold * byte b of mul
   logic signed [23:0] qv, q_shd;
   logic               q_inc;
-  logic [31:0] qm8;
-  assign qm8 = {1'b0, qm};
+  logic [31:0] qm8_d;
+  assign qm8_d = {1'b0, p_mul[rq_ln]};
   for (genvar b = 0; b < 4; b++) begin : g_qmul
-    nn_mul24x8u u_mul (.a_i(qa), .b_i(qm8[8*b +: 8]), .p_o(qp_d[b]));
+    // Operands: each multiplier has its own copy, the byte twice.
+    logic [23:0] qa;
+    logic [7:0]  qm0, qm1;
+    nn_keep #(.W(24), .COPY(3*b)) u_qa (.clk_i(clk_i), .en_i(rq_go), .d_i(hold[{rq_r, dw_q ? rq_l : 2'd0}]), .q_o(qa));
+    nn_keep #(.W(8), .COPY(3*b + 1)) u_qm0 (.clk_i(clk_i), .en_i(rq_go), .d_i(qm8_d[8*b +: 8]), .q_o(qm0));
+    nn_keep #(.W(8), .COPY(3*b + 2)) u_qm1 (.clk_i(clk_i), .en_i(rq_go), .d_i(qm8_d[8*b +: 8]), .q_o(qm1));
+    nn_mul24x8u u_mul (.a_i(qa), .b0_i(qm0), .b1_i(qm1), .p_o(qp_d[b]));
   end
 
   logic q1_half;                           // the first step rounds
@@ -614,7 +631,7 @@ module nn_accel #(
       q2 <= '0;
       q3 <= '0;
     end else begin
-      if (m2_last)    rq_rem <= c_dw ? {1'b0, m2_nr, 2'b0} + 5'd4 : 5'(m2_nr) + 5'd1;
+      if (m2_last)    rq_rem <= dw_q ? {1'b0, m2_nr, 2'b0} + 5'd4 : 5'(m2_nr) + 5'd1;
       else if (rq_go) rq_rem <= rq_rem - 5'd1;
       if (take_rd && gen_tag.last) last_fly <= 1'b1;
       else if (m2_last)            last_fly <= 1'b0;
@@ -630,11 +647,10 @@ module nn_accel #(
       rq_sel <= m2_sel;
     end else if (rq_go) begin
       rq_l <= rq_l + 2'd1;
-      if (!c_dw || rq_l == 2'd3) rq_r <= rq_r + 2'd1;
+      if (!dw_q || rq_l == 2'd3) rq_r <= rq_r + 2'd1;
     end
   end
 
-  nn_reg #(.W(55)) u_q0 (.clk_i(clk_i), .en_i(rq_go), .d_i({hold[{rq_r, c_dw ? rq_l : 2'd0}], p_mul[rq_ln]}), .q_o({qa, qm}));
   nn_reg #(.W(128)) u_q1 (.clk_i(clk_i), .en_i(q0.v), .d_i(qp_d), .q_o(qp));
   nn_reg #(.W(24)) u_q2 (.clk_i(clk_i), .en_i(q1.v), .d_i(q_full[54:31]), .q_o(qv));
   nn_reg #(.W(25)) u_q3 (.clk_i(clk_i), .en_i(q2.v), .q_o({q_shd, q_inc}),
@@ -761,6 +777,23 @@ module nn_reg #(
 `endif
 endmodule
 
+// nn_reg that synthesis may not merge with an equal one: for deliberate copies
+// (see keep_dup.sv; COPY makes each one a module of its own).
+(* keep_hierarchy *)
+module nn_keep #(
+    parameter int W = 1,
+    /* verilator lint_off UNUSEDPARAM */
+    parameter int COPY = 0
+    /* verilator lint_on UNUSEDPARAM */
+) (
+    input  logic         clk_i,
+    input  logic         en_i,
+    input  logic [W-1:0] d_i,
+    output logic [W-1:0] q_o
+);
+  nn_reg #(.W(W)) u_r (.clk_i(clk_i), .en_i(en_i), .d_i(d_i), .q_o(q_o));
+endmodule
+
 // Sum of two numbers, no carry out. Han-Carlson parallel prefix: Kogge-Stone
 // on the odd bits only, and one more level for the even ones, so about half of
 // ks_adder's prefix cells. Yosys and ABC turn a plain `+` into a slow ripple
@@ -857,14 +890,14 @@ endmodule
 // Signed 24 times unsigned 8, same method.
 module nn_mul24x8u (
     input  logic [23:0] a_i,
-    input  logic [7:0]  b_i,
+    input  logic [7:0]  b0_i, b1_i,        // the same value: two copies
     output logic [31:0] p_o
 );
   logic [31:0] row [8];
   logic [31:0] s, c;
   for (genvar j = 0; j < 8; j++) begin : g_row
     logic [23:0] x;
-    assign x = a_i & {24{b_i[j]}};
+    assign x = a_i & {{12{b1_i[j]}}, {12{b0_i[j]}}};
     assign row[j] = {8'b0, ~x[23], x[22:0]} << j;
   end
   // -2^23 for each row: -(255 << 23)

@@ -19,7 +19,11 @@
     "RUN_POST_GRT_RESIZER_TIMING": true,
     "GRT_ANTENNA_ITERS": 25,
     "GRT_ANTENNA_MARGIN": 50,
-    "RUN_HEURISTIC_DIODE_INSERTION": true,
+    "RUN_HEURISTIC_DIODE_INSERTION": false,
+    "DESIGN_REPAIR_MAX_SLEW_PCT": 45,
+    "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 45,
+    "DESIGN_REPAIR_MAX_CAP_PCT": 30,
+    "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 30,
     "meta": {
         "version": 2,
         "flow": "Classic",
