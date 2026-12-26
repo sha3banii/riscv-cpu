@@ -66,7 +66,7 @@
     "RUN_KLAYOUT_XOR": false,
     "SYNTH_STRATEGY": "DELAY 4",
     "RUN_POST_GRT_DESIGN_REPAIR": true,
-    "PNR_SDC_FILE": "dir::pnr.sdc",
+    "PNR_SDC_FILE": "dir::pnr_accel.sdc",
     "SIGNOFF_SDC_FILE": "dir::user_project_wrapper.sdc",
     "RSZ_CORNERS": [
         "nom_tt_025C_1v80",
@@ -85,10 +85,10 @@
             "OpenROAD.CTS": "RiscvCpu.SRAMClockCTS"
         }
     },
-    "DESIGN_REPAIR_MAX_SLEW_PCT": 45,
-    "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 45,
-    "DESIGN_REPAIR_MAX_CAP_PCT": 30,
-    "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 30,
+    "DESIGN_REPAIR_MAX_SLEW_PCT": 15,
+    "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 15,
+    "DESIGN_REPAIR_MAX_CAP_PCT": 15,
+    "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 15,
     "RUN_HEURISTIC_DIODE_INSERTION": false,
     "PDN_MACRO_CONNECTIONS": [
         "u_soc.u_core.*u_macro vccd1 vssd1 vpwra vgnd",
