@@ -29,13 +29,14 @@ module dmem_banked #(
     input  logic          we_i,
     input  logic [31:0]   wdata_i,
     input  logic [1:0]    size_i,     // 00 byte, 01 halfword, 10 word
-    output logic [31:0]   rdata_wb_o, // raw word, WB stage
+    output logic [31:0]   rdata_wb_o, // raw word, WB stage (after a core load only)
     // Loader (core held in reset)
     input  logic          ld_en_i,
     input  logic          ld_we_i,
     input  logic          ld_re_i,
     input  logic [AW-1:0] ld_addr_i,  // word address
-    input  logic [31:0]   ld_data_i
+    input  logic [31:0]   ld_data_i,
+    output logic [31:0]   ld_rdata_o  // the word this port read last, two edges later
 );
 
   logic [1:0] byte_sel;
@@ -78,14 +79,26 @@ module dmem_banked #(
   assign addr_m  = ld_en_i ? ld_addr_i : addr_i[AW+1:2];
   assign din_m   = ld_en_i ? ld_data_i : din;
 
-  sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(24), .MASK_TREE(1'b1)) u_banks (
+  // The core and the loader port (the accelerator too) each have an output
+  // register. As one, the accelerator's 60 buffer flops per bit sat on the
+  // core's load bypass: their hold fix delayed it by over 1ns.
+  logic core_rd_q, port_rd_q;
+  always_ff @(posedge clk_i) begin
+    core_rd_q <= !ld_en_i && re_i;
+    port_rd_q <= ld_en_i && ld_re_i;
+  end
+
+  sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(24), .MASK_TREE(1'b1), .RD2(1'b1)) u_banks (
       .clk_i    (clk_i),
       .en_i     (en_m),
       .we_i     (we_m),
       .wmask_i  (wmask_m),
       .addr_i   (addr_m),
       .din_i    (din_m),
-      .hold_i   (1'b0),
+      .cs_i     ('0),
+      .hold_i   (!core_rd_q),
+      .en2_i    (port_rd_q),
+      .rdata2_o (ld_rdata_o),
       /* verilator lint_off PINCONNECTEMPTY */
       .rdata_d_o(),
       /* verilator lint_on PINCONNECTEMPTY */

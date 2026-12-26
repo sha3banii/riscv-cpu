@@ -15,7 +15,7 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
   always #5 clk = ~clk;
   /* verilator lint_on BLKSEQ */
 
-  logic [31:0] addr = 0, wdata = 0, rdata;
+  logic [31:0] addr = 0, wdata = 0, rdata, p_rdata;
   logic        re = 0, we = 0;
   logic [1:0]  size = 2'b10;
   logic        p_en, p_we, p_re;
@@ -23,13 +23,13 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
   logic [31:0] p_data;
   nn_accel_port u_port (
       .clk_i(clk), .rst_ni(rst_n), .addr_i(addr), .re_i(re), .we_i(we), .wdata_i(wdata),
-      .size_i(size), .rdata_wb_i(rdata), .ld_en_i(1'b0), .ld_we_i(1'b0), .ld_re_i(1'b0),
+      .size_i(size), .rdata_wb_i(p_rdata), .ld_en_i(1'b0), .ld_we_i(1'b0), .ld_re_i(1'b0),
       .ld_addr_i(14'b0), .ld_data_i(32'b0), .p_en_o(p_en), .p_we_o(p_we), .p_re_o(p_re),
       .p_addr_o(p_addr), .p_data_o(p_data));
   dmem_banked #(.NBANKS(16)) u_dmem (
       .clk_i(clk), .addr_i(addr), .re_i(re), .we_i(we), .wdata_i(wdata), .size_i(size),
       .rdata_wb_o(rdata), .ld_en_i(p_en), .ld_we_i(p_we), .ld_re_i(p_re), .ld_addr_i(p_addr),
-      .ld_data_i(p_data));
+      .ld_data_i(p_data), .ld_rdata_o(p_rdata));
 
   // Backdoor.
   logic [31:0] img [16384];

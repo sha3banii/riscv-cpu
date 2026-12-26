@@ -32,22 +32,38 @@ module sram_banks #(
     // Distinguishes the output registers' keep_reg copies (see keep_dup.sv).
     parameter int COPY      = 2,
     parameter bit MASK_TREE = 1'b0,
+    // 1: the enables come decoded on cs_i (en_i and addr_i's bank bits unused).
+    parameter bit EXT_CS    = 1'b0,
+    // 1: rdata2_o, a second output register with its own enable.
+    parameter bit RD2       = 1'b0,
     localparam int BW       = (NBANKS > 1) ? $clog2(NBANKS) : 1,
     localparam int AW       = 10 + ((NBANKS > 1) ? $clog2(NBANKS) : 0)
 ) (
     input  logic          clk_i,
+    /* verilator lint_off UNUSEDSIGNAL */
     input  logic          en_i,      // any access this cycle
+    input  logic [NBANKS-1:0] cs_i,  // EXT_CS: the bank accessed, one-hot
+    /* verilator lint_on UNUSEDSIGNAL */
     input  logic          we_i,
     input  logic [3:0]    wmask_i,
     input  logic [AW-1:0] addr_i,    // word address
     input  logic [31:0]   din_i,
     input  logic          hold_i,    // keep the registered read (stall)
     output logic [31:0]   rdata_d_o,
-    output logic [31:0]   rdata_o
+    output logic [31:0]   rdata_o,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic          en2_i,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic [31:0]   rdata2_o
 );
 
   logic [NBANKS-1:0] cs, cs_en;
-  if (NBANKS > 1) begin : g_dec
+  if (EXT_CS) begin : g_ext
+    for (genvar b = 0; b < NBANKS; b++) begin : g_cs
+      assign cs[b] = cs_i[b];
+      keep_buf #(.BIG(1'b1)) u_buf (.a_i(cs[b]), .y_o(cs_en[b]));
+    end
+  end else if (NBANKS > 1) begin : g_dec
     // The bank number is the last address bit to settle, and its decoder drives
     // wires across the chip: left to synthesis it was the chip's slowest path
     // after routing. So: the upper bits with the enable and the lower two are
@@ -136,6 +152,11 @@ module sram_banks #(
   keep_reg #(.W(32), .COPY(COPY)) u_rdata (
       .clk_i(clk_i), .en_i(!hold_i), .d_i(rdata_d_o), .q_o(rdata_o)
   );
+  if (RD2) begin : g_rd2
+    nn_reg #(.W(32)) u_rdata2 (.clk_i(clk_i), .en_i(en2_i), .d_i(rdata_d_o), .q_o(rdata2_o));
+  end else begin : g_no_rd2
+    assign rdata2_o = 32'b0;
+  end
 
 `ifndef SYNTHESIS
   // Simulation-only preload (see header).

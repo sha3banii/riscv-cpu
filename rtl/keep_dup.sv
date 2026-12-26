@@ -137,3 +137,15 @@ module keep_and #(
 );
   assign y_o = &a_i;
 endmodule
+
+// y = (hit && use) ? a : b, one gate of its own per output.
+(* keep_hierarchy *)
+module keep_sel (
+    input  logic hit_i,
+    input  logic use_i,
+    input  logic a_i,
+    input  logic b_i,
+    output logic y_o
+);
+  assign y_o = (hit_i && use_i) ? a_i : b_i;
+endmodule

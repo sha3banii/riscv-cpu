@@ -184,10 +184,13 @@ module riscv_soc #(
     end
   end
 
-  cycle_counter u_cycles (
+  // Enabled a cycle late at both ends: the reset release is slow to arrive.
+  logic count_q;
+  always_ff @(posedge core_clk_i) count_q <= core_rst_n && !done_c && !rst_c;
+  cycle_counter #(.W(8), .N(8)) u_cycles (
       .clk_i  (core_clk_i),
       .clear_i(rst_c || run_start),
-      .en_i   (core_rst_n && !done_c),
+      .en_i   (count_q),
       .q_o    (cycles_c)
   );
 

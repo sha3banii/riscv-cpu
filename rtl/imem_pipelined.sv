@@ -55,6 +55,14 @@ module imem_pipelined #(
     input  logic [31:0] addr_i,
     input  logic [31:0] addr_next_i,   // REG_OUT only: next cycle's addr_i
     /* verilator lint_on UNUSEDSIGNAL */
+    // USE_SRAM: addr_next_i's bank, one-hot, in two parts, as the branch
+    // predictor's hit comes last: hit && use ? bank_bp : bank_base.
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [NBANKS-1:0] bank_base_i,
+    input  logic [NBANKS-1:0] bank_bp_i,
+    input  logic              bank_use_i,
+    input  logic              bank_hit_i,
+    /* verilator lint_on UNUSEDSIGNAL */
     output logic [31:0] instr_o,
     output logic [9:0]  rs_hz_o,   // {rs2, rs1} of instr_o, same timing
     // Fetch-redirect predecode of instr_o, same timing (stage 3s):
@@ -118,8 +126,28 @@ module imem_pipelined #(
   logic [31:0] sram_d;   // USE_SRAM: instr_o's next state
   /* verilator lint_on UNUSEDSIGNAL */
   if (USE_SRAM) begin : g_instr_sram
-    sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(2)) u_banks (
+    logic [NBANKS-1:0] cs;
+    for (genvar b = 0; b < NBANKS; b++) begin : g_cs
+      logic base;
+      assign base = ld_en_i ? (ld_we_i || ld_re_i) && (32'(ld_addr_i) >> 10) == 32'(b) : !sleep_i && bank_base_i[b];
+      keep_sel u_sel (.hit_i(bank_hit_i), .use_i(bank_use_i && !ld_en_i), .a_i(bank_bp_i[b] && !sleep_i), .b_i(base), .y_o(cs[b]));
+    end
+`ifndef SYNTHESIS
+    // The bank enabled is the address's own.
+    logic [31:0] addr_ref;
+    assign addr_ref = ld_en_i ? 32'(ld_addr_i) >> 10 : 32'(addr_next_i[SAW+1:2]) >> 10;
+    always_ff @(posedge clk_i)
+      if ((ld_en_i ? (ld_we_i || ld_re_i) : !sleep_i) && !$isunknown(addr_next_i))
+        assert (cs == NBANKS'(1) << addr_ref) else $fatal(1, "imem bank select: %b, address %h", cs, addr_next_i);
+      else if (!ld_en_i && sleep_i) assert (cs == '0) else $fatal(1, "imem bank select while asleep");
+`endif
+    sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(2), .EXT_CS(1'b1)) u_banks (
         .clk_i    (clk_i),
+        .cs_i     (cs),
+        .en2_i    (1'b0),
+        /* verilator lint_off PINCONNECTEMPTY */
+        .rdata2_o (),
+        /* verilator lint_on PINCONNECTEMPTY */
         .en_i     (ld_en_i ? (ld_we_i || ld_re_i) : !sleep_i),
         .we_i     (ld_en_i && ld_we_i),
         .wmask_i  (4'b1111),

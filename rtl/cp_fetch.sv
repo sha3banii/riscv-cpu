@@ -31,6 +31,7 @@
 module cp_fetch #(
     parameter int PC_W        = 32,
     parameter bit BPRED       = 1'b0,
+    parameter int NBANKS      = 1,      // instruction memory banks of 4KB
     parameter bit FAST_ADDERS = 1'b1   // ks_adder implementation, see ks_adder.sv
 ) (
     input  logic        clk_i,
@@ -57,6 +58,10 @@ module cp_fetch #(
     input  logic [31:0] ras_target_id_i, // return-address stack top
     output logic [31:0] pc_o,
     output logic [31:0] pc_d_o,          // pc's next state (imem REG_OUT read address)
+    // pc_d's bank, decoded: bp_hit_i && bank_use_o ? bank_bp_o : bank_base_o.
+    output logic [NBANKS-1:0] bank_base_o,
+    output logic [NBANKS-1:0] bank_bp_o,
+    output logic        bank_use_o,
     output logic [31:0] pc_id_o,         // IF/ID: the PC of instr_id
     output logic        predict_redirect_id_o
 );
@@ -107,10 +112,22 @@ module cp_fetch #(
   assign predict_redirect_id_o = predict_redirect_raw && !stall_i;
   assign pc_we   = flush_d_i || !stall_i;
   localparam logic [31:0] PC_MASK = 32'((33'd1 << PC_W) - 33'd1);
+  logic [31:0] pc_inc, pc_base;
+  assign pc_inc  = pc + 32'd4;
   assign pc_next = PC_MASK & (flush_d_i ? pc_redirect_target_d_i :
                    predict_redirect_raw ? (pd_id_i[1] ? ras_target_id_i :
                                            pd_id_i[0] ? jal_target_id : br_target_id) :
-                   (BPRED && bp_hit_i) ? bp_target_i : pc + 32'd4);
+                   (BPRED && bp_hit_i) ? bp_target_i : pc_inc);
+  // The bank is decoded for both outcomes of the predictor's lookup, which
+  // settles last; as a decoder on pc_d it was the slowest path.
+  assign pc_base = !rst_ni ? 32'b0 : !pc_we ? pc : PC_MASK & (flush_d_i ? pc_redirect_target_d_i :
+                   predict_redirect_raw ? (pd_id_i[1] ? ras_target_id_i :
+                                           pd_id_i[0] ? jal_target_id : br_target_id) : pc_inc);
+  assign bank_use_o = BPRED && rst_ni && pc_we && !flush_d_i && !predict_redirect_raw;
+  for (genvar b = 0; b < NBANKS; b++) begin : g_bank
+    assign bank_base_o[b] = (pc_base >> 12) == 32'(b);
+    assign bank_bp_o[b]   = ((PC_MASK & bp_target_i) >> 12) == 32'(b);
+  end
 
   // IF/ID PC: held with the instruction register during a load-use stall,
   // so the stalled instruction keeps its own PC for its pc-relative work.
