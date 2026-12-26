@@ -13,6 +13,8 @@ cells=$(grep -oE '^ *sky130_fd_sc_hd__\w+' $nl | sort -u | tr -d ' ' | grep -v d
 "${YOSYS:-yowasp-yosys}" -q -p "read_liberty -ignore_miss_func $L; select -set u $cells; delete =* @u %d; write_verilog -noattr $o/cells.v" 2> /dev/null
 sed 's/sky130_fd_sc_hd__dlclkp_2/sky130_fd_sc_hd__dlclkp_X/' asic/power/dlclkp_model.v > $o/gate.v
 for s in 1 2 4; do sed "s/dlclkp_X/dlclkp_$s/" $o/gate.v; done > $o/gates.v
+for c in $(grep -oE '^ *sky130_\w+' $nl | sort -u); do     # fill and taps: not in the liberty file
+    grep -hq "^module $c *(" $o/cells.v $o/gates.v || echo "module $c; endmodule" >> $o/gates.v; done
 rtl=$(ls rtl/*.sv | grep -v 'rtl/nn_accel\.sv')
 printf '`verilator_config\ntracing_off -file "*/cells.v"\ntracing_off -file "*/gates.v"\ntracing_off -file "*CF_SRAM*"\n' > $o/t.vlt
 verilator --cc --exe --build --timing --trace --trace-underscore -DPOWER_VCD -DNL -Wno-fatal -Wno-lint -Wno-style -O3 -MAKEFLAGS "OPT_FAST=-O1 OPT_SLOW=-O0" -j 4 \
@@ -21,6 +23,8 @@ verilator --cc --exe --build --timing --trace --trace-underscore -DPOWER_VCD -DN
     || { grep -m8 Error $o/ver.log; exit 2; }
 $o/obj/Vtb_kws_accel $o/busy.vcd > $o/busy.log & $o/obj/Vtb_kws_accel $o/idle.vcd +idle > $o/idle.log & wait
 grep -hE 'outputs wrong|vcd' $o/busy.log $o/idle.log
+# One VCD time unit read as 1ns, whatever its header says.
+for m in busy idle; do sed -i '1,30s/\$timescale.*/$timescale 1ns $end/' $o/$m.vcd; done
 for m in busy idle; do
 cat > $o/$m.tcl <<T
 read_liberty $L
