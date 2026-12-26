@@ -18,10 +18,19 @@ module tb_kws_soc #(
   /* verilator lint_on BLKSEQ */
   logic stb = 0, we = 0, ack, done;
   logic [31:0] adr = 0, dw = 0, dr;
+`ifdef GLS   // the laid-out netlist (bench/gls/run_accel_gls.sh)
+  wire [37:0] io_out;
+  assign done = io_out[16];
+  user_project_wrapper dut (
+      .wb_clk_i(wb_clk), .wb_rst_i(rst), .wbs_stb_i(stb), .wbs_cyc_i(stb), .wbs_we_i(we),
+      .wbs_sel_i(4'hF), .wbs_adr_i(adr), .wbs_dat_i(dw), .wbs_ack_o(ack), .wbs_dat_o(dr),
+      .la_data_in(128'b0), .la_oenb(128'b0), .io_in(38'b0), .io_out(io_out), .user_clock2(core_clk));
+`else
   riscv_soc #(.ACCEL(1'b1)) dut (
       .wb_clk_i(wb_clk), .wb_rst_i(rst), .wbs_stb_i(stb), .wbs_cyc_i(stb), .wbs_we_i(we),
       .wbs_sel_i(4'hF), .wbs_adr_i(adr), .wbs_dat_i(dw), .wbs_ack_o(ack), .wbs_dat_o(dr),
       .core_clk_i(core_clk), .la_data_out(), .done_o(done));
+`endif
   task automatic bus(input logic w, input logic [31:0] a, input logic [31:0] d, output logic [31:0] q);
     @(posedge wb_clk); #1; adr = 32'h3000_0000 + a; dw = d; we = w; stb = 1;
     do @(posedge wb_clk); while (!ack);

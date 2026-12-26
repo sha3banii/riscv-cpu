@@ -29,6 +29,28 @@ proc run_drt { min_layer max_layer } {
         -verbose 1
 }
 
+# ECO_SWAP="cell=master ..." in the environment, on an already routed design:
+# exchange these cells (e.g. a weaker gate for the last picoseconds of hold) and
+# route only their nets again. The new cell must not be wider than the old one.
+if { [info exists ::env(ECO_SWAP)] && $::env(ECO_SWAP) != "" } {
+    foreach pair $::env(ECO_SWAP) {
+        lassign [split $pair "="] name master
+        set inst [[ord::get_db_block] findInst $name]
+        set new [[ord::get_db] findMaster $master]
+        if { $inst == "NULL" || $new == "NULL" } { error "ECO_SWAP: $pair not found" }
+        if { [$new getWidth] > [[$inst getMaster] getWidth] } { error "ECO_SWAP: $master is wider" }
+        lassign [$inst getLocation] x y
+        puts "\[INFO\] ECO: $name [[$inst getMaster] getName] -> $master"
+        if { ![$inst swapMaster $new] } { error "ECO_SWAP: $pair failed" }
+        $inst setLocation $x $y
+        foreach it [$inst getITerms] {
+            set net [$it getNet]
+            if { $net == "NULL" || [$net isSpecial] } { continue }
+            if { [$net getWire] != "NULL" } { odb::dbWire_destroy [$net getWire] }
+        }
+    }
+}
+
 run_drt $min_layer $max_layer
 
 set diode_split [split $::env(DIODE_CELL) "/"]
