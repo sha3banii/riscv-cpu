@@ -1,0 +1,33 @@
+{
+    "DESIGN_NAME": "nn_accel",
+    "VERILOG_FILES": ["dir::../../rtl/nn_accel.sv"],
+    "VERILOG_DEFINES": ["SYNTHESIS", "NN_CLKGATE"],
+    "CLOCK_PORT": "clk_i",
+    "CLOCK_PERIOD": 11.0,
+    "STA_CORNERS": ["nom_tt_025C_1v80", "max_ss_100C_1v60", "min_ff_n40C_1v95"],
+    "RSZ_CORNERS": ["max_ss_100C_1v60", "nom_tt_025C_1v80", "min_ff_n40C_1v95"],
+    "CTS_CORNERS": ["max_ss_100C_1v60"],
+    "PNR_SDC_FILE": "dir::nn_accel.sdc",
+    "SIGNOFF_SDC_FILE": "dir::nn_accel.sdc",
+    "SYNTH_STRATEGY": "DELAY 4",
+    "FP_SIZING": "relative",
+    "FP_CORE_UTIL": 50,
+    "PL_TARGET_DENSITY_PCT": 58,
+    "PL_TIME_DRIVEN": true,
+    "PL_ROUTABILITY_DRIVEN": true,
+    "RUN_POST_GRT_DESIGN_REPAIR": true,
+    "RUN_POST_GRT_RESIZER_TIMING": true,
+    "GRT_ANTENNA_ITERS": 25,
+    "GRT_ANTENNA_MARGIN": 50,
+    "RUN_HEURISTIC_DIODE_INSERTION": true,
+    "meta": {
+        "version": 2,
+        "flow": "Classic",
+        "substituting_steps": {
+            "OpenROAD.RepairDesignPostGPL": "RiscvCpu.AllCornerRepairDesignPostGPL",
+            "OpenROAD.RepairDesignPostGRT": "RiscvCpu.AllCornerRepairDesignPostGRT",
+            "OpenROAD.DetailedRouting": "RiscvCpu.DetailedRoutingAntennaRepair",
+            "OpenROAD.CTS": "RiscvCpu.BalancedCTS"
+        }
+    }
+}

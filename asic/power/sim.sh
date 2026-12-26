@@ -18,12 +18,12 @@ hex "$w/kws.elf" "$w/i" -j .text; hex "$w/kws.elf" "$w/d" -j .rodata -j .data
 pc=$(riscv64-unknown-elf-nm "$w/kws.elf" | awk '$3=="infer_entry"{print $1}')
 # Functional models of the cells used, from the liberty file itself.
 if [ ! -f "$o/cells$a.v" ]; then
-    cells=$(grep -oE '^ *sky130_fd_sc_hd__\w+' "$o/soc$a.v" | sort -u | tr -d ' ' | tr '\n' ' ')
+    cells=$(grep -oE '^ *sky130_fd_sc_hd__\w+' "$o/soc$a.v" | sort -u | tr -d ' ' | grep -v dlclkp | tr '\n' ' ')
     (cd "$root/sim"; "${YOSYS:-yowasp-yosys}" -q -p "read_liberty -ignore_miss_func ../build/power/sky130_fd_sc_hd__tt_025C_1v80.lib; select -set u $cells; delete =* @u %d; write_verilog -noattr ../build/power/cells$a.v")
 fi
 if [ ! -x "$o/obj$a/Vriscv_soc" ] || [ "$here/sim_gates.cpp" -nt "$o/obj$a/Vriscv_soc" ]; then
     verilator --cc --exe --build -j 4 --trace --trace-underscore --trace-depth 2 -O3 -MAKEFLAGS "OPT_FAST=-O1 OPT_SLOW=-O0" -Wno-fatal -Wno-lint -Wno-style --top-module riscv_soc \
-        --Mdir "$o/obj$a" "$o/soc$a.v" "$o/cells$a.v" "$here/sram_count.v" "$here/sim_gates.cpp" > "$o/ver$a.log" 2>&1 || { grep -A3 -i error "$o/ver$a.log" | head -20; exit 2; }
+        --Mdir "$o/obj$a" "$o/soc$a.v" "$o/cells$a.v" "$here/sram_count.v" "$here/dlclkp_model.v" "$here/sim_gates.cpp" > "$o/ver$a.log" 2>&1 || { grep -A3 -i error "$o/ver$a.log" | head -20; exit 2; }
 fi
 case $mode in accel) n=247000;; cpu) n=38000000;; cpu_tuned) n=19200000;; esac
 "$o/obj$a/Vriscv_soc" "$w/i.hex" "$w/d.hex" "$pc" $n "$o/$mode.vcd" "$nw" "$wl" | tee "$o/$mode.txt"

@@ -3,6 +3,7 @@
 # with (1) the accelerator: build/power/soc{0,1}.v and cell areas.
 # Needs in build/power: sky130_fd_sc_hd__tt_025C_1v80.lib, and a Yosys that
 # reads ks_adder.sv (YOSYS, default yowasp-yosys from PyPI).
+# DEFS: Verilog defines; default the accelerator's clock gates (DEFS= for none).
 set -euo pipefail
 cd "$(dirname "$0")/../../sim"          # imem's default $readmemh path is relative to sim/
 o=../build/power; lib=$o/sky130_fd_sc_hd__tt_025C_1v80.lib; y="${YOSYS:-yowasp-yosys}"
@@ -14,7 +15,8 @@ P
 )
 for a in 0 1; do
 cat > $o/syn$a.ys <<Y
-read_verilog -sv -DSYNTHESIS $src ../rtl/nn_accel.sv ../rtl/nn_accel_port.sv ../asic/cf_sram/CF_SRAM_1024x32_blackbox.v
+read_liberty -lib -ignore_miss_func $lib
+read_verilog -sv -DSYNTHESIS ${DEFS--DNN_CLKGATE} $src ../rtl/nn_accel.sv ../rtl/nn_accel_port.sv ../asic/cf_sram/CF_SRAM_1024x32_blackbox.v
 chparam -set ACCEL $a riscv_soc
 synth -top riscv_soc -flatten
 dfflibmap -liberty $lib

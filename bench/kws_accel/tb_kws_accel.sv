@@ -33,6 +33,7 @@ module tb_kws_accel #(
       if (t0 != 0 && total == 0) $display("  mark %0d at %0d", `BANK['hC1], cyc - t0);
     end
   end
+`ifndef NL    // NL: nn_accel is a netlist without these names
   if (ACCEL) begin : g_mon
     `define ACC DUT.gen_dmem_sram.g_accel.u_accel_port.u_accel
     int op = 0;
@@ -50,6 +51,24 @@ module tb_kws_accel #(
       end
     end
   end
+`endif
+
+`ifdef POWER_VCD
+  // Activity for asic/nn_accel/power.sh (power_main.cpp writes the VCD while
+  // it is on): 100 windows of 50 cycles spread over the first inference; with
+  // +idle, 2,000 cycles before the accelerator's first operation.
+  import "DPI-C" function void vcd_on(input bit on);
+  initial begin
+    wait (t0 != 0);
+    if ($test$plusargs("idle") != 0) begin
+      repeat (2000) @(negedge clk);
+      vcd_on(1); repeat (2000) @(negedge clk); vcd_on(0);
+    end else for (int w = 0; w < 100; w++) begin
+      while (cyc - t0 < 64'(w) * 2470 + 1210) @(negedge clk);
+      vcd_on(1); repeat (50) @(negedge clk); vcd_on(0);
+    end
+  end
+`endif
 
   initial begin
     $readmemh(VEC_HEX, vec);
@@ -80,8 +99,10 @@ module tb_kws_accel #(
     if (bad == 0) $display("ALL TESTS PASSED"); else $display("FAILED");
     $finish;
   end
+`ifndef NL
   if (ACCEL) begin : g_rep
     final $display("  accelerator, first inference: busy %0d cycles, %0d port accesses, %0d MACs, %0d cycles lost to the core",
                    g_mon.busy, g_mon.port, g_mon.macs, g_mon.blocked);
   end
+`endif
 endmodule

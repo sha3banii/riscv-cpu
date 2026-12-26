@@ -54,7 +54,8 @@ for mn, m in d['modules'].items():
         return lvl
     nxt_id = nxt
     for net, ls in list(sinks.items()):
-        ck = [x for x in ls if x[2] in CLK]; rest = [x for x in ls if x[2] not in CLK]
+        isck = lambda x: x[2] in CLK and not (x[2] == 'GATE' and 'dlclkp' in m['cells'][x[1]]['type'])   # there GATE is the enable
+        ck = [x for x in ls if isck(x)]; rest = [x for x in ls if not isck(x)]
         if ck and mn == 'riscv_soc':
             lv = tree(net, ck, 0.05, 0.12, 'sky130_fd_sc_hd__clkbuf_8', 'ctsbuf'); print('clock net', len(ck), 'sinks,', lv, 'levels')
         if rest: tree(net, rest, LIMIT, LEAF, 'sky130_fd_sc_hd__buf_4', 'fobuf')
