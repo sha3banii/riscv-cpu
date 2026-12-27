@@ -32,7 +32,7 @@
         "user_clock2",
         "wb_clk_i"
     ],
-    "CLOCK_PERIOD": 13.0,
+    "CLOCK_PERIOD": 12.5,
     "STA_CORNERS": [
         "nom_tt_025C_1v80",
         "max_ss_n40C_1v60",

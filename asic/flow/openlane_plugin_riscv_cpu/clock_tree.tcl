@@ -71,10 +71,34 @@ proc clock_tree_build {netname} {
             [$i findITerm [expr {$g ? "GCLK" : "X"}]] connect $o
             if { $g } { [$i findITerm GATE] connect [dict get $enable $a6] }
             incr made
+        } elseif { $what eq "size" } { if { $a3 == 1 } { lappend last $a1 }
         } else { [[$b findInst $a2] findITerm $a3] connect $drives($a1) }
     }
     close $f
     foreach i $gates { odb::dbInst_destroy $i }
     foreach n $nets { if { $n ne $root } { odb::dbNet_destroy $n } }
     puts "\[INFO\] $netname: $made cells placed"
+    # Even out what the plan missed, twice.
+    set_propagated_clock [all_clocks]
+    foreach pass {1 2} {
+        estimate_parasitics -placement
+        set f [open $work/clock_tree.at w]
+        foreach n $last {
+            set o [[$drives($n) getFirstOutput] getMTerm]
+            puts $f "$n [get_property [get_pins clktree_$n/[$o getName]] arrival_max_rise]"
+        }
+        close $f
+        puts [exec python3 -I [file dirname $::clock_tree_script]/clock_tree.py trim $work/clock_tree.out $lib $work/clock_tree.at $work/clock_tree.swaps]
+        set f [open $work/clock_tree.swaps]
+        while { [gets $f l] >= 0 } { replace_cell clktree_[lindex $l 0] [lindex $l 1] }
+        close $f
+        # the second pass starts from the new cells
+        exec python3 -I -c "import sys
+o, w = sys.argv\[1:3\]; c = dict(l.split() for l in open(w)); r = \[\]
+for l in open(o):
+    f = l.split()
+    if f\[0\] == 'node' and f\[1\] in c: f\[2\] = c\[f\[1\]\]
+    r.append(' '.join(f))
+open(o, 'w').write(chr(10).join(r) + chr(10))" $work/clock_tree.out $work/clock_tree.swaps
+    }
 }

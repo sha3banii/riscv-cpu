@@ -6,6 +6,7 @@ register group gets one last driver, a buffer or a copy of its clock gate, and a
 them sit at the same depth below a common upper tree.
 
     clock_tree.py <in> <liberty> <out>
+    clock_tree.py trim <out> <liberty> <measured> <swaps>
 
 in, by clock_tree.tcl, positions in um, capacitances in fF:
     param <name> <value>
@@ -14,6 +15,9 @@ in, by clock_tree.tcl, positions in um, capacitances in fF:
     sink <net> <instance> <pin> <x> <y> <cap> <wanted extra delay, ns>
 out: node <id> <cell> <x> <y> <parent id, or - for the root net> <gate copied, or ->
      sink <node id> <instance> <pin>
+     size <node id> <load> <depth above the registers, 1 = last driver> <parent> <extra delay>
+measured: <node id> <arrival at its output, ns>, for the last drivers
+swaps: <node id> <cell>
 """
 import bisect, math, re, sys, collections
 
@@ -146,13 +150,13 @@ def main(fin, lib, fout):
     for net, s in sinks.items():
         if net != root[0] and gate_of[net][1] != root[0]: sys.exit(f"{net}: a gate behind a gate")
         cls = collections.defaultdict(list)
-        for i, extra in s: cls["sram" if i.ref[1] == "CLKin" else round(extra / P["class_step"])].append(i)
-        for c, items in cls.items():
-            if c == "sram": gs = [[i] for i in items]
+        for i, extra in s: cls[i.ref[1] == "CLKin", round(extra / P["class_step"])].append(i)
+        for (sram, c), items in cls.items():
+            if sram: gs = [[i] for i in items]
             else: gs = merge(split(items, P["leaf_cap"], P["leaf_span"]), P["leaf_cap"], P["leaf_span"])
             for g in gs:
-                n = Node(g, None if net == root[0] else gate_of[net][0]); n.extra = 0 if c == "sram" else c * P["class_step"]
-                n.sram = c == "sram"; leaves.append(n)
+                n = Node(g, None if net == root[0] else gate_of[net][0]); n.extra = c * P["class_step"]
+                n.sram = sram; leaves.append(n)
     # Each leaf's driver: the size whose delay is nearest the target (the median of the
     # middle size), plus a delay cell where registers want their clock later.
     kind = lambda n, k: ("dlclkp_%d" if n.gate else "clkbuf_%d") % k
@@ -161,7 +165,7 @@ def main(fin, lib, fout):
     for n in leaves:
         size = (1, 2, 4) if n.gate else (2, 4, 8, 16)
         ok = [k for k in size if n.load < 0.75 * cells[kind(n, k)].max and cells[kind(n, k)].slew(SL, n.load) < 0.75] or [size[-1]]
-        g = goal - (P["sram_early"] if n.sram else 0)
+        g = goal - (P["sram_early"] if n.sram and not n.extra else 0)
         k = min(ok, key=lambda k: abs(d(n, kind(n, k)) - g)); n.cell = kind(n, k); n.below = d(n, n.cell); n.cap = cells[n.cell].cap
         if n.extra > 0:
             short = goal + n.extra - n.below; cand = [(abs(short), [])]
@@ -197,14 +201,18 @@ def main(fin, lib, fout):
     steps = int((abs(top.x - root[1]) + abs(top.y - root[2])) / P["trunk_step"]); par = "-"
     for k in range(steps):                    # from the port to the middle, equally spaced
         t = (k + 0.1) / steps; par = put("clkbuf_16", root[1] + t * (top.x - root[1]), root[2] + t * (top.y - root[2]), par)
+    def deep(n): return 1 + (deep(n.kids[0]) if isinstance(n.kids[0], Node) else 0)
     def walk(n, par):
         for c in reversed(n.series): par = put(c, n.x, n.y, par)
         me = put(n.cell, n.x, n.y, par, n.gate or "-")
+        if n is not top: out.write(f"size {me} {n.load:.1f} {deep(n)} {par} {n.extra:.2f}\n")
         for k in n.kids:
             if isinstance(k, Node):
                 p = me
                 for j in range(reps if n is top else 0):
                     t = (j + 0.2) / reps; p = put("clkbuf_%d" % k.rep, top.x + t * (k.x - top.x), top.y + t * (k.y - top.y), p)
+                    seg = (abs(k.x - top.x) + abs(k.y - top.y)) / reps * (1 if j < reps - 1 else 0.8)
+                    out.write(f"size {p} {5 + P['wire_cap'] * seg:.1f} 99 - 0\n")
                 walk(k, p)
             else: out.write(f"sink {me} {k.ref[0]} {k.ref[1]}\n")
     walk(top, par); out.close()
@@ -215,5 +223,37 @@ def main(fin, lib, fout):
     print(f"last drivers: load median {mid([n.load for n in leaves]):.0f}fF, delay {min(n.below for n in leaves):.2f} to {max(n.below for n in leaves):.2f}ns, target {goal:.2f}ns")
 
 
+def trim(plan, lib, measured, fout):
+    """Other driver sizes that bring the measured arrivals together, from the middle
+    of the tree outwards: each driver by the mean error of what it drives."""
+    cells = read_cells(lib); SL = 0.25; cell, up, node = {}, {}, {}
+    for l in open(plan):
+        f = l.split()
+        if f[0] == "node": cell[f[1]] = f[2][17:]; up[f[1]] = f[5]
+        elif f[0] == "size": node[f[1]] = (float(f[2]), int(f[3]), float(f[5]))
+    at = {l.split()[0]: float(l.split()[1]) for l in open(measured)}
+    goal = mid([a for n, a in at.items() if node[n][2] == 0]); err = {n: a - goal - node[n][2] for n, a in at.items()}
+    before = sorted(err.values()); swaps = {}
+    def pick(n, e):
+        load = node[n][0]; kind, now = cell[n].rsplit("_", 1); d = lambda k: cells[f"{kind}_{k}"].delay(SL, load)
+        ok = [k for k in ((1, 2, 4) if kind == "dlclkp" else (2, 4, 8, 16)) if load < 0.75 * cells[f"{kind}_{k}"].max
+              and cells[f"{kind}_{k}"].slew(SL, load) < 0.75] or [int(now)]
+        k = min(ok + [int(now)], key=lambda k: (round(abs(d(k) - d(int(now)) + e), 2), k != int(now)))
+        if k != int(now): swaps[n] = f"{kind}_{k}"
+        return d(k) - d(int(now))
+    below = collections.defaultdict(list)
+    for n in at:
+        q = n
+        while q != "-": below[q].append(n); q = up[q]
+    for q in sorted(below, key=int):           # numbered from the middle outwards
+        if q not in node: continue             # the trunk, the middle and delay cells
+        c = pick(q, sum(err[n] for n in below[q]) / len(below[q]))
+        for n in below[q]: err[n] += c
+    after = sorted(err.values()); k = len(after) // 20
+    with open(fout, "w") as f:
+        for n, c in swaps.items(): f.write(f"{n} sky130_fd_sc_hd__{c}\n")
+    print(f"trim: {len(swaps)} drivers changed; 90% within {before[k]:.2f} to {before[-k-1]:.2f}ns, expected {after[k]:.2f} to {after[-k-1]:.2f}ns")
+
+
 if __name__ == "__main__":
-    sys.setrecursionlimit(10000); main(*sys.argv[1:4])
+    sys.setrecursionlimit(10000); trim(*sys.argv[2:6]) if sys.argv[1] == "trim" else main(*sys.argv[1:4])
