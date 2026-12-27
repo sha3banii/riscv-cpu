@@ -104,7 +104,7 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
     ncg = rnd(1, dw ? 5 : 8); oc = 4*ncg;
     ipitch = 0; irow = 0; w = 1; h = 1; nx = 1; ny = 1; kw = 1; kh = 1;
     if (!dw) begin
-      k = rnd(2, 16); npx = rnd(1, 11);
+      k = rnd(2, 16); npx = rnd(1, 20);
       in = (prev_len >= npx*k*4 && rnd(0, 1) == 1) ? prev_out : alloc(npx*k*4);
     end else begin
       if (rnd(0, 3) == 0) begin        // pooling-like: whole map, constant weights
@@ -114,7 +114,7 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
       end else begin
         pad = rnd(0, 1) == 1;
         kw = pad ? 3 : rnd(1, 4); kh = pad ? 3 : rnd(kw == 1 ? 2 : 1, 4);
-        w = rnd(pad ? 2 : kw, 7); h = rnd(pad ? 2 : kh, 12);
+        w = rnd(pad ? 2 : kw, 8); h = rnd(pad ? 2 : kh, 12);
         nx = pad ? w : w - kw + 1; ny = pad ? h : h - kh + 1;
         k = kw*kh; rew = rnd(0, 3) == 0;
       end

@@ -32,9 +32,10 @@
         "user_clock2",
         "wb_clk_i"
     ],
-    "CLOCK_PERIOD": 10.4,
+    "CLOCK_PERIOD": 12.4,
     "STA_CORNERS": [
         "nom_tt_025C_1v80",
+        "max_ss_n40C_1v60",
         "max_ss_100C_1v60",
         "min_ff_n40C_1v95"
     ],
@@ -124,11 +125,11 @@
     "PNR_SDC_FILE": "dir::pnr_accel.sdc",
     "SIGNOFF_SDC_FILE": "dir::user_project_wrapper.sdc",
     "RSZ_CORNERS": [
-        "max_ss_100C_1v60",
+        "max_ss_n40C_1v60",
         "min_ff_n40C_1v95"
     ],
     "CTS_CORNERS": [
-        "max_ss_100C_1v60"
+        "max_ss_n40C_1v60"
     ],
     "meta": {
         "version": 2,
@@ -187,7 +188,8 @@
             "lib": {
                 "*_tt_025C_1v80": "dir::../cf_sram/vendor/lib/CF_SRAM_1024x32_tt_180V_25C.lib",
                 "*_ss_100C_1v60": "dir::../cf_sram/vendor/lib/CF_SRAM_1024x32_ss_160V_100C.lib",
-                "*_ff_n40C_1v95": "dir::../cf_sram/vendor/lib/CF_SRAM_1024x32_ff_195V_n40C.lib"
+                "*_ff_n40C_1v95": "dir::../cf_sram/vendor/lib/CF_SRAM_1024x32_ff_195V_n40C.lib",
+                "*_ss_n40C_1v60": "dir::../cf_sram/vendor/lib/CF_SRAM_1024x32_ss_160V_n40C.lib"
             }
         }
     },
@@ -203,5 +205,19 @@
     ],
     "RUN_POST_GRT_RESIZER_TIMING": true,
     "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.15,
-    "KLAYOUT_DRC_THREADS": 4
+    "KLAYOUT_DRC_THREADS": 4,
+    "LIB": {
+        "*_tt_025C_1v80": [
+            "pdk_dir::libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib"
+        ],
+        "*_ss_n40C_1v60": [
+            "pdk_dir::libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__ss_n40C_1v60.lib"
+        ],
+        "*_ss_100C_1v60": [
+            "pdk_dir::libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__ss_100C_1v60.lib"
+        ],
+        "*_ff_n40C_1v95": [
+            "pdk_dir::libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__ff_n40C_1v95.lib"
+        ]
+    }
 }
