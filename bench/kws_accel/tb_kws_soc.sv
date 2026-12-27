@@ -38,6 +38,10 @@ module tb_kws_soc #(
   endtask
   logic [31:0] im [IWORDS], dm [DWORDS], q, st, lo, n;
   int errors = 0;
+  initial begin   // a hang must fail, not run on
+    repeat (4) begin repeat (1000000) @(posedge core_clk); $display("%0t: still running", $time); $fflush; end
+    $display("FAIL: no end after 4,000,000 core cycles"); $finish;
+  end
   initial begin
     $readmemh(IMEM_HEX, im); $readmemh(DMEM_HEX, dm);
     repeat (5) @(posedge wb_clk); #1 rst = 0; repeat (5) @(posedge wb_clk);
@@ -50,6 +54,7 @@ module tb_kws_soc #(
         bus(0, 32'h2_0000 + 4*i, 0, q);
         if (q !== dm[i]) begin errors++; if (errors < 5) $display("FAIL readback %h: %h vs %h", 4*i, q, dm[i]); end
       end
+      $display("%0t: load %0d done, %0d wrong", $time, run, errors); $fflush;
       bus(1, 0, 1, q);
       if (run == 0) begin repeat (60000) @(posedge wb_clk); bus(1, 0, 0, q); end
     end
