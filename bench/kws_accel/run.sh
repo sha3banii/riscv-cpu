@@ -9,12 +9,14 @@ mode="${1:-accel}"; n="${2:-1}"; opt="${OPT:--O2}"
 o="${OUT:-$(mktemp -d)}"; mkdir -p "$o"
 [ -n "${OUT:-}" ] || trap 'rm -rf "$o"' EXIT
 flags=(); tb=tb_kws_accel; if [ "$mode" = soc ]; then mode=accel; flags=(-DSELFTEST); tb=tb_kws_soc; fi
+# With the accelerator the data memory has 48KB; 4KB of it are the mailbox.
+ld=(); if [ "$mode" = accel ]; then ld=(-Wl,--defsym=STACK=0x400 -Wl,--defsym=DMEM_SIZE=$([ $tb = tb_kws_soc ] && echo 0xC000 || echo 0xB040)); fi
 hw="${HW_ACCEL:-$([ "$mode" = accel ] && echo 1 || echo 0)}"
 python3 "$here/make_model.py" "$here/../kws/kws_model.h" "$o/kws_accel_model.h"
 gcc -O2 -w "$here/make_vectors.c" -o "$o/mkvec"; "$o/mkvec" "$n" > "$o/vectors.hex"
 riscv64-unknown-elf-gcc -march=rv32im -mabi=ilp32 $opt -w -nostdlib -nostartfiles -ffreestanding \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -D"${mode^^}" "${flags[@]}" ${CDEFS:-} -I"$o" \
-    -T "$root/sw/coremark/link.ld" "$root/sw/coremark/crt0.S" "$here/kws_bench.c" -lgcc -o "$o/kws.elf"
+    -T "$root/sw/coremark/link.ld" "$root/sw/coremark/crt0.S" "$here/kws_bench.c" "${ld[@]}" -lgcc -o "$o/kws.elf"
 riscv64-unknown-elf-size "$o/kws.elf" | tail -1 | awk '{print "  code+const " $1 ", data " $2 ", bss " $3}'
 hex() { python3 -c "
 import sys,struct;d=open(sys.argv[1],'rb').read();d+=bytes(-len(d)%4)
@@ -24,7 +26,7 @@ riscv64-unknown-elf-objcopy -O binary -j .rodata -j .data "$o/kws.elf" "$o/d.bin
 [ "$(wc -l < "$o/imem.hex")" -le 4096 ] || { echo "code exceeds 16KB"; exit 2; }
 if [ $tb = tb_kws_soc ]; then par=(-GIWORDS="$(wc -l < "$o/imem.hex")" -GDWORDS="$(wc -l < "$o/dmem.hex")")
 else par=(-GACCEL="$hw" -GNVEC="$n" -GVEC_HEX="\"$o/vectors.hex\""); fi
-verilator --binary --timing ${VDEFS:-} -Wno-fatal -Wno-WIDTH -O3 -CFLAGS -O2 -j 2 --Mdir "$o/obj" \
+verilator --binary --timing -DNN_FAST_SIM ${VDEFS:-} -Wno-fatal -Wno-WIDTH -O3 -CFLAGS -O2 -j 2 --Mdir "$o/obj" \
     -GIMEM_HEX="\"$o/imem.hex\"" -GDMEM_HEX="\"$o/dmem.hex\"" "${par[@]}" \
     -I"$root/rtl" "$root"/rtl/*.sv "$root/sim/models/CF_SRAM_1024x32.v" "$here/$tb.sv" \
     --top-module $tb > "$o/build.log" 2>&1 || { grep -A4 Error "$o/build.log"; exit 2; }

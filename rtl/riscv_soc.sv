@@ -20,7 +20,8 @@
 //   0x0_000C  CYCLES  r   high word (read once done or stopped: the counter
 //                         is then frozen, so no crossing hazard)
 //   0x1_0000..0x1_3FFF  instruction memory (16KB, repeating through 0x1_FFFF)
-//   0x2_0000..0x2_FFFF  data memory (64KB)
+//   0x2_0000..0x2_FFFF  data memory (64KB; with ACCEL 48KB, whose last 16KB
+//                       appear a second time at 0x2_C000, see sram_banks.sv)
 // Memory reads and writes are performed only while run = 0 (the firmware
 // stops the core before reading results); otherwise writes are acked and
 // ignored and reads return 0, as do unmapped reads.
@@ -201,7 +202,7 @@ module riscv_soc #(
       .USE_SRAM_IMEM(1'b1),
       .USE_SRAM_DMEM(1),
       .IMEM_BANKS   (4),
-      .DMEM_BANKS   (16),
+      .DMEM_BANKS   (ACCEL ? 12 : 16),
       .ACCEL        (ACCEL)
   ) u_core (
       .clk_i      (core_clk_i),

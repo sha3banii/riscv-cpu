@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 
 // The pipelined core's ASIC data memory: NBANKS 4KB SRAM macros
-// (sram_banks), NBANKS*4KB in all, addressed modulo its size.
+// (sram_banks), NBANKS*4KB in all, addressed modulo its size (12 banks: see there).
 //
 // The core's side takes the EX-stage address, store data and
 // size at the EX/MEM edge, like dmem.sv. Stores use the macro's byte

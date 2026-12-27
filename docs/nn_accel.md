@@ -6,35 +6,68 @@ of the whole user area with it (80KB SRAM), first with core `c9`, then with a
 faster core that sleeps while the accelerator works (**`j3`**).
 
 **The RTL has moved on since `j3`** (2026-12-27): 64 multipliers and a 64-bit memory
-connection, 3.0 times faster. That version has no layout yet; one will follow once all
+connection, 3.0 times faster, on less area. That version has no layout yet; one will follow once all
 planned changes are in. The next section is about it. "Result" and the layout and power
 sections further down are about the 16-multiplier version that was laid out.
 
 ## Current RTL: 64 multipliers, 64-bit memory connection
 
-| | `j3` (laid out) | 8 pixels, 32 multipliers | **+ 64-bit memory** |
+| | `j3` (laid out) | 64 multipliers, first version | **Leaner, 48KB data memory** |
 |---|---|---|---|
-| Cycles per inference, mean of 60 inputs | 247,435 | 157,608 | **82,610** |
-| Speedup | 1 | 1.57 | **3.00** |
-| At 125MHz, typical | 1.98ms | 1.26ms | **0.66ms** |
-| Multiply-accumulates per cycle, whole inference | 10.6 of 16 | 16.6 of 32 | **31.7 of 64** |
+| Cycles per inference, mean of 60 inputs | 247,435 | 82,610 | **82,564** |
 | Outputs wrong | 0 of 720 | 0 of 720 | **0 of 720** |
 | *Estimates before layout:* | | | |
-| Chip logic without SRAM | 0.47mm² | 0.65mm² | **1.06mm²** |
-| of which accelerator | 0.27mm² | 0.45mm² | **0.85mm²** |
-| Slow corner, 100C | 10.3ns | 10.5ns | **10.5ns** |
-| Energy per inference, typical | 101µJ | not run | **70µJ** |
+| Accelerator alone | 0.27mm² | 0.85mm² | **0.62mm²** |
+| Chip logic without SRAM | 0.47mm² | 1.06mm² | **0.83mm²** |
+| SRAMs | 2.38mm² (20) | 2.38mm² (20) | **1.90mm² (16)** |
+| Logic and SRAMs | 2.85mm² | 3.44mm² | **2.74mm²** |
+| Slow corner, 1.60V, 100C | 10.3ns | 10.5ns | **10.7ns** |
+| Energy per inference, typical, 1.8V | 101µJ | 70µJ | **63µJ** |
+| **Against `j3`:** speed at the same clock | 1 | 3.0 | **3.0** |
+| speed per area, accelerator alone | 1 | 0.96 | **1.3** |
+| speed per area, logic and SRAMs | 1 | 2.5 | **3.1** |
+| energy per inference | 1 | 0.70 | **0.62** |
 
-- **Energy is 0.70 of `j3`'s, by the estimate.** The estimate is far too low in absolute
-  terms (`j3` came out at 154µJ after layout). Scaling the logic by what `j3` gained
-  in layout (1.9 times) and leaving the SRAM as is gives about 110µJ. To be measured.
-- **Power goes up:** the work is done in a third of the time, so energy per cycle doubles
-  (403 to 825pJ in the estimate). The power grid needs a check at the next layout.
-- **Area:** the chip with its SRAMs (2.38mm²) grows by about 20%, on a user area that is
-  30% full.
-- **Timing:** the estimate has the accelerator level with the core's slowest path, so the
-  clock should stay about where it is. Only the layout can tell, at -40C especially.
+(8 pixels and 32 multipliers on the 32-bit memory took 157,608 cycles, accelerator 0.45mm².)
+
+- **The first 64-multiplier version only traded area for speed:** the accelerator alone got
+  slightly worse per area. The leaner one does the same work in the same cycles with 26% less
+  accelerator area (0.87 to 0.64mm² synthesized alone):
+  - the library's own full adders in Dadda trees (`nn_heap`), and carry chains of one
+    inverting gate per bit (`nn_rca`, `nn_accadd`) where the parallel-prefix adder was
+    faster than needed;
+  - latches instead of flip-flops for what is written rarely (`nn_lat`: operand buffer,
+    parameters, results waiting for the requantizer);
+  - the library's 4-to-1 multiplexers, and only the inputs each requantizer can need;
+  - one bias multiplexer for all rows, selected a cycle early.
+- **48KB data memory with `ACCEL`** (12 SRAMs, still 64KB without). Keyword spotting uses
+  44KB. Addresses 0xC000-0xFFFF show the last 16KB again, so the mailbox, doorbell and halt
+  addresses are unchanged; about 4KB is left for other programs' extra data.
+- **Not done: half the depthwise hardware.** From the measured areas it would save about 12%
+  of the accelerator and cost about 11% more cycles: nothing per accelerator area, a loss
+  for the whole chip.
+- **Energy after layout** will be higher than the estimate: `j3` came out at 154µJ. Scaling the
+  logic by the same factor (1.9) and leaving the SRAMs as they are gives about 97µJ.
+- **Power goes up** although energy goes down: the work is done in a third of the time (734pJ
+  per cycle against 403 in the estimates). The power grid needs a check at the next layout.
 - The core is unchanged: CoreMark/MHz 2.63, same cycles on every random program.
+
+### Lower supply voltage
+
+Nothing in the design changes; it is a choice at sign-off and on the board.
+
+- **Caravel:** the user area has its own supply pin (`vccd1`), joined to the 1.8V supply only on
+  the board, by a jumper (J3 on the development board) whose trace can be cut. Caravel's
+  documented 1.62V minimum is for `vccd`, the management side, which stays at 1.8V.
+  `vccd1` is described only as "1.8V", so **ChipFoundry has to confirm a lower one.**
+- **Energy at 1.55V nominal:** 0.74 of 1.8V's by the square of the voltage (at 1.40V the
+  vendor's SRAM file says 0.52, better than the square's 0.60). So about 72µJ against
+  `j3`'s 154µJ: 2.1 times less, if the layout scales as above.
+- **Speed**, with the supply 10% low (1.40V), slow chip, before layout: 15.7ns (64MHz) at 100C,
+  22.6ns (44MHz) at -40C, with the vendor's 100C SRAM file, the only one for 1.40V. At
+  1.60V: 10.7 and 12.1ns. Allowing for the 8% that
+  `j3` lost in layout, an inference would still be about 2.0 times faster than `j3`'s at 1.60V
+  at 100C, and about 1.6 times at -40C.
 
 Where the cycles go (first inference):
 
@@ -96,7 +129,7 @@ at a time, using 4 of the 16 multipliers.
 
 ```
  core (EX) ──────────────┐
-                         ├─ dmem_banked (64KB, one port: 32 bits for the core, 64 for the accelerator)
+                         ├─ dmem_banked (48KB, one port: 32 bits for the core, 64 for the accelerator)
  loader ──┐              │
           ├─ second leg ─┘   used when the core makes no access
  nn_accel ┘
@@ -108,7 +141,7 @@ and weight-stream formats), `rtl/nn_accel_port.sv` (the port sharing).
 
 - **It uses the existing data memory,** so it adds no SRAM. The core always
   has priority and never waits.
-- **8 bytes per access.** The 16 data SRAMs form 8 pairs, and consecutive words
+- **8 bytes per access.** The 12 data SRAMs form 6 pairs, and consecutive words
   alternate between the two SRAMs of a pair (`WIDE` in `sram_banks`, on with `ACCEL`).
   The accelerator reads both at once; the core still reads one word. Programs do
   not see the difference, but testbenches that look into the SRAMs do.
@@ -427,7 +460,9 @@ path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_
 **The 64-bit version** (RTL and synthesized gates, no layout):
 
 - Random operations: 4 seeds, about 3,000 each, 0 wrong; 500 per seed with clock gates.
-- Planted bugs: 13 of 14 found. The one missed removes a safeguard (`rows_free`) that no
+- After the area work: the same tests again, with the library cells too; the multipliers and
+  adders alone (all 131,072 inputs of the 9x8 one); 6 more planted bugs, all found.
+- Planted bugs in the first version: 13 of 14 found. The one missed removes a safeguard (`rows_free`) that no
   test has needed; kept. The unmodified design was tested separately, not in that run.
 - 60 keyword-spotting inputs (720 outputs), and four inferences on the whole user design
   over Wishbone: 0 wrong. One inference on the chip's sky130 gates: correct.
@@ -448,5 +483,4 @@ path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_
   the corners; `j3` missed there, above).
 - **Prepare the first layer's patches while the accelerator already works on it**
   (software only): about 4,000 cycles, 5%.
-- **Lower supply.** At 1.40V an SRAM access takes 0.52 of the energy (vendor's typical
-  files at 100C).
+- **Lower supply:** ask ChipFoundry about `vccd1` below 1.62V (above).

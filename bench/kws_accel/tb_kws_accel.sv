@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 
-// Runs kws_bench.c on the chip's core configuration (16KB + 64KB SRAM banks,
-// LOAD_FMT_WB) and measures each inference: from the input being ready to the
+// Runs kws_bench.c on the chip's core configuration (16KB + 64KB of SRAM,
+// 48KB with the accelerator, LOAD_FMT_WB) and measures each inference: from the input being ready to the
 // core having stored all 12 outputs. Compares every output with the vectors.
 module tb_kws_accel #(
     parameter bit ACCEL = 1'b1,
@@ -16,18 +16,19 @@ module tb_kws_accel #(
   /* verilator lint_on BLKSEQ */
   core_pipelined #(
       .INIT_FILE(IMEM_HEX), .IMEM_DEPTH_WORDS(4096), .DMEM_DEPTH_BYTES('h10000), .DMEM_INIT_FILE(DMEM_HEX), .LOAD_FMT_WB(1'b1),
-      .USE_SRAM_IMEM(1'b1), .USE_SRAM_DMEM(1), .IMEM_BANKS(4), .DMEM_BANKS(16), .ACCEL(ACCEL)
+      .USE_SRAM_IMEM(1'b1), .USE_SRAM_DMEM(1), .IMEM_BANKS(4), .DMEM_BANKS(ACCEL ? 12 : 16), .ACCEL(ACCEL)
   ) DUT (.clk_i(clk), .rst_ni(rst_n), .ld_en_i(1'b0), .ld_imem_i(1'b0), .ld_we_i(1'b0),
          .ld_re_i(1'b0), .ld_addr_i(32'b0), .ld_data_i(32'b0));
 
   // The mailbox, at 0xF000: in the last bank, or, with the accelerator, in the
-  // last two, which its words alternate between.
+  // last two of 12, which its words alternate between.
+  localparam int B1 = ACCEL ? 11 : 15, B0 = B1 - 1;
   `define BANK(b) DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[b].u_macro.mem
   function automatic logic [31:0] mb(int w);
-    return !ACCEL ? `BANK(15)[w] : w % 2 == 1 ? `BANK(15)[512 + w/2] : `BANK(14)[512 + w/2];
+    return !ACCEL ? `BANK(B1)[w] : w % 2 == 1 ? `BANK(B1)[512 + w/2] : `BANK(B0)[512 + w/2];
   endfunction
   function automatic void mb_set(int w, logic [31:0] x);
-    if (!ACCEL) `BANK(15)[w] = x; else if (w % 2 == 1) `BANK(15)[512 + w/2] = x; else `BANK(14)[512 + w/2] = x;
+    if (!ACCEL) `BANK(B1)[w] = x; else if (w % 2 == 1) `BANK(B1)[512 + w/2] = x; else `BANK(B0)[512 + w/2] = x;
   endfunction
   logic [7:0] vec [NVEC*502];
   longint cyc = 0, t0, total = 0, tmark, best = 0, worst = 0;

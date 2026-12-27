@@ -49,7 +49,7 @@
     "PL_TARGET_DENSITY_PCT": 50,
     "PL_TIME_DRIVEN": true,
     "PL_ROUTABILITY_DRIVEN": true,
-    "MACRO_PLACEMENT_CFG": "dir::macro_placement.cfg",
+    "MACRO_PLACEMENT_CFG": "dir::macro_placement_accel.cfg",
     "VDD_NETS": [
         "vccd1",
         "vccd2",

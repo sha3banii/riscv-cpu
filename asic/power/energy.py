@@ -4,7 +4,7 @@ counts (<run>.txt) and the vendor's energy per access.
     python3 energy.py accel cpu cpu_tuned"""
 import re, sys
 o = __file__.rsplit('/', 1)[0] + '/../../build/power/'
-MACROS, MACS = 20, 2_619_724
+MACROS, MACS = 16, 2_619_724  # 20 SRAMs without ACCEL or before 2026-12-27
 # pJ per CLKin edge from the vendor's liberty; an access has two edges.
 lib = open(o + 'CF_SRAM_1024x32_tt_180V_25C.lib').read()
 edge = lambda w: float(re.search(w + r' Mode \*/.*?values \(\\\s*"([\d.]+)', lib, re.S)[1])

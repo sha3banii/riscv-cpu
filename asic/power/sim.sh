@@ -17,7 +17,7 @@ print('\n'.join('%08x'%x for x in struct.unpack('<%dI'%(len(d)//4),d)))" "$2.bin
 hex "$w/kws.elf" "$w/i" -j .text; hex "$w/kws.elf" "$w/d" -j .rodata -j .data
 pc=$(riscv64-unknown-elf-nm "$w/kws.elf" | awk '$3=="infer_entry"{print $1}')
 # Functional models of the cells used, from the liberty file itself.
-if [ ! -f "$o/cells$a.v" ]; then
+if [ ! "$o/cells$a.v" -nt "$o/soc$a.v" ]; then
     cells=$(grep -oE '^ *sky130_fd_sc_hd__\w+' "$o/soc$a.v" | sort -u | tr -d ' ' | grep -v dlclkp | tr '\n' ' ')
     (cd "$root/sim"; "${YOSYS:-yowasp-yosys}" -q -p "read_liberty -ignore_miss_func ../build/power/sky130_fd_sc_hd__tt_025C_1v80.lib; select -set u $cells; delete =* @u %d; write_verilog -noattr ../build/power/cells$a.v")
 fi

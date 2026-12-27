@@ -21,12 +21,12 @@ IMEM_LENGTH = 0x40000;   /* 256KB -- generous, same sizing already proven
                           * sufficient for riscv-arch-test's much larger
                           * self-checking ELFs */
 DMEM_ORIGIN = 0x00080000;
-DMEM_LENGTH = 0x10000;   /* 64KB -- CoreMark's own footprint (performance
+DMEM_LENGTH = DEFINED(DMEM_SIZE) ? DMEM_SIZE : 0x10000;   /* 64KB -- CoreMark's own footprint (performance
                           * run TOTAL_DATA_SIZE=2000) plus stack plus the
                           * 64-byte reserved report region at the very
                           * top (see core_portme.c's portable_fini) */
 
-STACK_SIZE = 0x2000; /* 8KB -- generous headroom above CoreMark's own
+STACK_SIZE = DEFINED(STACK) ? STACK : 0x2000; /* 8KB -- generous headroom above CoreMark's own
                       * documented ~4KB typical stack use */
 
 OUTPUT_ARCH("riscv")

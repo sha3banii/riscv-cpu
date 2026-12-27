@@ -128,6 +128,14 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
     `c13` were judged at 100C only. `config_accel.json` now has both corners, and repair
     and clock tree use the cold one.
 
+13. **No on-chip variation in our timing yet.** Our own constraints file never sets
+    OpenLane's 5% derate. A flat 5% takes `j3` from 11.07 to 11.90ns at 100C. Add
+    `set_timing_derate` before the next layout, and quote its figures with that.
+
+14. **Where the time goes** (measured on `j3`): 79% of a pass is checking, not routing (first
+    route 35 minutes, 8%). While iterating use `fast_lvs.py` (20 seconds) for netgen (68 to
+    95 minutes), and Magic's DRC on the real GDS once instead of three times.
+
 **Clock gates and `-balance_levels`:** with clock gates in the design, the CTS step
 could balance levels across them. It added 2,312 buffers and 51uJ per inference
 (18% on top of the chip's energy) and gained nothing. It is off by default in
