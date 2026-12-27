@@ -160,6 +160,14 @@ Same floorplan, 20 SRAM macros, core at `eb44435`. All figures from the routed d
 | Worst hold, all corners (after 0.25ns uncertainty) | 0.035ns | **0.008ns** |
 | Pins over the library's slew limit (1.5ns) | 0 | **0** (54 over the 1.2ns aimed for, worst 1.43ns) |
 
+**"Guaranteed" here means a slow chip at 1.60V and 100C, not the whole temperature
+range.** Slow corner at -40C and 1.60V, checked later (2026-12-27) on the same layout:
+13.39ns, **74.7MHz**, and one register (`_70646_`) misses hold by 0.167ns of the 0.25ns
+margin (0.083ns left without it). To fix in the next layout: sign off at -40C as well. All
+other layouts in this file, and `c9` and `c13`, were judged at 100C only.
+At a supply of 1.40V: 15.70ns (63.7MHz) at 100C, slow; about 24ns at -40C (with the 100C
+SRAM file, the vendor has no cold one).
+
 The core with sleep but without the other changes (`e4`, not signed off) gave
 87.0MHz and 170µJ.
 
@@ -379,5 +387,17 @@ path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_
 
 ## Possible next steps
 
-- **Wider memory access** (two banks per cycle) is the way to a large further
-  speed gain, since the single 32-bit port is now busy 95% of the time.
+- **More pixels at a time.** Cycle model (memory words moved; within 1% of today's
+  pointwise and first convolution, 15% high for depthwise), against 247,100 cycles:
+
+  | | Multipliers | Cycles | Speedup | Data SRAM accesses |
+  |---|---|---|---|---|
+  | 4 pixels, 64-bit memory port | 32 | 130,000 | 1.9 | 1.00 |
+  | 8 pixels, sliding depthwise, 32-bit port | 32 | 149,000 | 1.7 | 0.58 |
+  | 16 pixels, sliding depthwise, 32-bit port | 64 | 104,000 | 2.4 | 0.39 |
+  | 8 pixels, sliding depthwise, 64-bit port | 64 | 81,000 | 3.1 | 0.58 |
+
+  Not designed yet.
+- **Lower supply.** At 1.40V an SRAM access takes 0.52 of the energy (vendor's typical
+  files at 100C).
+- **Sign off at -40C** (above).
