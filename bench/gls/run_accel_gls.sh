@@ -4,11 +4,15 @@
 # after an aborted one) from random power-up states. Zero-delay, so function
 # only; timing is STA's job.
 #   LIB=<tt liberty> run_accel_gls.sh <run dir>     SEEDS="1 2 3"
+#   NETLIST=<file>: that netlist instead of the final one. Do it right after synthesis: it
+#     found OpenLane's Yosys 0.46 reading ~W'(x) as W'(x), which left a third of the data
+#     memory's banks unselected (2026-12-27). Keep the run directory outside /tmp (yowasp-yosys).
 #   GLS_MUTANT=<0..1>: one xor2, at that fraction of the netlist, made an or2.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; repo="$(cd "$here/../.." && pwd)"; run="$(cd "$1" && pwd)"
 w="$run/gls${GLS_MUTANT:+_mutant_$GLS_MUTANT}"; mkdir -p "$w"
-cp "$(ls "$run"/*-openroad-fillinsertion/user_project_wrapper.nl.v | tail -1)" "$w/final.v"
+[ -n "${NETLIST:-}" ] || NETLIST="$(ls "$run"/*-openroad-fillinsertion/user_project_wrapper.nl.v | tail -1)"
+cp "$NETLIST" "$w/final.v"
 python3 - "$w/final.v" "${GLS_MUTANT:-}" <<'P'
 import re, sys
 s = open(sys.argv[1]).read()

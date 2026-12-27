@@ -92,7 +92,7 @@ module sram_banks #(
       if (HW == 2 && HN == 3 && h == 2) begin : g_top
         keep_and #(.W(2)) u_hi (.a_i({en_i, addr_i[AW-1]}), .y_o(hi[h]));
       end else if (HW > 0) begin : g_and
-        localparam logic [HW-1:0] INV = ~HW'(h);
+        localparam logic [HW-1:0] INV = HW'(~h);   // not ~HW'(h): Yosys 0.46 drops that ~
         keep_and #(.W(HW + 1)) u_hi (.a_i({en_i, addr_i[AW-1 -: HW] ^ INV}), .y_o(hi[h]));
       end else begin : g_en
         assign hi[h] = en_i;
@@ -102,7 +102,7 @@ module sram_banks #(
       if (WIDE) begin : g_wide          // NBANKS >= 4
         keep_and #(.W(2)) u_lo (.a_i({addr_i[11] ^ (l < 2), half_i[l % 2]}), .y_o(lo[l]));
       end else begin : g_narrow
-        localparam logic [LW-1:0] INV = ~LW'(l);
+        localparam logic [LW-1:0] INV = LW'(~l);
         keep_and #(.W(LW)) u_lo (.a_i(addr_i[10 +: LW] ^ INV), .y_o(lo[l]));
       end
     end
