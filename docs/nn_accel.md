@@ -139,8 +139,9 @@ What Magic reports on these layouts and why it is not an error:
   GDS is the one that counts: `check_macro_contacts.py` for the SRAM contacts
   and Magic's full rules.
 - On the real GDS, 168 reports of `nwell.5a`, all inside the 20 SRAMs. The
-  vendor's SRAM alone gives the same outlines. The foundry's precheck has to
-  accept them; that was not run.
+  vendor's SRAM alone gives the same outlines. ChipFoundry's required
+  checks pass on `j3`, which has the same reports; their optional Magic check
+  reports them (below).
 
 6 pins are over the 1.2ns slew that the repair aimed for, worst 1.37ns; the
 library allows 1.5ns.
@@ -188,7 +189,28 @@ Sign-off, all on the final layout, with the same checks as `d3`:
 
 As with `d3`, OpenLane ends with an error: the overlaps on the SRAM abstract (above),
 and setup and slew at the slow corner against its targets of 10.4ns and 1.2ns.
-ChipFoundry's precheck was not run.
+
+**ChipFoundry's precheck** (cf-precheck, run locally on `j3`; nothing was submitted):
+all 15 checks required for this chip type pass, with the sky130 version ChipFoundry
+pins (open_pdks `3e0e31d`). LVS ran on checker 1.3.8 (its LVS code is the same in
+1.4.0), the other 14 on 1.4.0.
+
+- LVS: "Circuits match uniquely". With the D inputs of two flip-flops swapped in the
+  netlist it fails and lists both.
+- LVS first failed: with the older open_pdks 1.0.471 of our layout flow, the antenna
+  diode has other parameter names than in the checker, and good diodes looked
+  mismatched. The layout did not change.
+- The optional Magic DRC check (off by default) **fails**: 3,124 reports, 0 outside the
+  SRAMs. All come from the vendor's SRAM:
+  - 168 `nwell.5a`, 70 "can't overlap" and 60 `met1.7`: at the places the SRAM gives
+    when checked alone.
+  - 2,826 "diffusion width": no diffusion there. The SRAM's filler strips (2 x 0.82um)
+    reach 0.005um past its own fill-blocking markers, and Magic 1.0.493 measures that
+    lip alone. One SRAM with a single wire over it gives the same 112 reports; with
+    the lip trimmed, 0. Our design has no device-layer shapes there. 1.0.471 ignores
+    those markers, so our own run did not show them.
+
+  ChipFoundry should confirm that they accept these for their SRAM.
 
 ## Layout of the accelerator alone (sky130)
 
@@ -346,7 +368,7 @@ path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_
   - riscv-arch-test: 47 of 52 (39 of 44 I, 8 of 8 M) on the chip's configuration; the
     5 failures are the word-crossing misaligned accesses left out by design;
   - CoreMark's CRCs are correct.
-- **Not run:** ChipFoundry's precheck.
+- **ChipFoundry's precheck:** the 15 required checks pass on `j3` (above).
 
 ## Run
 

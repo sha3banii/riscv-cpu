@@ -117,6 +117,12 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
     an hour later. A slower buffer (`clkbuf_1`, `buf_6`) fixed the hold paths instead. Rerun
     KLayout after any swap.
 
+11. **Run ChipFoundry's precheck with their sky130 version** (open_pdks `3e0e31d`, from
+    `github.com/chipfoundry/ciel-releases`, as `PDK_ROOT` for `run_precheck.sh`). With
+    our 1.0.471 its LVS fails on a good layout, because of the antenna diode's
+    parameter names. LVS takes about 1.5 hours, the rest under half an hour in three
+    parallel groups (`OUT`). Use the newest checker (`CHECKER`).
+
 **Clock gates and `-balance_levels`:** with clock gates in the design, the CTS step
 could balance levels across them. It added 2,312 buffers and 51uJ per inference
 (18% on top of the chip's energy) and gained nothing. It is off by default in
