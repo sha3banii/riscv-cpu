@@ -22,11 +22,11 @@ sections further down are about the 16-multiplier version that was laid out.
 | SRAMs | 2.38mm² (20) | 2.38mm² (20) | **1.90mm² (16)** |
 | Logic and SRAMs | 2.85mm² | 3.44mm² | **2.74mm²** |
 | Slow corner, 1.60V, 100C | 10.3ns | 10.5ns | **10.7ns** |
-| Energy per inference, typical, 1.8V | 101µJ | 70µJ | **63µJ** |
+| Energy per inference, typical, 1.8V | 101µJ | 70µJ | **61µJ** |
 | **Against `j3`:** speed at the same clock | 1 | 3.0 | **3.0** |
 | speed per area, accelerator alone | 1 | 0.96 | **1.3** |
 | speed per area, logic and SRAMs | 1 | 2.5 | **3.1** |
-| energy per inference | 1 | 0.70 | **0.62** |
+| energy per inference | 1 | 0.70 | **0.61** |
 
 (8 pixels and 32 multipliers on the 32-bit memory took 157,608 cycles, accelerator 0.45mm².)
 
@@ -47,9 +47,13 @@ sections further down are about the 16-multiplier version that was laid out.
   of the accelerator and cost about 11% more cycles: nothing per accelerator area, a loss
   for the whole chip.
 - **Energy after layout** will be higher than the estimate: `j3` came out at 154µJ. Scaling the
-  logic by the same factor (1.9) and leaving the SRAMs as they are gives about 97µJ.
-- **Power goes up** although energy goes down: the work is done in a third of the time (734pJ
+  logic by the same factor (1.9) and leaving the SRAMs as they are gives about 95µJ.
+- **Power goes up** although energy goes down: the work is done in a third of the time (719pJ
   per cycle against 403 in the estimates). The power grid needs a check at the next layout.
+- **Two-cycle paths:** the operation's settings, the parameters and the operand latches
+  are first used at least two cycles after they change, and the constraints say so. Simulating with
+  garbage in the first of those cycles (`NN_SLOW_CHECK`) gives the same results on the random
+  operations and on 60 inputs; one cycle more of garbage fails.
 - The core is unchanged: CoreMark/MHz 2.63, same cycles on every random program.
 
 ### Lower supply voltage
@@ -61,8 +65,8 @@ Nothing in the design changes; it is a choice at sign-off and on the board.
   documented 1.62V minimum is for `vccd`, the management side, which stays at 1.8V.
   `vccd1` is described only as "1.8V", so **ChipFoundry has to confirm a lower one.**
 - **Energy at 1.55V nominal:** 0.74 of 1.8V's by the square of the voltage (at 1.40V the
-  vendor's SRAM file says 0.52, better than the square's 0.60). So about 72µJ against
-  `j3`'s 154µJ: 2.1 times less, if the layout scales as above.
+  vendor's SRAM file says 0.52, better than the square's 0.60). So about 70µJ against
+  `j3`'s 154µJ: 2.2 times less, if the layout scales as above.
 - **Speed**, with the supply 10% low (1.40V), slow chip, before layout: 15.7ns (64MHz) at 100C,
   22.6ns (44MHz) at -40C, with the vendor's 100C SRAM file, the only one for 1.40V. At
   1.60V: 10.7 and 12.1ns. Allowing for the 8% that
@@ -479,8 +483,10 @@ path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_
 
 ## Next steps
 
-- **One layout of the current RTL,** signed off at -40C as well (`config_accel.json` has
-  the corners; `j3` missed there, above).
+- **One layout of the current RTL,** signed off at -40C as well and with 5% on-chip variation
+  (`j3` had neither; it would need 14.40ns with both). With the new clock tree
+  (`docs/handoff_layout_flow.md`, item 15) the design is at 13.32ns there after placement,
+  clock tree and repair, not yet routed.
 - **Prepare the first layer's patches while the accelerator already works on it**
   (software only): about 4,000 cycles, 5%.
 - **Lower supply:** ask ChipFoundry about `vccd1` below 1.62V (above).

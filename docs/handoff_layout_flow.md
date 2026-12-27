@@ -128,13 +128,36 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
     `c13` were judged at 100C only. `config_accel.json` now has both corners, and repair
     and clock tree use the cold one.
 
-13. **No on-chip variation in our timing yet.** Our own constraints file never sets
-    OpenLane's 5% derate. A flat 5% takes `j3` from 11.07 to 11.90ns at 100C. Add
-    `set_timing_derate` before the next layout, and quote its figures with that.
+13. **5% on-chip variation is now in our timing** (`TIME_DERATING_CONSTRAINT`,
+    `user_project_wrapper.sdc`). `j3` was signed off without it. With it, `j3`'s routed figures go
+    from 11.07 to 11.90ns at 100C and from 13.39 to 14.40ns at -40C. Compare only figures
+    that both have it.
 
-14. **Where the time goes** (measured on `j3`): 79% of a pass is checking, not routing (first
-    route 35 minutes, 8%). While iterating use `fast_lvs.py` (20 seconds) for netgen (68 to
-    95 minutes), and Magic's DRC on the real GDS once instead of three times.
+14. **Checks take minutes while iterating.** 79% of a pass on `j3` was checking, not routing (first
+    route 35 minutes, 8%). `run_accel.sh` leaves OpenLane's DRC and LVS out unless `FULL_CHECKS=1`;
+    `asic/flow/check_layout.sh <run>` does LVS in under a minute and KLayout's device-layer
+    rules in 7. Magic's DRC and KLayout's metal rules (about 10GB, run it alone) are options
+    of it. Final signoff still runs everything.
+
+15. **Our own clock tree** (`CLOCK_TREE=user_clock2`, `asic/flow/openlane_plugin_riscv_cpu/clock_tree.py`).
+    With 320 clock gates, TritonCTS built 10 to 14 levels and the clock reached the registers
+    over a spread of 5ns. The replacement copies each clock gate next to the registers it feeds and
+    makes those copies the last level of one shallow tree, then resizes its drivers until the
+    branches arrive together. `clock_plan.sh` then finds which registers need their clock a
+    little later, and the tree is built again with that (`CLOCK_TREE_EXTRA`). Same netlist,
+    placement and repair, before routing, with item 13's 5%:
+
+    | | TritonCTS | Our tree and plan |
+    |---|---|---|
+    | Shortest cycle, 1.60V, -40C | 16.85ns | **13.32ns** |
+    | Shortest cycle, 1.60V, 100C | 14.47ns | **11.75ns** |
+    | Hold buffers | 4,059 | **1,223** |
+    | Cell area | 3.207mm2 | **3.144mm2** |
+    | Clock power, typical, 80MHz, default activity | 21.2mW | **18.4mW** |
+
+    Hold is met before routing at the four corners checked, by 0.05ns or more after the uncertainty.
+    A second round of planning gave nothing more (13.40ns). The delays belong to one placement:
+    after a new placement, plan again. No finished layout has used it yet.
 
 **Clock gates and `-balance_levels`:** with clock gates in the design, the CTS step
 could balance levels across them. It added 2,312 buffers and 51uJ per inference

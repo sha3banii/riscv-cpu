@@ -2,8 +2,8 @@
 # Which registers and SRAMs should get their clock later, and by how much:
 #   PDK_ROOT=<dir with sky130A> clock_plan.sh <run directory> "13 12.8 12.6 ..." <new file> [file of the run]
 # Works on a run up to OpenROAD.ResizerTimingPostCTS, built with CLOCK_TREE. Tries the
-# cycle times in turn (cold slow corner, 0.4ns less than with the variation allowance on
-# the clock tree) and keeps the delays of the shortest one that works, added to those the
+# cycle times in turn (cold slow corner, ideal clocks: without the variation allowance on
+# the clock tree itself, so the real cycle comes out longer) and keeps the delays of the shortest one that works, added to those the
 # run was built with. Then repeat the clock tree from the same placement:
 #   CLOCK_TREE=user_clock2 CLOCK_TREE_EXTRA=/work/<new file> run_accel.sh --run-tag next \
 #     --from RiscvCpu.SRAMClockCTS --with-initial-state <n>-openroad-detailedplacement/state_out.json ...

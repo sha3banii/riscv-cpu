@@ -15,6 +15,8 @@
 # (y's options, without HOLD_ONLY, --from and --to RiscvCpu.TimingPostGRT), then y again.
 # CTS_BALANCE=1 evens out the clock levels across the clock gates: 2,300 more
 # buffers and 18% more chip energy for nothing (docs/nn_accel.md).
+# CLOCK_TREE=user_clock2 builds the clock tree with asic/flow/openlane_plugin_riscv_cpu/clock_tree.py
+# instead of TritonCTS; CLOCK_TREE_EXTRA=<file> adds asic/flow/clock_plan.sh's delays.
 # OpenLane's own DRC and LVS steps are left out unless FULL_CHECKS=1: run
 # asic/flow/check_layout.sh on the result instead (minutes, not three hours).
 # Needs asic/cf_sram/fetch.sh first. Wire load: asic/nn_accel/run.sh.
