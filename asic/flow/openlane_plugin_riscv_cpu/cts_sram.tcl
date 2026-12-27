@@ -1,5 +1,5 @@
 # Copied from OpenLane 2 (openlane2 a7b0e6d) scripts/openroad/cts.tcl,
-# Apache-2.0 (original copyright header below); one block added, marked
+# Apache-2.0 (original copyright header below); blocks added, marked
 # "riscv-cpu".
 # Copyright 2020-2022 Efabless Corporation
 #
@@ -63,6 +63,16 @@ foreach inst [[ord::get_db_block] getInsts] {
     if { [info exists ::env(CTS_BALANCE)] && $::env(CTS_BALANCE) == 0 } { break }
     if { [string match "*__dlclkp_*" [[$inst getMaster] getName]] } { lappend arg_list -balance_levels; break }
 }
+# riscv-cpu: CLOCK_TREE=<net> builds that clock's tree with clock_tree.tcl; TritonCTS
+# does the others.
+if { [info exists ::env(CLOCK_TREE)] && $::env(CLOCK_TREE) ne "" } {
+    set ::clock_tree_script $::env(CLOCK_TREE_SCRIPT)
+    source $::clock_tree_script
+    clock_tree_build $::env(CLOCK_TREE)
+    set rest {}
+    foreach n $::env(CLOCK_NET) { if { $n ne $::env(CLOCK_TREE) } { lappend rest $n } }
+    lappend arg_list -clk_nets $rest
+}
 clock_tree_synthesis {*}$arg_list
 
 set_propagated_clock [all_clocks]
@@ -71,6 +81,11 @@ estimate_parasitics -placement
 puts "\[INFO\] Repairing long wires on clock nets…"
 # CTS leaves a long wire from the pad to the clock tree root.
 repair_clock_nets -max_wire_length $::env(CTS_CLK_MAX_WIRE_LENGTH)
+if { [info exists ::env(CLOCK_TREE)] && $::env(CLOCK_TREE) ne "" } {
+    # riscv-cpu: the enables of the copied clock gates.
+    estimate_parasitics -placement
+    repair_design -verbose
+}
 
 # riscv-cpu: a clkbuf_8 that feeds three or more SRAM clock pins drives long
 # wires and misses the 1.5ns slew limit at SS (runs/c7, c8); use a clkbuf_16.

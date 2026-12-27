@@ -32,7 +32,7 @@
         "user_clock2",
         "wb_clk_i"
     ],
-    "CLOCK_PERIOD": 12.4,
+    "CLOCK_PERIOD": 13.0,
     "STA_CORNERS": [
         "nom_tt_025C_1v80",
         "max_ss_n40C_1v60",
@@ -46,7 +46,7 @@
         2920,
         3520
     ],
-    "PL_TARGET_DENSITY_PCT": 50,
+    "PL_TARGET_DENSITY_PCT": 40,
     "PL_TIME_DRIVEN": true,
     "PL_ROUTABILITY_DRIVEN": true,
     "MACRO_PLACEMENT_CFG": "dir::macro_placement_accel.cfg",

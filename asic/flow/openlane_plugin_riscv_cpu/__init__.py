@@ -53,13 +53,19 @@ _design_repair_corners = Variable(
 @Step.factory.register()
 class SRAMClockCTS(CTS):
     """OpenROAD.CTS, then a larger buffer on any clock branch that feeds three
-    or more SRAMs (cts_sram.tcl): one missed the slew limit at SS."""
+    or more SRAMs (cts_sram.tcl): one missed the slew limit at SS. With
+    CLOCK_TREE=<net> in the environment, clock_tree.tcl builds that net's tree."""
 
     id = "RiscvCpu.SRAMClockCTS"
     name = "Clock Tree Synthesis (SRAM branches upsized)"
 
     def get_script_path(self):
         return os.path.join(os.path.dirname(__file__), "cts_sram.tcl")
+
+    def run(self, state_in, **kwargs):
+        kwargs, env = self.extract_env(kwargs)
+        env["CLOCK_TREE_SCRIPT"] = os.path.join(os.path.dirname(__file__), "clock_tree.tcl")
+        return super().run(state_in, env=env, **kwargs)
 
 
 @Step.factory.register()
@@ -135,3 +141,45 @@ class TimingPostGRT(ResizerTimingPostGRT):
 
     def get_script_path(self):
         return os.path.join(os.path.dirname(__file__), "timing_postgrt.tcl")
+
+
+# --- Reading Magic's feedback file in linear time ----------------------------
+# OpenLane's DRC.from_magic_feedback copies the rest of the file for every entry:
+# 10 minutes of Magic.SpiceExtraction on the whole chip (130,000 entries).
+# Same results, one pass.
+import shlex
+from decimal import Decimal
+
+from openlane.common import drc as _drc
+
+
+def _from_magic_feedback(cls, feedback, cif_scale, module):
+    words = iter(shlex.shlex(feedback.read(), posix=True))
+    violations, box, count = {}, None, 0
+    try:
+        for word in words:
+            if word == "box":
+                box = tuple(Decimal(next(words)) * cif_scale for _ in range(4))
+                count += 1
+            elif word == "feedback":
+                sub = next(words)
+                if sub != "add":
+                    raise ValueError(f"Unsupported feedback subcommand {sub}")
+                rule = next(words)
+                next(words)
+                if box is None:
+                    raise ValueError("Attempted to add feedback without a box selected")
+                if rule not in violations:
+                    layer, num = "UNKNOWN", f"UNKNOWN{len(violations)}"
+                    if "Illegal overlap" in rule:
+                        num = "ILLEGAL_OVERLAP"
+                        if match := _drc.illegal_overlap_rx.search(rule):
+                            layer = "-".join((match[1], match[2]))
+                    violations[rule] = _drc.Violation([(layer, num)], rule, [])
+                violations[rule].bounding_boxes.append(box)
+    except StopIteration:
+        raise ValueError("Magic's feedback file ends inside a command") from None
+    return cls(module, {v.category_name: v for v in violations.values()}), count
+
+
+_drc.DRC.from_magic_feedback = classmethod(_from_magic_feedback)

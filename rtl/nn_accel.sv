@@ -438,7 +438,7 @@ module nn_accel #(
   logic [7:0][31:0] dw;                     // the descriptor's words
   /* verilator lint_on UNUSEDSIGNAL */
   for (genvar i = 0; i < 4; i++) begin : g_desc
-    nn_reg #(.W(64)) u_r (.clk_i(clk_i), .en_i(t2.desc && t2.idx[1:0] == 2'(i)), .d_i(mem_rdata_i), .q_o(dw[2*i +: 2]));
+    nn_slow #(.W(64), .COPY(i)) u_r (.clk_i(clk_i), .en_i(t2.desc && t2.idx[1:0] == 2'(i)), .d_i(mem_rdata_i), .q_o(dw[2*i +: 2]));
   end
   assign {c_rewind, c_last, c_single, c_dw} = dw[0][3:0];
   // c_dw steers most of the datapath: local copies, so that no path waits for a
@@ -447,14 +447,14 @@ module nn_accel #(
   logic [7:0] dw_m;                         // lanes: multipliers
   logic       dw_q;                         // requantizer
   for (genvar i = 0; i < 8; i++) begin : g_dwc
-    nn_keep #(.W(1), .COPY(2*i))     u_b (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_b[i]));
-    nn_keep #(.W(1), .COPY(2*i + 1)) u_a (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_a[i]));
-    nn_keep #(.W(1), .COPY(25 + i))  u_p (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_p[i]));
+    nn_slow #(.W(1), .COPY(2*i))     u_b (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_b[i]));
+    nn_slow #(.W(1), .COPY(2*i + 1)) u_a (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_a[i]));
+    nn_slow #(.W(1), .COPY(25 + i))  u_p (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_p[i]));
   end
   for (genvar i = 0; i < 8; i++) begin : g_dwm
-    nn_keep #(.W(1), .COPY(16 + i))  u_m (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_m[i]));
+    nn_slow #(.W(1), .COPY(16 + i))  u_m (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_m[i]));
   end
-  nn_keep #(.W(1), .COPY(24)) u_dwq (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_q));
+  nn_slow #(.W(1), .COPY(24)) u_dwq (.clk_i(cclk), .en_i(1'b1), .d_i(c_dw), .q_o(dw_q));
   assign c_km1    = dw[0][7:4];
   assign c_ncgm1  = dw[0][15:8];
   assign c_yzp    = dw[0][23:16];
@@ -507,8 +507,20 @@ module nn_accel #(
   logic [7:0][3:0]  p_shr;           // right shift (0..15)
   logic [7:0][30:0] p_mul;
   for (genvar c = 0; c < 8; c++) begin : g_par
+    logic [58:0] pq;
     nn_lat #(.W(59)) u_p (.clk_i(clk_i), .en_i(t2.par && t2.sel == 3'(c)), .d_i({mem_rdata_i[62:32], mem_rdata_i[27:0]}),
-                          .dq_i({mem_q[62:32], mem_q[27:0]}), .q_o({p_mul[c], p_shr[c], p_bias[c]}));
+                          .dq_i({mem_q[62:32], mem_q[27:0]}), .q_o(pq));
+`ifdef NN_SLOW_CHECK                     // two-cycle paths, see nn_slow
+    logic [58:0] junk;
+    logic        fresh;
+    always_ff @(posedge clk_i) begin
+      fresh <= t2.par && t2.sel == 3'(c);
+      junk  <= 59'({$urandom, $urandom});
+    end
+    assign {p_mul[c], p_shr[c], p_bias[c]} = fresh ? junk : pq;
+`else
+    assign {p_mul[c], p_shr[c], p_bias[c]} = pq;
+`endif
   end
 
   // ---- 8 x 8 multipliers, adder trees, accumulators --------------------
@@ -906,16 +918,50 @@ module nn_reg #(
     output logic [W-1:0] q_o
 );
 `ifdef NN_CLKGATE
-  logic gclk;
-  nn_clkgate u_cg (.clk_i(clk_i), .en_i(en_i), .clk_o(gclk));
-  always_ff @(posedge gclk) q_o <= d_i;
+  if (W >= 4) begin : g_gated
+    logic gclk;
+    nn_clkgate u_cg (.clk_i(clk_i), .en_i(en_i), .clk_o(gclk));
+    always_ff @(posedge gclk) q_o <= d_i;
+  end else begin : g_plain               // a gate costs more than it saves
+    always_ff @(posedge clk_i) if (en_i) q_o <= d_i;
+  end
 `else
   always_ff @(posedge clk_i) if (en_i) q_o <= d_i;
 `endif
 endmodule
 
-// nn_reg that synthesis may not merge with an equal one: for deliberate copies
+// Two of nn_reg that keep their names.
+// nn_slow: its value is first used two cycles after it changes, and the layout's
+// constraints rely on it (asic/caravel_wrapper/user_project_wrapper.sdc, two-cycle paths).
+// NN_SLOW_CHECK shows garbage in the first cycle: the tests must still pass.
+// nn_keep: synthesis may not merge it with an equal one, for deliberate copies
 // (see keep_dup.sv; COPY makes each one a module of its own).
+(* keep_hierarchy *)
+module nn_slow #(                          // see below
+    parameter int W = 1,
+    /* verilator lint_off UNUSEDPARAM */
+    parameter int COPY = 0
+    /* verilator lint_on UNUSEDPARAM */
+) (
+    input  logic         clk_i,
+    input  logic         en_i,
+    input  logic [W-1:0] d_i,
+    output logic [W-1:0] q_o
+);
+`ifdef NN_SLOW_CHECK
+  logic [W-1:0] q, junk;
+  logic         fresh;
+  nn_reg #(.W(W)) u_r (.clk_i(clk_i), .en_i(en_i), .d_i(d_i), .q_o(q));
+  always_ff @(posedge clk_i) begin
+    fresh <= en_i && d_i != q;
+    for (int i = 0; i < W; i++) junk[i] <= 1'($urandom);
+  end
+  assign q_o = fresh ? junk : q;
+`else
+  nn_reg #(.W(W)) u_r (.clk_i(clk_i), .en_i(en_i), .d_i(d_i), .q_o(q_o));
+`endif
+endmodule
+
 (* keep_hierarchy *)
 module nn_keep #(
     parameter int W = 1,
@@ -1124,9 +1170,13 @@ module nn_heap #(
     /* verilator lint_off UNUSEDSIGNAL */
     /* verilator lint_off UNDRIVEN */
     logic [W*M-1:0] t;                       // the bits before layer l
+    logic [W*M-1:0] n;                       // and after it
     logic [W*M-1:0] cy;                      // the carries out of layer l, by column of origin
     /* verilator lint_on UNDRIVEN */
     /* verilator lint_on UNUSEDSIGNAL */
+    if (l > 0) begin : g_t
+      assign t = g_lv[l-1].n;
+    end
     for (genvar j = 0; j < W; j++) begin : g_col
       if (l == 0) begin : g_in               // the constant first
         for (genvar i = 0; i < M; i++) begin : g_b
@@ -1141,21 +1191,21 @@ module nn_heap #(
         localparam int NX = NB - 2*FA - HA;  // left in this column, without the carries
         for (genvar i = 0; i < FA; i++) begin : g_fa
           if (l == 0 && i == 0 && C[j]) begin : g_c
-            assign g_lv[l+1].t[M*j] = !(t[M*j + 1] ^ t[M*j + 2]);
+            assign n[M*j] = !(t[M*j + 1] ^ t[M*j + 2]);
             assign cy[M*j]          = t[M*j + 1] | t[M*j + 2];
           end else begin : g_f
             nn_fa u_fa (.a_i(t[M*j + 3*i]), .b_i(t[M*j + 3*i + 1]), .c_i(t[M*j + 3*i + 2]),
-                        .s_o(g_lv[l+1].t[M*j + i]), .c_o(cy[M*j + i]));
+                        .s_o(n[M*j + i]), .c_o(cy[M*j + i]));
           end
         end
         if (HA == 1) begin : g_ha
-          assign g_lv[l+1].t[M*j + FA] = t[M*j + 3*FA] ^ t[M*j + 3*FA + 1];
+          assign n[M*j + FA] = t[M*j + 3*FA] ^ t[M*j + 3*FA + 1];
           assign cy[M*j + FA]          = t[M*j + 3*FA] & t[M*j + 3*FA + 1];
         end
         for (genvar i = FA + HA; i < M; i++) begin : g_rest
-          if (i < FA + HA + CI) assign g_lv[l+1].t[M*j + i] = cy[M*(j - 1) + i - FA - HA];
-          else if (i < NX + CI) assign g_lv[l+1].t[M*j + i] = t[M*j + i - CI + 2*FA + HA];
-          else assign g_lv[l+1].t[M*j + i] = 1'b0;
+          if (i < FA + HA + CI) assign n[M*j + i] = cy[M*(j - 1) + i - FA - HA];
+          else if (i < NX + CI) assign n[M*j + i] = t[M*j + i - CI + 2*FA + HA];
+          else assign n[M*j + i] = 1'b0;
         end
       end else begin : g_out
         assign s_o[j] = t[M*j];

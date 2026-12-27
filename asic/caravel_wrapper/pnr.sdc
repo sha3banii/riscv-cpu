@@ -7,6 +7,10 @@ create_clock [get_ports wb_clk_i] -name wb_clk_i -period 25
 set_clock_groups -asynchronous -group {user_clock2} -group {wb_clk_i}
 set_clock_uncertainty $::env(CLOCK_UNCERTAINTY_CONSTRAINT) [all_clocks]
 set_clock_transition $::env(CLOCK_TRANSITION_CONSTRAINT) [all_clocks]
+# On-chip variation: cells and wires of one path up to 5% slower, of the other up to
+# 5% faster than the corner (OpenLane's default figure; its own constraints file sets it).
+set_timing_derate -early [expr {1 - $::env(TIME_DERATING_CONSTRAINT) / 100.0}]
+set_timing_derate -late [expr {1 + $::env(TIME_DERATING_CONSTRAINT) / 100.0}]
 
 set_max_fanout $::env(MAX_FANOUT_CONSTRAINT) [current_design]
 if { [info exists ::env(MAX_TRANSITION_CONSTRAINT)] } { set_max_transition $::env(MAX_TRANSITION_CONSTRAINT) [current_design] }
@@ -67,4 +71,14 @@ set_output_delay -min 1.37 -clock [get_clocks {wb_clk_i}] [get_ports {wbs_ack_o}
 
 # Debug outputs from the core domain, sampled by software: not timed.
 set_false_path -from [get_clocks user_clock2] -to [get_ports {la_data_out[*] io_out[*]}]
+
+# The accelerator's registers whose value is first used two cycles after it changes
+# (nn_slow and the parameter latches in rtl/nn_accel.sv; simulated with NN_SLOW_CHECK).
+foreach p {*u_accel.g_desc*u_r/*/Q *u_accel.g_dwc*/Q *u_accel.g_dwm*/Q *u_accel.u_dwq/*/Q *u_accel.g_par*u_l/Q} {
+    set slow [get_pins -quiet $p]
+    if { [llength $slow] } {
+        set_multicycle_path -setup 2 -through $slow
+        set_multicycle_path -hold 1 -through $slow
+    }
+}
 set_clock_uncertainty -hold 0.45 [get_pins *u_macro/CLKin]

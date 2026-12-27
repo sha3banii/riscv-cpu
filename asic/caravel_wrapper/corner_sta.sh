@@ -16,7 +16,7 @@ fill=$(ls -d "$run"/*-openroad-fillinsertion | tail -1); rcx=$(ls -d "$run"/*-op
 . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
 # The signoff constraints (not the layout ones, which carry extra hold margin),
 # with the design's slew/cap/fanout targets removed: the libraries' own limits.
-sed -E -e '/set_max_(transition|capacitance|fanout)/d' -e 's/\$::env\(CLOCK_PERIOD\)/6/; s/\$::env\(CLOCK_UNCERTAINTY_CONSTRAINT\)/0.25/; s/\$::env\(CLOCK_TRANSITION_CONSTRAINT\)/0.15/; s/\[expr \$::env\(OUTPUT_CAP_LOAD\) \/ 1000.0\]/0.033442/' \
+sed -E -e '/set_max_(transition|capacitance|fanout)/d' -e 's/\$::env\(CLOCK_PERIOD\)/6/; s/\$::env\(CLOCK_UNCERTAINTY_CONSTRAINT\)/0.25/; s/\$::env\(CLOCK_TRANSITION_CONSTRAINT\)/0.15/; s/\$::env\(TIME_DERATING_CONSTRAINT\)/5/; s/\[expr \$::env\(OUTPUT_CAP_LOAD\) \/ 1000.0\]/0.033442/' \
   "$here/user_project_wrapper.sdc" > "$out/signoff.sdc"
 corner() { # name stdlib sramlib rc periods
 cat > "$out/$1.tcl" <<TCL
