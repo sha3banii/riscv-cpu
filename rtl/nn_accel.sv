@@ -522,11 +522,12 @@ module nn_accel #(
     logic       mac, first, last;
     logic [2:0] nr, sel;
   } mtag_t;
+  /* verilator lint_off UNUSEDSIGNAL */   // m1's first: the copies below
   mtag_t m0;             // bufq, memq valid
   mtag_t m1;             // prod valid
+  /* verilator lint_on UNUSEDSIGNAL */
   logic  m2_last;        // acc complete
   logic [2:0] m2_nr, m2_sel;
-  logic [2:0] m1_ch0;    // lane 0's channel: its bias
   always_ff @(posedge cclk) begin
     if (!rst_ni) begin
       m0      <= '0;
@@ -537,11 +538,19 @@ module nn_accel #(
       m1      <= m0;
       m2_last <= m1.mac && m1.last;
     end
-    m1_ch0 <= c_dw ? 3'd0 : m0.sel;
     m2_nr  <= m1.nr;
     m2_sel <= m1.sel;
   end
 
+  // Per row, copies of "start from the bias": lane 0 (with its channel), 1..3, 4..7.
+  logic [7:0][3:0] m1_f0;                  // {channel, first}
+  logic [7:0][1:0] m1_f1;
+  for (genvar r = 0; r < 8; r++) begin : g_first
+    nn_keep #(.W(4), .COPY(100 + 3*r)) u_0 (.clk_i(cclk), .en_i(1'b1), .d_i({c_dw ? 3'd0 : m0.sel, m0.first}), .q_o(m1_f0[r]));
+    nn_keep #(.W(1), .COPY(101 + 3*r)) u_1 (.clk_i(cclk), .en_i(1'b1), .d_i(m0.first), .q_o(m1_f1[r][0]));
+    nn_keep #(.W(1), .COPY(102 + 3*r)) u_4 (.clk_i(cclk), .en_i(1'b1), .d_i(m0.first), .q_o(m1_f1[r][1]));
+  end
+  logic [7:0][8:0][23:0] terms;            // lane 0's sum; not in g_acc: Yosys can't read it there
   for (genvar r = 0; r < 8; r++) begin : g_acc
     // One gate per row, and more for lanes 1..7 (depthwise only).
     nn_reg #(.W(136)) u_prod (.clk_i(clk_i), .en_i(m0.mac),  .d_i(prod_d[r]),   .q_o(prod[r]));
@@ -552,21 +561,20 @@ module nn_accel #(
     nn_reg #(.W(72)) u_hold1 (.clk_i(clk_i), .en_i(m2_last && dw_a[r]), .d_i(acc[r][3:1]),   .q_o(hold[r][3:1]));
     nn_reg #(.W(96)) u_hold4 (.clk_i(clk_i), .en_i(m2_last && dw_a[r]), .d_i(acc[r][7:4]),   .q_o(hold[r][7:4]));
     // Lane 0 also adds the row's other seven products (matmul).
-    logic [8:0][23:0] t;
-    logic [23:0]      s0, c0;
-    assign t[0] = m1.first ? p_bias[m1_ch0] : acc[r][0];
-    assign t[1] = 24'($signed(prod[r][0]));
+    logic [23:0] s0, c0;
+    assign terms[r][0] = m1_f0[r][0] ? p_bias[m1_f0[r][3:1]] : acc[r][0];
+    assign terms[r][1] = 24'($signed(prod[r][0]));
     for (genvar l = 1; l < 8; l++) begin : g_t
-      assign t[l + 1] = dw_a[r] ? 24'd0 : 24'($signed(prod[r][l]));
+      assign terms[r][l + 1] = dw_a[r] ? 24'd0 : 24'($signed(prod[r][l]));
     end
-    nn_csa #(.N(9), .W(24)) u_csa (.in_i(t), .s_o(s0), .c_o(c0));
+    nn_csa #(.N(9), .W(24)) u_csa (.in_i(terms[r]), .s_o(s0), .c_o(c0));
     for (genvar l = 0; l < 8; l++) begin : g_lane
       logic [23:0] x, y;
       if (l == 0) begin : g_x
         assign x = s0;
         assign y = c0;
       end else begin : g_x
-        assign x = m1.first ? p_bias[l] : acc[r][l];
+        assign x = m1_f1[r][l / 4] ? p_bias[l] : acc[r][l];
         assign y = 24'($signed(prod[r][l]));
       end
       nn_add #(.W(24)) u_add (.a_i(x), .b_i(y), .cin_i(1'b0), .sum_o(acc_d[r][l]));

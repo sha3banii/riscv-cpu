@@ -123,6 +123,11 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
     parameter names. LVS takes about 1.5 hours, the rest under half an hour in three
     parallel groups (`OUT`). Use the newest checker (`CHECKER`).
 
+12. **Sign off at -40C as well as 100C.** At 1.60V the cold slow corner is the slower one:
+    `j3` closes at 89.8MHz at 100C and 74.7MHz at -40C, with one hold miss there. `c9` and
+    `c13` were judged at 100C only. `config_accel.json` now has both corners, and repair
+    and clock tree use the cold one.
+
 **Clock gates and `-balance_levels`:** with clock gates in the design, the CTS step
 could balance levels across them. It added 2,312 buffers and 51uJ per inference
 (18% on top of the chip's energy) and gained nothing. It is off by default in

@@ -3,7 +3,48 @@
 An INT8 accelerator for the chip's keyword-spotting network, on the data
 memory's port: RTL, simulation, and sky130 layouts of the accelerator alone and
 of the whole user area with it (80KB SRAM), first with core `c9`, then with a
-faster core that sleeps while the accelerator works (**`j3`, the final one**).
+faster core that sleeps while the accelerator works (**`j3`**).
+
+**The RTL has moved on since `j3`** (2026-12-27): 64 multipliers and a 64-bit memory
+connection, 3.0 times faster. That version has no layout yet; one will follow once all
+planned changes are in. The next section is about it. "Result" and the layout and power
+sections further down are about the 16-multiplier version that was laid out.
+
+## Current RTL: 64 multipliers, 64-bit memory connection
+
+| | `j3` (laid out) | 8 pixels, 32 multipliers | **+ 64-bit memory** |
+|---|---|---|---|
+| Cycles per inference, mean of 60 inputs | 247,435 | 157,608 | **82,610** |
+| Speedup | 1 | 1.57 | **3.00** |
+| At 125MHz, typical | 1.98ms | 1.26ms | **0.66ms** |
+| Multiply-accumulates per cycle, whole inference | 10.6 of 16 | 16.6 of 32 | **31.7 of 64** |
+| Outputs wrong | 0 of 720 | 0 of 720 | **0 of 720** |
+| *Estimates before layout:* | | | |
+| Chip logic without SRAM | 0.47mm² | 0.65mm² | **1.06mm²** |
+| of which accelerator | 0.27mm² | 0.45mm² | **0.85mm²** |
+| Slow corner, 100C | 10.3ns | 10.5ns | **10.5ns** |
+| Energy per inference, typical | 101µJ | not run | **70µJ** |
+
+- **Energy is 0.70 of `j3`'s, by the estimate.** The estimate is far too low in absolute
+  terms (`j3` came out at 154µJ after layout). Scaling the logic by what `j3` gained
+  in layout (1.9 times) and leaving the SRAM as is gives about 110µJ. To be measured.
+- **Power goes up:** the work is done in a third of the time, so energy per cycle doubles
+  (403 to 825pJ in the estimate). The power grid needs a check at the next layout.
+- **Area:** the chip with its SRAMs (2.38mm²) grows by about 20%, on a user area that is
+  30% full.
+- **Timing:** the estimate has the accelerator level with the core's slowest path, so the
+  clock should stay about where it is. Only the layout can tell, at -40C especially.
+- The core is unchanged: CoreMark/MHz 2.63, same cycles on every random program.
+
+Where the cycles go (first inference):
+
+| Step | Cycles |
+|---|---|
+| 4 pointwise convolutions | 45,000 |
+| 4 depthwise convolutions | 19,600 |
+| First convolution | 8,000 |
+| CPU: lay out the input patches; softmax, store the result | 8,500 |
+| Average pool, fully connected | 1,500 |
 
 ## Result
 
@@ -55,11 +96,11 @@ at a time, using 4 of the 16 multipliers.
 
 ```
  core (EX) ──────────────┐
-                         ├─ dmem_banked (64KB, one 32-bit port)
+                         ├─ dmem_banked (64KB, one port: 32 bits for the core, 64 for the accelerator)
  loader ──┐              │
           ├─ second leg ─┘   used when the core makes no access
  nn_accel ┘
-   sequencer ─ 256-byte operand buffer ─ 4x4 multipliers ─ 16 accumulators ─ requantize
+   sequencer ─ 512-byte operand buffer ─ 8x8 multipliers ─ 64 accumulators ─ 2 requantizers
 ```
 
 Files: `rtl/nn_accel.sv` (the accelerator; its header defines the descriptor
@@ -67,27 +108,32 @@ and weight-stream formats), `rtl/nn_accel_port.sv` (the port sharing).
 
 - **It uses the existing data memory,** so it adds no SRAM. The core always
   has priority and never waits.
+- **8 bytes per access.** The 16 data SRAMs form 8 pairs, and consecutive words
+  alternate between the two SRAMs of a pair (`WIDE` in `sram_banks`, on with `ACCEL`).
+  The accelerator reads both at once; the core still reads one word. Programs do
+  not see the difference, but testbenches that look into the SRAMs do.
 - **No logic is added to the core's address and data paths.** `dmem_banked`
   already had a second multiplexer leg for the loader, idle while the core
   runs. Only that multiplexer's select changes, from a static signal to one
   derived from two ID/EX register bits.
 - **Two operations:**
-  - *Matrix multiply:* 4 output pixels at a time; each weight word goes to all
-    four, so one memory word per cycle feeds 16 multipliers. It covers
+  - *Matrix multiply:* 8 output pixels at a time; each 8 weights go to all
+    eight, so one access per cycle feeds 64 multipliers. It covers
     pointwise, fully connected, and the first convolution once the CPU has laid
     out its patches.
-  - *Depthwise:* 4 channels of 4 vertically adjacent output pixels at a time.
-    Each input word serves every one of those pixels whose window covers it, so
-    up to 12 multipliers are busy with a 3x3 kernel. It also does the average
+  - *Depthwise:* 8 channels of a block of output pixels, 4 high and 2 wide.
+    Each access serves every one of those pixels whose window covers it, so
+    up to 48 multipliers are busy with a 3x3 kernel. It also does the average
     pool.
-- **Requantization** is TFLite's, both rounding variants, one result per cycle.
+- **Requantization** is TFLite's, both rounding variants, two results per cycle.
 - **It runs the whole network from one store.** The program writes
-  `0xACCE0000 | descriptor address` to data address `0xFFBC` and polls that word
-  until it reads 0. The accelerator reads its 11 descriptors itself.
+  `0xACCE0000 | descriptor address` to data address `0xFFBC` and sleeps or polls until
+  that word reads 0. The accelerator reads its 11 descriptors itself.
 
 Limits: depthwise needs stride 1 and an input zero point of -128 (any layer
-after a ReLU); output channels must be a multiple of 4; at most 64 inputs per
-output (matrix multiply).
+after a ReLU); output channels must be a multiple of 8 (the last layer's 12 are padded
+to 16); at most 64 inputs per output, in multiples of 8 (matrix multiply); addresses and
+pitches are multiples of 8 bytes.
 
 ## Turning it on
 
@@ -378,6 +424,17 @@ path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_
   - CoreMark's CRCs are correct.
 - **ChipFoundry's precheck:** the 15 required checks pass on `j3` (above).
 
+**The 64-bit version** (RTL and synthesized gates, no layout):
+
+- Random operations: 4 seeds, about 3,000 each, 0 wrong; 500 per seed with clock gates.
+- Planted bugs: 13 of 14 found. The one missed removes a safeguard (`rows_free`) that no
+  test has needed; kept. The unmodified design was tested separately, not in that run.
+- 60 keyword-spotting inputs (720 outputs), and four inferences on the whole user design
+  over Wishbone: 0 wrong. One inference on the chip's sky130 gates: correct.
+- Core: the seven `tb_core_pipelined_*` tests pass; 100 of 100 random programs give the
+  same writes, stores and cycles as `j3`'s core; `WFI` in 60 of 60 programs, 24 of 24 with
+  clock gates; riscv-arch-test 47 of 52, the same 5 as before.
+
 ## Run
 
     sim/run_nn_accel.sh                      # the accelerator alone
@@ -385,19 +442,11 @@ path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_
     bench/kws_accel/run.sh cpu | cpu_tuned   # the CPU versions
     bench/kws_accel/run.sh soc               # the whole user design
 
-## Possible next steps
+## Next steps
 
-- **More pixels at a time.** Cycle model (memory words moved; within 1% of today's
-  pointwise and first convolution, 15% high for depthwise), against 247,100 cycles:
-
-  | | Multipliers | Cycles | Speedup | Data SRAM accesses |
-  |---|---|---|---|---|
-  | 4 pixels, 64-bit memory port | 32 | 130,000 | 1.9 | 1.00 |
-  | 8 pixels, sliding depthwise, 32-bit port | 32 | 149,000 | 1.7 | 0.58 |
-  | 16 pixels, sliding depthwise, 32-bit port | 64 | 104,000 | 2.4 | 0.39 |
-  | 8 pixels, sliding depthwise, 64-bit port | 64 | 81,000 | 3.1 | 0.58 |
-
-  Not designed yet.
+- **One layout of the current RTL,** signed off at -40C as well (`config_accel.json` has
+  the corners; `j3` missed there, above).
+- **Prepare the first layer's patches while the accelerator already works on it**
+  (software only): about 4,000 cycles, 5%.
 - **Lower supply.** At 1.40V an SRAM access takes 0.52 of the energy (vendor's typical
   files at 100C).
-- **Sign off at -40C** (above).
