@@ -28,16 +28,18 @@ module tb_core_wfi;
       DUT.u_imem.g_instr_sram.u_banks.g_bank[b].u_macro.mem[w] = im[1024*b + w];
     end end
   end
-  logic [15:0] dm_bad = 0;
+  logic [31:0] got_r [16384], got_d [16384];
   logic        check = 0;
   for (genvar b = 0; b < 16; b++) begin : g_dm
     initial begin #1; for (int w = 0; w < 1024; w++) begin
       REF.gen_dmem_sram.u_dmem.u_banks.g_bank[b].u_macro.mem[w] = dm[1024*b + w];
-      DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[b].u_macro.mem[w] = dm[1024*b + w];
+      DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[b].u_macro.mem[w] = dm[2048*(b/2) + 2*w + b%2];
     end end
-    always @(posedge check) for (int w = 0; w < 1024; w++)
-      if (REF.gen_dmem_sram.u_dmem.u_banks.g_bank[b].u_macro.mem[w] !==
-          DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[b].u_macro.mem[w]) dm_bad[b] = 1;
+    // The accelerator's memory alternates words between the banks of a pair.
+    always @(posedge check) for (int w = 0; w < 1024; w++) begin
+      got_r[1024*b + w] = REF.gen_dmem_sram.u_dmem.u_banks.g_bank[b].u_macro.mem[w];
+      got_d[2048*(b/2) + 2*w + b%2] = DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[b].u_macro.mem[w];
+    end
   end
 
   // {store, address or register, size, data}
@@ -88,7 +90,9 @@ module tb_core_wfi;
     end
     for (int i = 0; i < tr_r.size(); i++) sum = {sum[62:0], sum[63] ^ sum[4]} ^ {tr_r[i][69:64], 26'b0, 32'b0} ^ tr_r[i][63:0];
     $display("reference: %0d cycles, events %h", ref_cyc, sum);
-    if (dm_bad != 0) begin errors++; $display("FAIL: data memory differs, banks %b", dm_bad); end
+    for (int i = 0; i < 16384; i++) if (got_r[i] !== got_d[i]) begin
+      errors++; if (errors < 5) $display("FAIL: data memory differs at word %h: %h, %h", i, got_r[i], got_d[i]);
+    end
     $display("seed %0d: %0d events, %0d sleeps, %0d of %0d cycles asleep", seed, tr_r.size(), sleeps, slept, cyc);
     if (errors == 0 && sleeps > 0) $display("ALL TESTS PASSED"); else $display("FAILED");
     $finish;

@@ -114,7 +114,7 @@ module core_pipelined #(
   // The program counter: the bits that address the 16KB memory of the chip.
   localparam int PC_W = USE_SRAM_IMEM ? IAW + 2 : 32;
   localparam int DAW = 10 + ((DMEM_BANKS > 1) ? $clog2(DMEM_BANKS) : 0);
-  logic [31:0] dmem_port_rd;   // USE_SRAM_DMEM: the loader's and accelerator's reads
+  logic [63:0] dmem_port_rd;   // USE_SRAM_DMEM: the loader's and accelerator's reads
   logic [31:0] dmem_word_wb;   // USE_SRAM_DMEM: the banks' WB-stage word
 
   // In the first cycle after reset, ID holds no valid instruction (the
@@ -445,7 +445,8 @@ module core_pipelined #(
       // Its loader port, shared with the accelerator if there is one.
       logic           p_en, p_we, p_re;
       logic [DAW-1:0] p_addr;
-      logic [31:0]    p_data;
+      logic [63:0]    p_data;
+      logic [1:0]     p_half;
       if (ACCEL) begin : g_accel
         // Its own copy: its flops are clocked late, and the hold fix for them
         // would delay the core's reset too.
@@ -469,6 +470,7 @@ module core_pipelined #(
             .p_we_o    (p_we),
             .p_re_o    (p_re),
             .p_addr_o  (p_addr),
+            .p_half_o  (p_half),
             .p_data_o  (p_data),
             .busy_o    (acc_busy)
         );
@@ -478,9 +480,10 @@ module core_pipelined #(
         assign p_we   = ld_we_i && !ld_imem_i;
         assign p_re   = ld_re_i && !ld_imem_i;
         assign p_addr = ld_addr_i[DAW+1:2];
-        assign p_data = ld_data_i;
+        assign p_half = 2'b0;
+        assign p_data = {32'b0, ld_data_i};
       end
-      dmem_banked #(.NBANKS(DMEM_BANKS), .INIT_FILE(DMEM_INIT_FILE)) u_dmem (
+      dmem_banked #(.NBANKS(DMEM_BANKS), .INIT_FILE(DMEM_INIT_FILE), .WIDE(ACCEL)) u_dmem (
           .clk_i      (clk_i),
           .addr_i     (agu_sum_ex),
           .re_i       (mem_read_ex),
@@ -492,6 +495,7 @@ module core_pipelined #(
           .ld_we_i    (p_we),
           .ld_re_i    (p_re),
           .ld_addr_i  (p_addr),
+          .ld_half_i  (p_half),
           .ld_data_i  (p_data),
           .ld_rdata_o (dmem_port_rd)
       );
@@ -499,7 +503,7 @@ module core_pipelined #(
     end else begin : gen_dmem_ff
       assign acc_busy = 1'b0;
       assign dmem_word_wb = 32'b0;
-      assign dmem_port_rd = 32'b0;
+      assign dmem_port_rd = 64'b0;
       dmem #(.DEPTH_BYTES(DMEM_DEPTH_BYTES), .INIT_FILE(DMEM_INIT_FILE)) u_dmem (
           .clk_i       (clk_i),
           .addr_i      (agu_sum_ex),
@@ -642,7 +646,8 @@ module core_pipelined #(
   // The register file writes wdata_wb to rd_wb when reg_we_wb is set.
   // Loader read data: the memories' registered read (two cycles after
   // ld_re_i), which is the fetched instruction / WB-stage word.
-  assign ld_rdata_o = ld_imem_i ? instr_id : dmem_port_rd;
+  // One of the two halves is 0 (sram_banks).
+  assign ld_rdata_o = ld_imem_i ? instr_id : dmem_port_rd[63:32] | dmem_port_rd[31:0];
 
   assign retired_o = reg_we_wb;
   assign pc_o      = pc;

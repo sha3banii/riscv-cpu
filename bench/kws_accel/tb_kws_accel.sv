@@ -20,17 +20,24 @@ module tb_kws_accel #(
   ) DUT (.clk_i(clk), .rst_ni(rst_n), .ld_en_i(1'b0), .ld_imem_i(1'b0), .ld_we_i(1'b0),
          .ld_re_i(1'b0), .ld_addr_i(32'b0), .ld_data_i(32'b0));
 
-  // The mailbox is in the last bank (0xF000-0xFFFF).
-  `define BANK DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[15].u_macro.mem
+  // The mailbox, at 0xF000: in the last bank, or, with the accelerator, in the
+  // last two, which its words alternate between.
+  `define BANK(b) DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[b].u_macro.mem
+  function automatic logic [31:0] mb(int w);
+    return !ACCEL ? `BANK(15)[w] : w % 2 == 1 ? `BANK(15)[512 + w/2] : `BANK(14)[512 + w/2];
+  endfunction
+  function automatic void mb_set(int w, logic [31:0] x);
+    if (!ACCEL) `BANK(15)[w] = x; else if (w % 2 == 1) `BANK(15)[512 + w/2] = x; else `BANK(14)[512 + w/2] = x;
+  endfunction
   logic [7:0] vec [NVEC*502];
   longint cyc = 0, t0, total = 0, tmark, best = 0, worst = 0;
   int bad = 0;
   logic [31:0] mark_q = 0;
   always @(posedge clk) begin
     cyc <= cyc + 1;
-    if (`BANK['hC1] != mark_q) begin
-      mark_q <= `BANK['hC1];
-      if (t0 != 0 && total == 0) $display("  mark %0d at %0d", `BANK['hC1], cyc - t0);
+    if (mb('hC1) != mark_q) begin
+      mark_q <= mb('hC1);
+      if (t0 != 0 && total == 0) $display("  mark %0d at %0d", mb('hC1), cyc - t0);
     end
   end
 `ifndef NL    // NL: nn_accel is a netlist without these names
@@ -47,7 +54,7 @@ module tb_kws_accel #(
         busy <= busy + 1;
         if (`ACC.gnt) port <= port + 1;
         if (`ACC.core_req_i && `ACC.req_v) blocked <= blocked + 1;
-        if (`ACC.mem_re_o && `ACC.req_tag.mac) macs <= macs + 4*(`ACC.c_dw ? 64'($countones(`ACC.req_tag.rv)) : 64'(`ACC.req_tag.nr) + 1);
+        if (`ACC.mem_re_o && `ACC.req_tag.mac) macs <= macs + 8*(`ACC.c_dw ? 64'($countones(`ACC.req_tag.rv)) : 64'(`ACC.req_tag.nr) + 1);
       end
     end
   end
@@ -76,13 +83,13 @@ module tb_kws_accel #(
     repeat (3) @(posedge clk);
     #1 rst_n = 1;
     for (int v = 0; v < NVEC; v++) begin
-      while (`BANK['hC0] != 1) @(posedge clk);
+      while (mb('hC0) != 1) @(posedge clk);
       #1;
-      for (int i = 0; i < 490; i++) `BANK[i/4][8*(i%4) +: 8] = vec[v*502 + i];
-      `BANK['h80] = 32'hA5A5A5A5; `BANK['h81] = 32'hA5A5A5A5; `BANK['h82] = 32'hA5A5A5A5;
-      `BANK['hC0] = 2;
+      for (int i = 0; i < 492; i += 4) mb_set(i/4, {i < 488 ? vec[v*502 + i + 3] : 8'b0, i < 488 ? vec[v*502 + i + 2] : 8'b0, vec[v*502 + i + 1], vec[v*502 + i]});
+      mb_set('h80, 32'hA5A5A5A5); mb_set('h81, 32'hA5A5A5A5); mb_set('h82, 32'hA5A5A5A5);
+      mb_set('hC0, 2);
       t0 = cyc;
-      while (`BANK['hC0] != 1) begin
+      while (mb('hC0) != 1) begin
         @(posedge clk);
         if (cyc - t0 > 60_000_000) begin $display("TIMEOUT"); $finish; end
         #1;
@@ -92,7 +99,7 @@ module tb_kws_accel #(
       if (cyc - t0 > worst) worst = cyc - t0;
       total += cyc - t0;
       for (int i = 0; i < 12; i++)
-        if (`BANK['h80 + i/4][8*(i%4) +: 8] !== vec[v*502 + 490 + i]) bad++;
+        if (8'(mb('h80 + i/4) >> 8*(i%4)) !== vec[v*502 + 490 + i]) bad++;
     end
     $display("%0d inferences, %0d of %0d outputs wrong; cycles per inference: mean %0d (min %0d, max %0d)",
              NVEC, bad, 12*NVEC, total/NVEC, best, worst);

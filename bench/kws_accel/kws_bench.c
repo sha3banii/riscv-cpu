@@ -16,7 +16,8 @@
 #define MARK(n) (MB_MARK = (n))
 
 #if defined(ACCEL) || defined(CPU_TUNED)
-static uint32_t buf_a[NPIX * NCH / 4], buf_b[NPIX * NCH / 4];
+#define ALIGN8 __attribute__((aligned(8)))   // the accelerator's memory accesses
+static uint32_t ALIGN8 buf_a[NPIX * NCH / 4], ALIGN8 buf_b[NPIX * NCH / 4];
 
 // conv1's 125 input patches, 10 rows of 4 bytes each, padding included
 // (im2col). x must be 2-byte aligned. Input row y holds taps ky = y + 4 - 2*oy
@@ -50,12 +51,12 @@ static void conv1_patches(const int8_t *x, uint32_t *p) {
 #include "kws_accel_model.h"
 
 #define DOORBELL (*(volatile uint32_t *)0x0000FFBCu)
-static uint32_t pooled_w[NCH / 4], logits_w[3];
+static uint32_t ALIGN8 pooled_w[NCH / 4], ALIGN8 logits_w[4];   // 12 logits and 4 unused
 
 #define A(p) ((uint32_t)(p))
 #define CTRL(dw, single, last, rewind, k, oc, yzp) \
     ((dw) | (single) << 1 | (last) << 2 | (rewind) << 3 | ((k) - 1) << 4 | \
-     ((oc) / 4 - 1) << 8 | (uint32_t)((yzp) & 0xFF) << 16)
+     ((oc) / 8 - 1) << 8 | (uint32_t)((yzp) & 0xFF) << 16)
 #define MATMUL(in, st, out, npx, k, oc, yzp, single, last) \
     {CTRL(0, single, last, 0, k, oc, yzp), A(in), A(st), A(out), 0, (npx) | (oc) << 16, 0, 0}
 #define DWCONV(in, st, out, yzp) \
@@ -65,7 +66,7 @@ static uint32_t pooled_w[NCH / 4], logits_w[3];
     {CTRL(1, 0, 0, 1, 16, NCH, 0), A(in), A(st), A(out), NCH | (5 * NCH) << 16, \
      NCH | NCH << 16, 4 | 24 << 8, 4 | 24 << 8}
 
-static const uint32_t net[11][8] = {
+static const uint32_t ALIGN8 net[11][8] = {
     MATMUL(buf_b, st_c1, buf_a, NPIX, 10, NCH, C1_YZP, 0, 0),
     DWCONV(buf_a, st_dw0, buf_b, DW0_YZP),
     MATMUL(buf_b, st_pw0, buf_a, NPIX, 16, NCH, PW0_YZP, 0, 0),
@@ -76,7 +77,7 @@ static const uint32_t net[11][8] = {
     DWCONV(buf_a, st_dw3, buf_b, DW3_YZP),
     MATMUL(buf_b, st_pw3, buf_a, NPIX, 16, NCH, PW3_YZP, 0, 0),
     AVGPOOL(buf_a, st_pool, pooled_w),
-    MATMUL(pooled_w, st_fc, logits_w, 1, 16, 12, FC_YZP, 1, 1),
+    MATMUL(pooled_w, st_fc, logits_w, 1, 16, 16, FC_YZP, 1, 1),
 };
 
 static void infer(const int8_t *x, int8_t *y) {

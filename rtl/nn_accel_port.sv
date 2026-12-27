@@ -19,7 +19,7 @@ module nn_accel_port (
     input  logic          we_i,
     input  logic [31:0]   wdata_i,
     input  logic [1:0]    size_i,
-    input  logic [31:0]   rdata_wb_i,
+    input  logic [63:0]   rdata_wb_i,
     // Loader (core held in reset)
     input  logic          ld_en_i,
     input  logic          ld_we_i,
@@ -31,13 +31,15 @@ module nn_accel_port (
     output logic          p_we_o,
     output logic          p_re_o,
     output logic [15:2]   p_addr_o,
-    output logic [31:0]   p_data_o,
+    output logic [1:0]    p_half_o,   // even word, odd word
+    output logic [63:0]   p_data_o,
     output logic          busy_o     // working, registered (the core's WFI)
 );
 
   logic        a_re, a_we, core_req, busy;
-  logic [15:2] a_addr;
-  logic [31:0] a_wdata;
+  logic [15:3] a_addr;
+  logic [1:0]  a_half;
+  logic [63:0] a_wdata;
   assign core_req = re_i || we_i;
 
   nn_accel u_accel (
@@ -49,6 +51,7 @@ module nn_accel_port (
       .core_wdata_i  (wdata_i),
       .mem_re_o      (a_re),
       .mem_we_o      (a_we),
+      .mem_half_o    (a_half),
       .mem_addr_o    (a_addr),
       .mem_wdata_o   (a_wdata),
       .mem_rdata_i   (rdata_wb_i),
@@ -59,7 +62,8 @@ module nn_accel_port (
   assign p_en_o   = ld_en_i || !core_req;
   assign p_we_o   = ld_en_i ? ld_we_i   : a_we;
   assign p_re_o   = ld_en_i ? ld_re_i   : a_re;
-  assign p_addr_o = ld_en_i ? ld_addr_i : a_addr;
-  assign p_data_o = ld_en_i ? ld_data_i : a_wdata;
+  assign p_addr_o = ld_en_i ? ld_addr_i : {a_addr, 1'b0};
+  assign p_half_o = ld_en_i ? {ld_addr_i[2], !ld_addr_i[2]} : a_half;
+  assign p_data_o = ld_en_i ? {2{ld_data_i}} : a_wdata;
 
 endmodule

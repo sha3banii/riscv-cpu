@@ -15,10 +15,15 @@
 //
 // Loader (ld_en_i, core clock domain): while the core is held in reset,
 // the wrapper writes whole words through the same port, and reads them
-// back (ld_re_i: the word appears on rdata_wb_o two edges later).
+// back (ld_re_i: the word appears on ld_rdata_o two edges later).
+//
+// WIDE (the accelerator): that port is 8 bytes wide. ld_half_i selects the even
+// word, the odd one or both, and ld_addr_i's bit 0 is not used; words alternate
+// between two banks (sram_banks). The core's side is the same, one word.
 module dmem_banked #(
     parameter int NBANKS    = 16,
     parameter     INIT_FILE = "",
+    parameter bit WIDE      = 1'b0,
     localparam int AW       = 10 + ((NBANKS > 1) ? $clog2(NBANKS) : 0)
 ) (
     input  logic          clk_i,
@@ -35,8 +40,11 @@ module dmem_banked #(
     input  logic          ld_we_i,
     input  logic          ld_re_i,
     input  logic [AW-1:0] ld_addr_i,  // word address
-    input  logic [31:0]   ld_data_i,
-    output logic [31:0]   ld_rdata_o  // the word this port read last, two edges later
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [1:0]    ld_half_i,  // WIDE only
+    input  logic [63:0]   ld_data_i,  // [31:0] only, if not WIDE
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic [63:0]   ld_rdata_o  // the word this port read last, two edges later
 );
 
   logic [1:0] byte_sel;
@@ -73,11 +81,13 @@ module dmem_banked #(
   logic [3:0]    wmask_m;
   logic [AW-1:0] addr_m;
   logic [31:0]   din_m;
+  logic [1:0]    half_m;
   assign en_m    = ld_en_i ? (ld_we_i || ld_re_i) : (re_i || we_i);
   assign we_m    = ld_en_i ? ld_we_i : we_i;
   assign wmask_m = ld_en_i ? 4'b1111 : wmask;
   assign addr_m  = ld_en_i ? ld_addr_i : addr_i[AW+1:2];
-  assign din_m   = ld_en_i ? ld_data_i : din;
+  assign din_m   = ld_en_i ? ld_data_i[31:0] : din;
+  assign half_m  = ld_en_i ? ld_half_i : {addr_i[2], !addr_i[2]};
 
   // The core and the loader port (the accelerator too) each have an output
   // register. As one, the accelerator's 60 buffer flops per bit sat on the
@@ -88,13 +98,15 @@ module dmem_banked #(
     port_rd_q <= ld_en_i && ld_re_i;
   end
 
-  sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(24), .MASK_TREE(1'b1), .RD2(1'b1)) u_banks (
+  sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(24), .MASK_TREE(1'b1), .RD2(1'b1), .WIDE(WIDE)) u_banks (
       .clk_i    (clk_i),
       .en_i     (en_m),
       .we_i     (we_m),
       .wmask_i  (wmask_m),
       .addr_i   (addr_m),
       .din_i    (din_m),
+      .half_i   (half_m),
+      .din_hi_i (ld_en_i ? ld_data_i[63:32] : din),
       .cs_i     ('0),
       .hold_i   (!core_rd_q),
       .en2_i    (port_rd_q),

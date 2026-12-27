@@ -24,6 +24,12 @@
 // asic/caravel_wrapper/macro_placement.cfg: bits 2:1 of the bank number), then
 // a buffer per 4 pins.
 //
+// WIDE: consecutive words alternate between an even bank and the odd one after
+// it, so one address reaches two words, 8 bytes, at once: bank = {upper address
+// bits, bit 0}. half_i says which of the two (the caller decodes bit 0), and the
+// odd bank has its own write data. rdata2_o is then {odd word, even word}, an
+// unselected one reading 0; rdata_o is meant for accesses to one word.
+//
 // INIT_FILE (simulation only): $readmemh image of the whole memory, distributed
 // into the banks' model arrays at time 0.
 module sram_banks #(
@@ -36,6 +42,7 @@ module sram_banks #(
     parameter bit EXT_CS    = 1'b0,
     // 1: rdata2_o, a second output register with its own enable.
     parameter bit RD2       = 1'b0,
+    parameter bit WIDE      = 1'b0,
     localparam int BW       = (NBANKS > 1) ? $clog2(NBANKS) : 1,
     localparam int AW       = 10 + ((NBANKS > 1) ? $clog2(NBANKS) : 0)
 ) (
@@ -48,13 +55,17 @@ module sram_banks #(
     input  logic [3:0]    wmask_i,
     input  logic [AW-1:0] addr_i,    // word address
     input  logic [31:0]   din_i,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [1:0]    half_i,    // WIDE only, like din_hi_i
+    input  logic [31:0]   din_hi_i,
+    /* verilator lint_on UNUSEDSIGNAL */
     input  logic          hold_i,    // keep the registered read (stall)
     output logic [31:0]   rdata_d_o,
     output logic [31:0]   rdata_o,
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic          en2_i,
     /* verilator lint_on UNUSEDSIGNAL */
-    output logic [31:0]   rdata2_o
+    output logic [63:0]   rdata2_o   // [31:0] only, if not WIDE
 );
 
   logic [NBANKS-1:0] cs, cs_en;
@@ -81,8 +92,12 @@ module sram_banks #(
       end
     end
     for (genvar l = 0; l < (1 << LW); l++) begin : g_lo
-      localparam logic [LW-1:0] INV = ~LW'(l);
-      keep_and #(.W(LW)) u_lo (.a_i(addr_i[10 +: LW] ^ INV), .y_o(lo[l]));
+      if (WIDE) begin : g_wide          // NBANKS >= 4
+        keep_and #(.W(2)) u_lo (.a_i({addr_i[11] ^ (l < 2), half_i[l % 2]}), .y_o(lo[l]));
+      end else begin : g_narrow
+        localparam logic [LW-1:0] INV = ~LW'(l);
+        keep_and #(.W(LW)) u_lo (.a_i(addr_i[10 +: LW] ^ INV), .y_o(lo[l]));
+      end
     end
     for (genvar b = 0; b < NBANKS; b++) begin : g_cs
       keep_and #(.W(2)) u_cs (.a_i({hi[b >> LW], lo[b % (1 << LW)]}), .y_o(cs[b]));
@@ -122,8 +137,8 @@ module sram_banks #(
         .EN       (cs_en[b]),
         .R_WB     (!we_i),
         .BEN      (ben[32*b +: 32]),
-        .AD       (addr_i[9:0]),
-        .DI       (din_i),
+        .AD       (WIDE ? addr_i[10:1] : addr_i[9:0]),
+        .DI       ((WIDE && b % 2 == 1) ? din_hi_i : din_i),
         .DO       (bank_do[32*b +: 32]),
         // Test modes off; internal power switches unused, so their gates are
         // held high (the macro's integration guide, 1.2.6.4).
@@ -143,19 +158,26 @@ module sram_banks #(
   end
 
   // An unselected bank's output may be anything; the AND removes it.
+  logic [1:0][31:0] half_d;            // even and odd banks
   always_comb begin
-    rdata_d_o = 32'b0;
+    half_d = '0;
     for (int b = 0; b < NBANKS; b++)
-      rdata_d_o = rdata_d_o | ({32{sel_q[b]}} & bank_do[32*b +: 32]);
+      half_d[b % 2] = half_d[b % 2] | ({32{sel_q[b]}} & bank_do[32*b +: 32]);
   end
+  assign rdata_d_o = half_d[0] | half_d[1];
 
   keep_reg #(.W(32), .COPY(COPY)) u_rdata (
       .clk_i(clk_i), .en_i(!hold_i), .d_i(rdata_d_o), .q_o(rdata_o)
   );
   if (RD2) begin : g_rd2
-    nn_reg #(.W(32)) u_rdata2 (.clk_i(clk_i), .en_i(en2_i), .d_i(rdata_d_o), .q_o(rdata2_o));
+    nn_reg #(.W(32)) u_rdata2 (.clk_i(clk_i), .en_i(en2_i), .d_i(WIDE ? half_d[0] : rdata_d_o), .q_o(rdata2_o[31:0]));
+    if (WIDE) begin : g_hi
+      nn_reg #(.W(32)) u_rdata2 (.clk_i(clk_i), .en_i(en2_i), .d_i(half_d[1]), .q_o(rdata2_o[63:32]));
+    end else begin : g_lo
+      assign rdata2_o[63:32] = 32'b0;
+    end
   end else begin : g_no_rd2
-    assign rdata2_o = 32'b0;
+    assign rdata2_o = 64'b0;
   end
 
 `ifndef SYNTHESIS
@@ -166,7 +188,7 @@ module sram_banks #(
       initial begin
         for (int w = 0; w < NBANKS*1024; w++) image[w] = 32'b0;
         $readmemh(INIT_FILE, image);
-        for (int w = 0; w < 1024; w++) g_bank[b].u_macro.mem[w] = image[1024*b + w];
+        for (int w = 0; w < 1024; w++) g_bank[b].u_macro.mem[w] = image[WIDE ? 2048*(b/2) + 2*w + b%2 : 1024*b + w];
       end
     end
   end

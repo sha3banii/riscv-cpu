@@ -142,6 +142,8 @@ module imem_pipelined #(
       else if (!ld_en_i && sleep_i) assert (cs == '0) else $fatal(1, "imem bank select while asleep");
 `endif
     sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(2), .EXT_CS(1'b1)) u_banks (
+        .half_i   (2'b0),
+        .din_hi_i (32'b0),
         .clk_i    (clk_i),
         .cs_i     (cs),
         .en2_i    (1'b0),

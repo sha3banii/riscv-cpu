@@ -25,7 +25,7 @@ def params(bias, mult, shift):
 
 
 def emit(name, words):
-    out.append(f"static const uint32_t {name}[{len(words)}] = {{")
+    out.append(f"static const uint32_t {name}[{len(words)}] __attribute__((aligned(8))) = {{")
     for i in range(0, len(words), 8):
         out.append("  " + ", ".join(f"0x{w:08x}" for w in words[i:i + 8]) + ",")
     out.append("};")
@@ -34,6 +34,7 @@ def emit(name, words):
 def matmul(name, w, b, m, s, fold=0):
     """Per output channel: parameters, then its row of weights."""
     n, k = len(b), len(w) // len(b)
+    assert k % 8 == 0
     ws = []
     for c in range(n):
         r = w[c * k:(c + 1) * k]
@@ -41,6 +42,8 @@ def matmul(name, w, b, m, s, fold=0):
         # 24-bit accumulator: the largest partial sum cannot overflow it.
         assert abs(bias) + sum(abs(x) for x in r) * 128 < 1 << 23
         ws += params(bias, m[c], s[c]) + [word(r[i:i + 4]) for i in range(0, k, 4)]
+    # Outputs come 8 at a time: the missing ones get weights of 0.
+    ws += (params(0, 1 << 30, 0) + [0] * (k // 4)) * (-n % 8)
     emit(name, ws)
 
 
@@ -51,10 +54,10 @@ for i in range(4):
     assert D[f'DW{i}_XZP'] == -128
     w, b, m, s = (A[f'dw{i}_{x}'] for x in 'wbms')
     ws = []
-    for g in range(0, 64, 4):
-        for c in range(g, g + 4):
+    for g in range(0, 64, 8):
+        for c in range(g, g + 8):
             ws += params(b[c], m[c], s[c])
-        ws += [word(w[t * 64 + g:t * 64 + g + 4]) for t in range(9)]
+        ws += [word(w[t * 64 + g + h:t * 64 + g + h + 4]) for t in range(9) for h in (0, 4)]
     emit(f'st_dw{i}', ws)
     matmul(f'st_pw{i}', *(A[f'pw{i}_{x}'] for x in 'wbms'))
 matmul('st_fc', A['fc_w'], A['fc_b'], [D['FC_M']] * 12, [D['FC_S']] * 12)
@@ -67,5 +70,5 @@ for total in range(-128 * 125, 127 * 125 + 1):
     v = (64 * total * mult + (1 << 30)) >> 31
     got = (v + 2048 - (v < 0)) >> 12
     assert got == want
-emit('st_pool', params(-128 * 125 * 64, mult, shift) * 4 + [0x40404040] * 16)
+emit('st_pool', params(-128 * 125 * 64, mult, shift) * 8 + [0x40404040] * 32)
 open(sys.argv[2], 'w').write("\n".join(out) + "\n")

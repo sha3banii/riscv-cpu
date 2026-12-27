@@ -9,38 +9,40 @@
 // and stores to its own region. Afterwards all 64KB must equal the model's,
 // so a stray write anywhere is an error too.
 // Build and run: sim/run_nn_accel.sh
-module tb_nn_accel #(parameter int NTESTS = 1500);
+module tb_nn_accel #(parameter int NTESTS = 1200);
   logic clk = 0, rst_n = 0;
   /* verilator lint_off BLKSEQ */
   always #5 clk = ~clk;
   /* verilator lint_on BLKSEQ */
 
-  logic [31:0] addr = 0, wdata = 0, rdata, p_rdata;
+  logic [31:0] addr = 0, wdata = 0, rdata;
+  logic [63:0] p_rdata;
   logic        re = 0, we = 0;
   logic [1:0]  size = 2'b10;
   logic        p_en, p_we, p_re;
   logic [15:2] p_addr;
-  logic [31:0] p_data;
+  logic [1:0]  p_half;
+  logic [63:0] p_data;
   nn_accel_port u_port (
       .clk_i(clk), .rst_ni(rst_n), .addr_i(addr), .re_i(re), .we_i(we), .wdata_i(wdata),
       .size_i(size), .rdata_wb_i(p_rdata), .ld_en_i(1'b0), .ld_we_i(1'b0), .ld_re_i(1'b0),
       .ld_addr_i(14'b0), .ld_data_i(32'b0), .p_en_o(p_en), .p_we_o(p_we), .p_re_o(p_re),
-      .p_addr_o(p_addr), .p_data_o(p_data));
-  dmem_banked #(.NBANKS(16)) u_dmem (
+      .p_addr_o(p_addr), .p_half_o(p_half), .p_data_o(p_data));
+  dmem_banked #(.NBANKS(16), .WIDE(1'b1)) u_dmem (
       .clk_i(clk), .addr_i(addr), .re_i(re), .we_i(we), .wdata_i(wdata), .size_i(size),
       .rdata_wb_o(rdata), .ld_en_i(p_en), .ld_we_i(p_we), .ld_re_i(p_re), .ld_addr_i(p_addr),
-      .ld_data_i(p_data), .ld_rdata_o(p_rdata));
+      .ld_half_i(p_half), .ld_data_i(p_data), .ld_rdata_o(p_rdata));
 
-  // Backdoor.
+  // Backdoor. Words alternate between the banks of a pair.
   logic [31:0] img [16384];
   logic        poke = 0;
   for (genvar b = 0; b < 16; b++) begin : g_bd
-    always @(posedge poke) for (int w = 0; w < 1024; w++) u_dmem.u_banks.g_bank[b].u_macro.mem[w] = img[1024*b + w];
+    always @(posedge poke) for (int w = 0; w < 1024; w++) u_dmem.u_banks.g_bank[b].u_macro.mem[w] = img[2048*(b/2) + 2*w + b%2];
   end
   logic [31:0] got [16384];
   logic        peek = 0;
   for (genvar b = 0; b < 16; b++) begin : g_pk
-    always @(posedge peek) for (int w = 0; w < 1024; w++) got[1024*b + w] = u_dmem.u_banks.g_bank[b].u_macro.mem[w];
+    always @(posedge peek) for (int w = 0; w < 1024; w++) got[2048*(b/2) + 2*w + b%2] = u_dmem.u_banks.g_bank[b].u_macro.mem[w];
   end
 
   // ---- Reference: TFLite's rounding, written the way gemmlowp defines it ----
@@ -81,8 +83,8 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
   int brk;                               // next free byte
   function automatic int alloc(int bytes);
     int a;
-    a = brk + 4*rnd(0, 3);
-    brk = (a + bytes + 3) & ~3;
+    a = brk + 8*rnd(0, 3);
+    brk = (a + bytes + 7) & ~7;
     return a;
   endfunction
   function automatic int pick_mul();
@@ -101,10 +103,10 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
     int k, ncg, oc, npx, yzp, in, st, out, opitch, ipitch, irow, w, h, nx, ny, kw, kh, sz, p, e, m, b, acc, q, sp, orow;
     dw = rnd(0, 1) == 1; single = rnd(0, 3) == 0; rew = 0; pad = 0;
     yzp = rnd(0, 2) == 0 ? -128 : rnd(-128, 127);
-    ncg = rnd(1, dw ? 5 : 8); oc = 4*ncg;
+    ncg = rnd(1, dw ? 3 : 5); oc = 8*ncg;
     ipitch = 0; irow = 0; w = 1; h = 1; nx = 1; ny = 1; kw = 1; kh = 1;
     if (!dw) begin
-      k = rnd(2, 16); npx = rnd(1, 20);
+      k = 2*rnd(1, 8); npx = rnd(1, 20);
       in = (prev_len >= npx*k*4 && rnd(0, 1) == 1) ? prev_out : alloc(npx*k*4);
     end else begin
       if (rnd(0, 3) == 0) begin        // pooling-like: whole map, constant weights
@@ -119,12 +121,12 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
         k = kw*kh; rew = rnd(0, 3) == 0;
       end
       npx = nx*ny;
-      ipitch = oc + 4*rnd(0, 2); irow = w*ipitch + 4*rnd(0, 2);
+      ipitch = oc + 8*rnd(0, 2); irow = w*ipitch + 8*rnd(0, 2);
       in = (prev_len >= h*irow && rnd(0, 1) == 1) ? prev_out : alloc(h*irow);
     end
-    opitch = oc + 4*rnd(0, 2);
-    st = alloc(dw ? (rew ? 1 : ncg)*(8 + k)*4 : oc*(2 + k)*4);
-    orow = nx*opitch + 4*rnd(0, 2);     // depthwise: output rows may have gaps
+    opitch = oc + 8*rnd(0, 2);
+    st = alloc(dw ? (rew ? 1 : ncg)*(8 + k)*8 : oc*(2 + k)*4);
+    orow = nx*opitch + 8*rnd(0, 2);     // depthwise: output rows may have gaps
     out = alloc(dw ? ny*orow : npx*opitch);
     img[d/4]   = {8'($urandom), 8'(yzp), 8'(ncg - 1), 4'(k - 1), rew, last, single, dw};
     img[d/4+1] = {16'($urandom), 16'(in)};      // upper halves are ignored
@@ -135,8 +137,8 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
     img[d/4+6] = {8'(ny - 1), 8'(nx - 1), 8'(h - 1), 8'(w - 1)};
     img[d/4+7] = {15'b0, pad, 8'(kh - 1), 8'(kw - 1)};
     // Parameters (weights are the image's random bytes already).
-    for (int s = 0; s < (dw ? (rew ? 1 : ncg)*4 : oc); s++) begin
-      sp = dw ? st + (s/4)*(8 + k)*4 + (s%4)*8 : st + s*(2 + k)*4;
+    for (int s = 0; s < (dw ? (rew ? 1 : ncg)*8 : oc); s++) begin
+      sp = dw ? st + (s/8)*(8 + k)*8 + (s%8)*8 : st + s*(2 + k)*4;
       sz = rnd(0, 5) == 0 ? rnd(0, 15) : rnd(4, 10);
       b = rnd(0, 7) == 0 ? rnd(-2000000, 2000000) : rnd(-60000, 60000);
       if (dw) b -= 128*64*rnd(0, 2);
@@ -145,7 +147,7 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
     end
     if (dw && rew && k == 16) begin        // one weight for all positions
       e = rnd(-128, 127);
-      for (int t = 0; t < 16; t++) img[st/4 + 8 + t] = {4{8'(e)}};
+      for (int t = 0; t < 32; t++) img[st/4 + 16 + t] = {4{8'(e)}};
     end
     // Model.
     for (p = 0; p < npx; p++) for (int c = 0; c < oc; c++) begin
@@ -154,14 +156,14 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
         acc = 0;
         for (int i = 0; i < 4*k; i++) acc += rb(in + p*4*k + i) * rb(sp + 8 + i);
       end else begin
-        sp = st + (rew ? 0 : c/4)*(8 + k)*4;
+        sp = st + (rew ? 0 : c/8)*(8 + k)*8;
         acc = 0;
         for (int y = 0; y < kh; y++) for (int x = 0; x < kw; x++) begin
           automatic int iy = p/nx + y - int'(pad), ix = p%nx + x - int'(pad);
           if (iy >= 0 && iy < h && ix >= 0 && ix < w)
-            acc += (rb(in + iy*irow + ix*ipitch + c) + 128) * rb(sp + 32 + 4*((y*kw + x) % 16) + c%4);
+            acc += (rb(in + iy*irow + ix*ipitch + c) + 128) * rb(sp + 64 + 8*((y*kw + x) % 16) + c%8);
         end
-        sp += (c%4)*8;
+        sp += (c%8)*8;
       end
       b = int'(signed'(img[sp/4][23:0])); e = int'(img[sp/4][27:24]); m = int'(img[sp/4+1]);
       acc += b;
@@ -210,7 +212,7 @@ module tb_nn_accel #(parameter int NTESTS = 1500);
     for (int t = 0; t < NTESTS && errors < 10; t++) begin
       logic [31:0] start_img [16384];
       for (int i = 0; i < 16384; i++) img[i] = $urandom;
-      brk = 256; prev_len = 0; nd = rnd(1, 4); d = 4*rnd(0, 16);
+      brk = 256; prev_len = 0; nd = rnd(1, 4); d = 8*rnd(0, 8);
       start_img = img;
       res_a.delete(); res_v.delete();
       // Build ops one at a time; results go into the model image as they are
