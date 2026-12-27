@@ -159,6 +159,18 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
     A second round of planning gave nothing more (13.40ns). The delays belong to one placement:
     after a new placement, plan again. No finished layout has used it yet.
 
+    The table's netlist had the fault of item 16 (a few gates of the bank decoder). The corrected one, newly
+    placed, is slower: 14.83ns with the tree, 14.13 with the plan, 13.86 after a second setup
+    repair (which needs hold repair again: -0.19ns in the fast corner). The core's fetch path to the
+    program SRAMs sets it; placements differ by up to 1ns there. Function: all 15,125
+    clock pins keep their gate and enable, and `run_accel_gls.sh` passes on the netlist with the tree.
+
+16. **Simulate the netlist right after synthesis** (`NETLIST=... bench/gls/run_accel_gls.sh`, about
+    8 minutes). OpenLane's Yosys 0.46 reads `~W'(x)` of a constant as `W'(x)`, without a warning (0.72 is right).
+    `sram_banks.sv` decoded its banks that way: with 16 SRAMs it only renumbered them, with 12 the
+    first 16KB of data memory had none, which no RTL simulation or timing check shows. Write
+    `W'(~x)`. If `c13` or later code has that pattern (`grep "~[A-Za-z0-9_]*'(" rtl/*.sv`), check it.
+
 **Clock gates and `-balance_levels`:** with clock gates in the design, the CTS step
 could balance levels across them. It added 2,312 buffers and 51uJ per inference
 (18% on top of the chip's energy) and gained nothing. It is off by default in

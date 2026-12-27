@@ -485,8 +485,11 @@ path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_
 
 - **One layout of the current RTL,** signed off at -40C as well and with 5% on-chip variation
   (`j3` had neither; it would need 14.40ns with both). With the new clock tree
-  (`docs/handoff_layout_flow.md`, item 15) the design is at 13.32ns there after placement,
+  (`docs/handoff_layout_flow.md`, item 15) the design is at 13.86ns there after placement,
   clock tree and repair, not yet routed.
+- **Verified on gates:** the netlist passes keyword spotting (4 inferences, 0 wrong) right after
+  synthesis and again with the clock tree in. The first try failed: OpenLane's Yosys misread the
+  data memory's bank decoder (item 16 there), since fixed.
 - **Prepare the first layer's patches while the accelerator already works on it**
   (software only): about 4,000 cycles, 5%.
 - **Lower supply:** ask ChipFoundry about `vccd1` below 1.62V (above).
