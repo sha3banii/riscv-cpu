@@ -11,6 +11,8 @@
 #       -c MAX_CAPACITANCE_CONSTRAINT=1.0 -c GRT_DESIGN_REPAIR_MAX_SLEW_PCT=0 -c GRT_DESIGN_REPAIR_MAX_CAP_PCT=0 \
 #       -c GRT_RESIZER_HOLD_SLACK_MARGIN=0.2 --to RiscvCpu.TimingPostGRT
 #   run_accel.sh --run-tag z --from OpenROAD.STAMidPNR-3 --with-initial-state <y's timingpostgrt> -c MAX_...=(as above)
+# The final layout (j3) had two more passes before z: setup and hold with the real limits
+# (y's options, without HOLD_ONLY, --from and --to RiscvCpu.TimingPostGRT), then y again.
 # CTS_BALANCE=1 evens out the clock levels across the clock gates: 2,300 more
 # buffers and 18% more chip energy for nothing (docs/nn_accel.md).
 # Needs asic/cf_sram/fetch.sh first. Wire load: asic/nn_accel/run.sh.

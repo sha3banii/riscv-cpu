@@ -100,6 +100,23 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
    swaps cells on the routed design and reroutes only their nets, about 10 minutes
    instead of an hour.
 
+**The second chip layout** (new core, 89.8MHz, `config_accel.json` as committed) needed more:
+
+5. **Repeat the repair after the hold pass:** setup and hold with the real limits, then
+   one more electrical and hold-only pass. Slow-corner estimate 88.5, 89.8, 91.1MHz.
+6. **Synthesis for area** (`SYNTH_STRATEGY` AREA 0), and a 10.4ns target.
+7. **Look at which net misses slew.** The last 23 pins were one clock net: a `clkbuf_8`
+   with 18 sinks, two of them SRAMs. A `clkbuf_16` fixed it.
+8. **Don't share registers between the core and a block with a different clock arrival:**
+   the hold delay cells for the block land in the core's path. Separate copies cost little.
+9. **Only the routed figure counts.** Estimate against routed: 84.4 to 87.0, 86.8 to 83.1,
+   91.0 to 89.8MHz.
+
+10. **Don't use `and2_0` for `ECO_SWAP`.** Next to a decap filler it broke a poly-contact
+    spacing rule (`npc.2`, 0.16um where 0.27um is needed), which only KLayout's rules showed, over
+    an hour later. A slower buffer (`clkbuf_1`, `buf_6`) fixed the hold paths instead. Rerun
+    KLayout after any swap.
+
 **Clock gates and `-balance_levels`:** with clock gates in the design, the CTS step
 could balance levels across them. It added 2,312 buffers and 51uJ per inference
 (18% on top of the chip's energy) and gained nothing. It is off by default in
@@ -112,5 +129,5 @@ is on when there are clock gates. `c9` has none.
 
 `docs/nn_accel.md`. New files `rtl/nn_accel.sv` and `rtl/nn_accel_port.sv`; the changes
 to `core_pipelined.sv` and `riscv_soc.sv` are behind `ACCEL`, default 0. For the ASIC
-define `NN_CLKGATE`. It is based on `7ad5432`; moving it onto the newest core waits
-for that core to be pushed.
+define `NN_CLKGATE`. This branch also has a faster core built without `c13`'s code
+(`docs/nn_accel.md`, "Layout with the faster core and sleep").

@@ -1,8 +1,9 @@
-# Neural-network accelerator (2026-12-25)
+# Neural-network accelerator (2026-12-26)
 
 An INT8 accelerator for the chip's keyword-spotting network, on the data
 memory's port: RTL, simulation, and sky130 layouts of the accelerator alone and
-of the whole user area with it (core `c9`, 80KB SRAM, accelerator).
+of the whole user area with it (80KB SRAM), first with core `c9`, then with a
+faster core that sleeps while the accelerator works (**`j3`, the final one**).
 
 ## Result
 
@@ -14,12 +15,14 @@ banks), RTL simulation, cycles from "input ready" to "12 outputs stored":
 | CPU, existing code (`bench/kws/kws.c`, -O2) | 37,428,582 | 427ms | 299ms | 1 |
 | CPU, same code at -O3 | 29,783,697 | 340ms | 238ms | 1.26 |
 | CPU, hand-tuned inner loops (new) | 19,178,790 | 219ms | 153ms | 1.95 |
-| **Accelerator** | **249,011** | **2.84ms** | **1.99ms** | **150** (77 against the tuned CPU code) |
+| Accelerator, core `c9` polling | 249,011 | 2.84ms | 1.99ms | 150 |
+| **Accelerator, new core asleep meanwhile** | **247,435** | **2.75ms** at 89.8MHz | **1.98ms** | **151** (78 against the tuned CPU code) |
 
-- 87.7MHz is guaranteed (slow corner) and 125MHz typical (the SRAMs' limit),
-  both from the whole-chip layout below. `runs/c9`, the same core without the
+- Final layout: **89.8MHz guaranteed** (slow corner), 125MHz typical (the SRAMs'
+  limit). With core `c9`: 87.7MHz. `runs/c9`, the same core without the
   accelerator, guarantees 71.5MHz.
-- **282µJ per inference** for the whole user area, typical, from the final layout.
+- **154µJ per inference** for the whole user area, typical, from the final layout
+  (282µJ with core `c9`, which polls instead of sleeping).
 - The unpushed PC version (`c13`, with 4-way INT8 dot-product instructions)
   takes 1,510,685 cycles, from that session's records: the accelerator needs
   **6.1 times fewer**.
@@ -142,6 +145,51 @@ What Magic reports on these layouts and why it is not an error:
 6 pins are over the 1.2ns slew that the repair aimed for, worst 1.37ns; the
 library allows 1.5ns.
 
+## Layout with the faster core and sleep (`j3`, final)
+
+Same floorplan, 20 SRAM macros, core at `eb44435`. All figures from the routed design:
+
+| | Core `c9` + accelerator (`d3`) | **New core + accelerator + sleep (`j3`)** |
+|---|---|---|
+| Guaranteed (slow corner) | 11.40ns, 87.7MHz | **11.13ns, 89.8MHz** |
+| Typical | 125MHz (SRAM limit) | **125MHz** (SRAM limit; logic alone 6.16ns) |
+| CoreMark/MHz | 2.29 | **2.63** |
+| CoreMark at the guaranteed clock | 201 | **236** |
+| Energy per inference (typical) | 282µJ | **154µJ** |
+| Worst hold, all corners (after 0.25ns uncertainty) | 0.035ns | **0.008ns** |
+| Pins over the library's slew limit (1.5ns) | 0 | **0** (54 over the 1.2ns aimed for, worst 1.43ns) |
+
+The core with sleep but without the other changes (`e4`, not signed off) gave
+87.0MHz and 170µJ.
+
+**What changed in the core** (each written from the ideas in `docs/design-notes.md`,
+without `c13`'s code; its INT8 dot-product instructions are left out, the
+accelerator does that work):
+
+- *Sleep:* with `ACCEL`, `WFI` stops fetch until the accelerator is done.
+- *Fewer cycles:* branch prediction at fetch, word loads one cycle earlier
+  (`LOAD_FMT_WB`), a 14-bit PC.
+- *Shorter paths:* split cycle counter, two-level SRAM bank decoder, a tree for
+  the byte-write masks, parallel tag compare, the fetch bank decoded for both
+  predictor outcomes, and registers of its own for the accelerator where it
+  shared them with the core (sharing drew hold delay cells into core paths).
+
+Sign-off, all on the final layout, with the same checks as `d3`:
+
+- **Function:** the final netlist runs keyword spotting over Wishbone from 3 random
+  power-up states, 4 inferences each, 0 wrong, 1,065,798 cycles as in RTL. Two
+  netlists with one altered gate both fail.
+- **SRAM supply contacts** on the real GDS: 6,300 checked, 0 findings (1,381 with
+  planted errors).
+- **Design rules:** KLayout 0; routing, antennas and power grid 0. Magic on the real
+  GDS: 0 outside the SRAMs, the same 168 `nwell.5a` reports inside them.
+- **LVS:** netgen "Circuits match uniquely", 0 differences; the fast check agrees
+  (803,555 cells, 68,533 nets).
+
+As with `d3`, OpenLane ends with an error: the overlaps on the SRAM abstract (above),
+and setup and slew at the slow corner against its targets of 10.4ns and 1.2ns.
+ChipFoundry's precheck was not run.
+
 ## Layout of the accelerator alone (sky130)
 
 `asic/nn_accel/`: OpenLane 2.3.10, target 10.5ns (met), clock gates included
@@ -252,6 +300,21 @@ layout `synth.sh`, `buffer.sh`, `sim.sh accel 100 50`, `power.sh accel` (`STA=`
 path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_accel/run.sh --run-tag x`, then
 `asic/nn_accel/power.sh asic/nn_accel/runs/x`.
 
+**With the new core and sleep** (`j3`): one inference, 249,771 cycles, outputs correct.
+
+| | `d3`, core polls | **`j3`, core sleeps** | Share |
+|---|---|---|---|
+| Logic gates | 97.9µJ | **51.3µJ** | 33% |
+| Clock tree | 59.5µJ | **36.3µJ** | 24% |
+| Flip-flops | 47.8µJ | **26.7µJ** | 17% |
+| Program SRAM | 39.0µJ | **1.7µJ** | 1% |
+| Data SRAM | 36.5µJ | **36.3µJ** | 24% |
+| Idle SRAM | 1.6µJ | **1.7µJ** | 1% |
+| **Total** | 282µJ | **154µJ** | |
+
+617pJ per cycle: 55mW at 89.8MHz, 77mW at 125MHz; 59pJ per multiply-accumulate,
+0.034 TOPS/W.
+
 ## Verification
 
 - **Random operations against a reference model** (`sim/run_nn_accel.sh`):
@@ -276,8 +339,14 @@ path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_
   With ACCEL=1 and the accelerator unused, the CPU-only program takes the same
   38,012,550 cycles (both checked on the first version; the core side has not
   changed since). The six `tb_core_pipelined_*` tests pass.
-- **Not run:** Sail co-simulation and the arch tests (Sail is not installed
-  here), and ChipFoundry's precheck.
+- **The new core** (no Sail run of it; `c9` at `7ad5432` is Sail-verified, and the
+  new core is compared with it):
+  - 60 of 60 random programs give the same register writes and stores as `7ad5432`;
+  - 60 of 60 random programs with `WFI` strewn in pass, and 24 of 24 with the clock gates;
+  - riscv-arch-test: 47 of 52 (39 of 44 I, 8 of 8 M) on the chip's configuration; the
+    5 failures are the word-crossing misaligned accesses left out by design;
+  - CoreMark's CRCs are correct.
+- **Not run:** ChipFoundry's precheck.
 
 ## Run
 
@@ -288,8 +357,5 @@ path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_
 
 ## Possible next steps
 
-- **The same layout on the newest core** (`c13`), once it is pushed.
-- **Sleep instead of polling:** the core spins for about 96% of the inference,
-  which is most of the 39.0µJ of program SRAM energy plus the core's own logic.
 - **Wider memory access** (two banks per cycle) is the way to a large further
   speed gain, since the single 32-bit port is now busy 95% of the time.
