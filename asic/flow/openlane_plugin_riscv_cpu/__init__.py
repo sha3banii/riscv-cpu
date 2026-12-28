@@ -122,6 +122,11 @@ class DetailedRoutingAntennaRepair(DetailedRouting):
     def get_script_path(self):
         return os.path.join(os.path.dirname(__file__), "drt_antenna.tcl")
 
+    def run(self, state_in, **kwargs):
+        kwargs, env = self.extract_env(kwargs)
+        env["ROUTED_EDITS_SCRIPT"] = os.path.join(os.path.dirname(__file__), "routed_edits.tcl")
+        return super().run(state_in, env=env, **kwargs)
+
 
 # --- Hold repair without setup repair --------------------------------------
 from openlane.steps.openroad import ResizerTimingPostGRT

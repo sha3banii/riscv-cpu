@@ -51,14 +51,54 @@ if { [info exists ::env(ECO_SWAP)] && $::env(ECO_SWAP) != "" } {
     }
 }
 
+# ROUTED_EDITS=<file>: a list of such changes, also moves and new buffers (routed_edits.tcl)
+if { [info exists ::env(ROUTED_EDITS)] && $::env(ROUTED_EDITS) != "" } {
+    source $::env(ROUTED_EDITS_SCRIPT)
+}
+
+# repair_antennas drops some of the guides that routed_edits.tcl added, in this round or an
+# earlier one, and detailed_route then stops (DRT-0218): keep them all and put them back.
+proc guide_list {net} {
+    set l {}
+    foreach g [$net getGuides] { set r [$g getBox]; lappend l [list [[$g getLayer] getName] [$r xMin] [$r yMin] [$r xMax] [$r yMax]] }
+    return $l
+}
+proc save_guides {} {
+    array unset ::kept
+    foreach net [[ord::get_db_block] getNets] { set l [guide_list $net]; if { [llength $l] } { set ::kept([$net getName]) $l } }
+}
+proc restore_guides {} {
+    set n 0
+    set tech [ord::get_db_tech]
+    foreach net [[ord::get_db_block] getNets] {
+        set name [$net getName]
+        if { ![info exists ::kept($name)] } { continue }
+        array unset now
+        foreach g [guide_list $net] { set now($g) 1 }
+        set k 0
+        foreach g $::kept($name) {
+            if { [info exists now($g)] } { continue }
+            set t [$tech findLayer [lindex $g 0]]
+            odb::dbGuide_create $net $t $t [odb::Rect r {*}[lrange $g 1 end]]
+            incr k
+        }
+        if { $k } { incr n }
+    }
+    puts "\[INFO\] guides put back on $n nets"
+}
+
 run_drt $min_layer $max_layer
+
+if { [info commands eco_place] != "" } { write_db $::env(STEP_DIR)/before_antenna_repair.odb }
 
 set diode_split [split $::env(DIODE_CELL) "/"]
 set iter 0
 while { [check_antennas] > 0 && $iter < $::env(DRT_ANTENNA_REPAIR_ITERS) } {
     incr iter
     puts "\[INFO\] Post-route antenna repair, round $iter"
+    save_guides
     repair_antennas "[lindex $diode_split 0]"
+    restore_guides
     run_drt $min_layer $max_layer
 }
 puts "\[INFO\] Antenna nets after post-route repair: [check_antennas]"

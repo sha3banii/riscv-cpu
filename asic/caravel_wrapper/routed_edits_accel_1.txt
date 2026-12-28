@@ -1,0 +1,119 @@
+clkswap clktree_601 clkdlybuf4s50_1
+clkswap clktree_642 clkdlybuf4s50_1
+clkswap clktree_694 clkdlybuf4s50_1
+clock _80565_ clktree_1056
+clock u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.u_rdata/_69_ clktree_716
+clock u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.u_rdata/_72_ clktree_716
+place _28565_ and2_4 598920
+place _28683_ and2_0 554300
+place _28727_ nor2_4 684480
+place _28776_ a21o_1 628820
+place _28841_ or2_0 643080
+place _28896_ inv_8 741980
+place _29502_ mux2_4 773260
+place _29523_ mux2_4 765900
+place _29535_ mux2_4 767740
+place _29576_ mux2_4 768200
+place _29680_ mux2_4 770500
+place _29684_ mux2_4 766360
+place _29702_ mux2_4 805000
+place _29711_ mux2_4 781080
+place _29749_ mux2_4 803620
+place _42573_ inv_1 853300
+place _42576_ a31o_2 757620
+place _42985_ or2_0 1039600
+place _43017_ and2_4 1069040
+place _43024_ or2_1 1050640
+place _43498_ mux2_2 765900
+place _43557_ and2_4 1032700
+place _43560_ o21a_4 1025340
+place _43668_ nor2_1 955880
+place _43669_ or2_0 952200
+place _43827_ a21o_2 955880
+place _43852_ and2_2 999120
+place _44491_ o221a_1 676660
+place _51738_ xnor2_1 952660
+place _51934_ or2_0 981640
+place _54218_ nor2_4 848240
+place _54228_ nor2_2 856980
+place _54229_ xnor2_1 858360
+place _54232_ and2b_4 868480
+place _54532_ and2b_4 976580
+place _54896_ xor2_1 878140
+place _57117_ or2_0 1291680
+place _57125_ or2_0 1300880
+place _57132_ xnor2_1 1296280
+place _57134_ or2_0 1303180
+place _57142_ or2_0 1306860
+place _57150_ xnor2_2 1306860
+place _57152_ nor2_2 1311460
+place _57159_ a21oi_1 1284320
+place _58046_ xor2_2 1274200
+place _58047_ xnor2_2 1274660
+place _78364_ dfxtp_2 776480
+place _78367_ dfxtp_2 765900
+place _78368_ dfxtp_4 765440
+place _78506_ dfxtp_1 705180
+place _79940_ dfxtp_1 1072260
+place _80096_ dfxtp_2 997740
+place _80100_ dfxtp_2 946680
+place fanout1001 buf_6 603520
+place fanout2177 buf_6 753020
+place fanout2279 buf_12 740140
+place fanout4666 buf_6 577300
+place fanout7175 buf_4 943460
+place fanout7176 buf_8 952200
+place fanout7622 buf_12 1173460
+place fanout8135 buf_6 573160
+place hold101 buf_2 1646340
+place hold105 buf_2 1607700
+place hold3191 buf_1 714840
+place hold5 buf_2 640320
+place hold671 buf_6 1498220
+place hold714 buf_1 814660
+place hold91 buf_1 763600
+place hold95 buf_2 801780
+place max_cap1023 buf_12 2097600
+place max_cap1120 buf_16 1863000
+place max_cap2280 buf_12 727260
+place max_cap415 buf_16 1671180
+place max_cap416 buf_12 1232800
+place max_cap417 buf_12 805460
+place max_cap71 buf_16 2299080
+place rebuffer154 buf_1 852840
+place rebuffer333 buf_6 748420
+place rebuffer456 buf_1 1211180
+place rebuffer461 buf_2 776940
+place split276 buf_6 766820
+place u_soc.u_core.gen_dmem_sram.g_accel.u_accel_port.u_accel.g_mulr[0].g_mul[4].u_mul.u_heap.g_lv[1].g_col[6].g_add.g_fa[0].g_f.u_fa.u_fa fa_2 1236020
+place u_soc.u_core.gen_dmem_sram.g_accel.u_accel_port.u_accel.g_mulr[0].g_mul[4].u_mul.u_heap.g_lv[3].g_col[6].g_add.g_fa[0].g_f.u_fa.u_fa fa_2 1245680
+place u_soc.u_core.gen_dmem_sram.g_accel.u_accel_port.u_accel.g_rq[0].g_row[3].g_l.u_m.g_b[12].u_m mux4_4 1791240
+place u_soc.u_core.u_execute.g_fwd_dup.u_fwd_a_agu/_00_ a221o_1 690000
+place u_soc.u_core.u_imem.g_instr_sram.u_banks.g_ext.g_cs[1].u_buf.g_big.u_buf buf_16 1244760
+place wire1022 buf_12 2315640
+place wire1024 buf_16 1730520
+place wire1025 buf_16 1360680
+place wire1026 buf_12 988080
+place wire103 buf_16 1883700
+place wire112 buf_16 1873580
+place wire1459 buf_6 791660
+place wire4497 buf_12 1183580
+place wire4498 buf_12 1183120
+place wire4499 buf_12 1183120
+place wire661 buf_4 482540
+place wire662 buf_6 546480
+place wire663 buf_4 611800
+place wire664 buf_6 671140
+place wire667 buf_4 583740
+place wire668 buf_6 659180
+place wire669 buf_2 735540
+place wire760 buf_16 1681760
+place wire7657 buf_16 1193240
+place wire930 buf_12 1181280
+bufat _44549_/X buf_16 778780 380800 R0
+bufat _40972_/X buf_12 600300 775200 MX
+bufat _42826_/X buf_12 736460 851360 MX
+bufat _42835_/X buf_12 663780 772480 R0
+bufat _49569_/X buf_12 540040 413440 R0
+bufat rebuffer226/X buf_8 669760 911200 MX
+bufat wire1459/X buf_16 1202440 1498720 MX
