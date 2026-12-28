@@ -141,3 +141,12 @@ chip's present memories** (16KB + 64KB of CF_SRAM, 2026-12-22):
 - keyword spotting: 4 inferences, all 48 outputs equal to TFLite's;
 - the SRAM model against ChipFoundry's own: 26,275 random reads and 27,309
   masked writes, no difference.
+
+**With the accelerator, in the whole Caravel chip** (2026-12-28, `bench/caravel/run_caravel_test.sh kws`): Caravel's RTL,
+its management core running our firmware, which loads the keyword-spotting program and network into our memories over
+Wishbone, checks them, starts our core and prints the result over the UART. **Result pending:** the program loads and verifies; the run on the final RTL has not finished yet.
+RTL, no delays; the accelerator's arithmetic in its plain form (`NN_FAST_SIM`), which the unit test compares with the same model as the
+gate-like one. `soc_smoke`, on the design without the accelerator, passed on the RTL of layout `y3`; its rerun on the present RTL is pending.
+
+Without Docker: `NATIVE=1` uses Icarus Verilog 12 on this machine (settings at the top of the script). The keyword-spotting
+run takes about an hour, nearly all of it for loading and for the slow UART.
