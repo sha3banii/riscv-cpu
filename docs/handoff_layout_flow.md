@@ -157,7 +157,7 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
 
     Hold is met before routing at the four corners checked, by 0.05ns or more after the uncertainty.
     A second round of planning gave nothing more (13.40ns). The delays belong to one placement:
-    after a new placement, plan again. No finished layout has used it yet.
+    after a new placement, plan again. The final layout of the 64-multiplier chip uses it (item 21).
 
     The table's netlist had the fault of item 16 (a few gates of the bank decoder). The corrected one, newly
     placed, is slower: 14.83ns with the tree, 14.13 with the plan, 13.86 after a second setup
@@ -177,7 +177,7 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
     routing took 47% more wire than the placement: 14.1ns before routing became 18.5ns after it, and repair
     couldn't win it back. `gen_placement.py accel` (upper row 360um higher, all program SRAMs at the
     bottom) and 60% density instead of 40%: 9.0 to 7.6m of wire, 14.2ns after repair, with 54 pins
-    over 1.5ns slew left. `clock_plan.sh` now plans on the global route too.
+    over 1.5ns slew left (the last ones went with item 21). `clock_plan.sh` now plans on the global route too.
 
 18. **Bound the antenna repair before routing.** 25 iterations at a 50% margin inserted 26,000 diodes,
     then hung rerouting a few nets. 4 at 10% (`config_accel.json`) insert 8,200 and leave 13 pins or fewer to the
@@ -196,6 +196,38 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
 20. **Last nanosecond: small edits, then route again (35 minutes).** `LAYOUT_EDITS=<file>`
     (`layout_edits.tcl`): move a register's clock pin up its own branch, a buffer after an overloaded output,
     another gate size. Registers that start the longest paths often have spare time before them.
+
+    Superseded by item 21 where a routed layout exists: every new global route moves all wires, and two
+    of these rounds from nearly the same netlist were estimated 1.2ns apart (13.83 and 15.03ns).
+
+21. **Repair the routed layout itself, and route only what changed** (`asic/flow/routed_eco.sh`, then
+    `ROUTED_EDITS=<file> run_accel.sh --from RiscvCpu.DetailedRoutingAntennaRepair`; the usage is in the
+    script). On the extracted wires it exchanges cells on the slow paths in place, in the cold slow and the
+    fast corner at once: delay cells that hold repair left on slow paths (1.5ns each), sizes that fit
+    the free sites, delays in the clock tree. New buffers, split nets and clock taps are given by hand. 10 minutes of
+    search and 15 of routing per round, and what isn't touched stays:
+
+    | -40C, 1.60V, 5% allowance | Nets routed again | Shortest cycle | Slew and load misses |
+    |---|---|---|---|
+    | Routed as usual | all | 14.37ns | 45 |
+    | Round 1, 119 edits | 278 | 14.07ns | 6 |
+    | Round 2, 58 edits | 130 | 14.09ns | 0 |
+    | Round 3, 17 edits | 50 | **13.95ns** | 0 |
+
+    - It never uses the cells in the PDK's `drc_exclude.cells` (`and2_0`, `or2_0`, `buf_16`, `mux4_4`, ...).
+      Round 1 did not know the list; round 2 replaced them. `ECO_SWAP` and `LAYOUT_EDITS` don't check it.
+    - OpenROAD's `repair_antennas` drops route guides of edited nets, and the router then stops with
+      `DRT-0218`. `drt_antenna.tcl` puts them back.
+
+22. **Check the neighbours right after routing** (`asic/flow/check_neighbours.py <def> <cell LEF>`, 2 seconds). A tie
+    cell (`conb_1`) against the left edge of an `and3_1`, and a few other pairs, break the poly-contact rule `npc.2`;
+    neither placer nor router knows, and KLayout says so only after export. The list
+    (`npc_neighbours.txt`) is computed from the cells. On our layouts it found what KLayout found: 2 and 0.
+    `flip <cell>` in the edits file fixes one. This is also what item 10 was about.
+
+23. **Check the power grid with real supply points.** OpenLane's IR drop report assumes the supply comes in all
+    over the top metal and showed 0.06%. With four points on the edge ring and twice the measured power it is
+    28mV on each rail (3.2% together).
 
 **Clock gates and `-balance_levels`:** with clock gates in the design, the CTS step
 could balance levels across them. It added 2,312 buffers and 51uJ per inference
