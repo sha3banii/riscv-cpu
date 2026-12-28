@@ -5,10 +5,61 @@ memory's port: RTL, simulation, and sky130 layouts of the accelerator alone and
 of the whole user area with it (80KB SRAM), first with core `c9`, then with a
 faster core that sleeps while the accelerator works (**`j3`**).
 
-**The current version has 64 multipliers and a 64-bit memory connection** (2026-12-27), and since
-2026-12-28 a complete layout (**`y3`**, next section): 3 times faster than `j3` on slightly less
+**The RTL has moved on since the last layout:** the same 64 multipliers now take 26% fewer cycles
+("Using the multipliers better", next section). No layout of that version yet.
+
+**The laid-out version has 64 multipliers and a 64-bit memory connection** (2026-12-27), and since
+2026-12-28 a complete layout (**`y3`**, below): 3 times faster than `j3` on slightly less
 area, with 38% less energy per inference. "Result" and the later layout and power sections are about
 the 16-multiplier version.
+
+## Using the multipliers better (2026-12-28, after `y3`; no layout yet)
+
+The 64 multipliers of `y3` do work in half of the cycles. Counted in simulation, 2,619,968
+multiplications in one inference are 40,937 cycles of all 64; it takes 82,564. Where the accelerator's
+74,169 busy cycles went, besides multiplying: writing results 9,003, reading parameters 5,456, loading
+the operand buffer 5,021, waiting for a requantizer 4,192. The core prepared patches and did the softmax
+in another 8,500, with the accelerator idle.
+
+Cycles per inference after each step (mean of the same two inputs), nothing wrong at any step:
+
+| Step | Cycles |
+|---|---|
+| `y3` | 83,720 |
+| Software: the core lays out the first layer's patches while the accelerator already works on them; faster softmax | 78,382 |
+| Second memory port: results and parameters go to another pair of SRAMs than the weights, in the same cycle | 73,446 |
+| Linker script that puts weights, inputs and outputs of each layer in different pairs | 70,215 |
+| Four requantizers instead of two | 61,557 |
+| Accelerator started 4 input rows earlier | **61,317** |
+
+| Mean of 60 inputs | `y3` | **Now** | |
+|---|---|---|---|
+| Cycles per inference | 82,564 | **60,855** | **1.36x faster at the same clock** |
+| Outputs wrong | 0 of 720 | **0 of 720** | |
+| Multipliers at work, whole inference | 50% | **67%** | |
+| Accelerator alone, synthesized | 0.598mm² | 0.680mm² | +14% |
+| Chip logic, synthesized (`soc_sta.sh`) | 0.834mm² | 0.927mm² | +11% |
+| Logic and SRAMs | 2.73mm² | 2.83mm² | +3.4% |
+| **Speed per area**, logic and SRAMs | 1 | **1.31** | |
+| Speed per area, accelerator alone | 1 | 1.19 | |
+| Slow corner before layout, 1.60V, 100C | 10.69ns | 10.81ns | |
+| Energy per inference before layout, typical, 1.80V | 62.1µJ | **57.7µJ** | 7% less |
+| Power at the same clock | 1 | 1.28 | the work is done in less time |
+
+- **The clock should not suffer, but only a layout will tell.** The 10.81ns path is an adder in the core that did not change;
+  synthesis happened to build it from smaller cells this time. The paths that did change, into the SRAMs,
+  are at 8.3ns (`y3`'s RTL: 8.7ns); the write masks went from 6.8 to 7.2ns, the write enables from 3.3 to 5.2ns.
+- **The four requantizers were weighed on their own:** 12% fewer cycles (1.14x faster) for 13% more accelerator area, 3% of
+  logic and SRAMs. So a gain for the chip, about even for the accelerator alone.
+- **Where the multipliers are still idle:** pointwise layers use 87% of them, the first convolution 69%,
+  depthwise 29%. In depthwise, 48 at most have work (3x3 kernel), and 8 results
+  come out for every few cycles of it. More would need more hardware for a fifth of the time.
+- **The program and the netlist must match.** The descriptor has a separate parameter address now, so the
+  programs from before do not run on this version, and today's do not run on `y3`.
+- **A timing assumption in software:** the core lays out patches at a fixed lead on the accelerator, without
+  checking. The testbench checks every word: none read too early, the closest 115 cycles after it was written.
+  The core and the accelerator share one clock and neither waits for anything else, so this margin is
+  the same on the chip.
 
 ## Layout with 64 multipliers (`y3`, final)
 
@@ -183,7 +234,7 @@ at a time, using 4 of the 16 multipliers.
  loader ──┐              │
           ├─ second leg ─┘   used when the core makes no access
  nn_accel ┘
-   sequencer ─ 512-byte operand buffer ─ 8x8 multipliers ─ 64 accumulators ─ 2 requantizers
+   sequencer ─ 512-byte operand buffer ─ 8x8 multipliers ─ 64 accumulators ─ 4 requantizers
 ```
 
 Files: `rtl/nn_accel.sv` (the accelerator; its header defines the descriptor
@@ -193,7 +244,8 @@ and weight-stream formats), `rtl/nn_accel_port.sv` (the port sharing).
   has priority and never waits.
 - **8 bytes per access.** The 12 data SRAMs form 6 pairs, and consecutive words
   alternate between the two SRAMs of a pair (`WIDE` in `sram_banks`, on with `ACCEL`).
-  The accelerator reads both at once; the core still reads one word. Programs do
+  The accelerator reads both at once, and in the same cycle can write results or read
+  parameters in another pair (second port); the core still reads one word. Programs do
   not see the difference, but testbenches that look into the SRAMs do.
 - **No logic is added to the core's address and data paths.** `dmem_banked`
   already had a second multiplexer leg for the loader, idle while the core
@@ -208,7 +260,7 @@ and weight-stream formats), `rtl/nn_accel_port.sv` (the port sharing).
     Each access serves every one of those pixels whose window covers it, so
     up to 48 multipliers are busy with a 3x3 kernel. It also does the average
     pool.
-- **Requantization** is TFLite's, both rounding variants, two results per cycle.
+- **Requantization** is TFLite's, both rounding variants, four results per cycle.
 - **It runs the whole network from one store.** The program writes
   `0xACCE0000 | descriptor address` to data address `0xFFBC` and sleeps or polls until
   that word reads 0. The accelerator reads its 11 descriptors itself.
@@ -534,6 +586,4 @@ path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_
 
 - **Ask ChipFoundry** whether they accept Magic's reports inside their SRAM ("ChipFoundry's
   precheck" below `j3`).
-- **Prepare the first layer's patches while the accelerator already works on it**
-  (software only): about 4,000 cycles, 5%.
 - **Lower supply:** ask ChipFoundry about `vccd1` below 1.62V (above).

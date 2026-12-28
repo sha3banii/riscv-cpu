@@ -4672,3 +4672,18 @@ timing step leaves out wires (item 19), and its Yosys misreads `~W'(x)` (item 16
 
 **Open before a tapeout:** as on 2026-12-22 (SRAM gate areas, Magic reports inside the SRAM), and whether
 ChipFoundry's harness can supply less than 1.62V. Nothing has been submitted.
+
+## 2026-12-28 (later) — FPGA build, whole-chip test, and better use of the multipliers
+
+Asked for by the user: the accelerator design compiling for the Arty A7-35T and meeting timing (no board test), keyword
+spotting simulated on the whole Caravel chip, and more work out of the 64 multipliers. No new full layout yet.
+
+- **Measure first.** The multipliers were idle half the time, and mostly for small reasons: results, parameters and
+  inputs shared one memory port with the weights, two requantizers could not keep up with the depthwise layers, and
+  the core prepared the input before the accelerator started. Each was fixed and measured on its own (`docs/nn_accel.md`).
+- **Rejected:** more depthwise multipliers' worth of hardware; those layers now take a fifth of the time.
+- **FPGA:** the ASIC's leaf cells (adder trees, latches, SRAMs) are swapped for DSP blocks, carry chains and block
+  RAM under `NN_FPGA`; everything above them is the same source. DSP blocks are 93% used, so anything with more
+  multipliers needs two INT8 multiplications per DSP block, or a larger board (`fpga/README.md`).
+- **Caravel's simulation now also runs without Docker** (`NATIVE=1`, `docs/caravel_soc.md`).
+- `vivado_synth.tcl` had been broken since the accelerator was merged (quotes, missing files). Repaired, not run: no Vivado here.

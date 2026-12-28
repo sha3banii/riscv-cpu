@@ -349,3 +349,12 @@ Area:           logic 1.12mm², SRAMs 1.90mm².
 Correctness:    220 random programs (three configurations) write the same registers and memory as the Sail-verified core of c9; riscv-arch-test 39/44 I (by design) and 8/8 M; accelerator against its model on 12,000 random operations; keyword spotting bit-exact in RTL and on the final gates.
 Signoff:        LVS (fast_lvs), route DRC, antenna 0; hold met and 0 slew/load violations at SS (-40C, 100C), TT, FF; KLayout device layers 0; Magic 134 reports, all inside the vendor's SRAMs. ChipFoundry's precheck 15/15 (KLayout's metal rules and netgen LVS included).
 Notes:          docs/nn_accel.md; docs/handoff_layout_flow.md; design-notes.md 2026-12-28.
+
+## Update: accelerator 26% fewer cycles; FPGA build of the accelerator design — 2026-12-28
+Keyword spotting: **60,855 cycles per inference** (mean of 60 inputs, 0 of 720 outputs wrong), was 82,564 with the same 64 multipliers. Multipliers at work 67% of the time, was 50%.
+Area:           synthesis only, no layout yet: chip logic +11%, logic and SRAMs +3.4%. Speed per area at the same clock 1.31x.
+Energy:         57.7µJ per inference before layout, was 62.1µJ by the same estimate (7% less; the laid-out version came to 96µJ with its real wires).
+CoreMark/MHz:   2.45, unchanged (407,601 cycles).
+FPGA (Arty A7-35T, `fpga_top_kws`, Yosys + nextpnr): **75MHz met** (reaches 78.9MHz), 12,009 LUTs / 6,791 FFs / 84 DSP48 / 16 BRAM. 0.81ms per inference. Not signed off in Vivado and not run on a board.
+Correctness:    accelerator against its model on 4,044 random operations, and again as FPGA, clock-gated, fast and two-cycle-path variants; 90 random programs identical to the previous core; 45 with sleep; CoreMark over Wishbone.
+Notes:          docs/nn_accel.md, fpga/README.md; design-notes.md 2026-12-28.
