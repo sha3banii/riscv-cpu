@@ -5,12 +5,55 @@ memory's port: RTL, simulation, and sky130 layouts of the accelerator alone and
 of the whole user area with it (80KB SRAM), first with core `c9`, then with a
 faster core that sleeps while the accelerator works (**`j3`**).
 
-**The RTL has moved on since `j3`** (2026-12-27): 64 multipliers and a 64-bit memory
-connection, 3.0 times faster, on less area. That version has no layout yet; one will follow once all
-planned changes are in. The next section is about it. "Result" and the layout and power
-sections further down are about the 16-multiplier version that was laid out.
+**The current version has 64 multipliers and a 64-bit memory connection** (2026-12-27), and since
+2026-12-28 a complete layout (**`y3`**, next section): 3 times faster than `j3` on slightly less
+area, with 38% less energy per inference. "Result" and the later layout and power sections are about
+the 16-multiplier version.
 
-## Current RTL: 64 multipliers, 64-bit memory connection
+## Layout with 64 multipliers (`y3`, final)
+
+Everything from the routed design with its extracted wires. Both layouts timed by the same rules:
+5% variation allowance, 0.25ns clock uncertainty, OpenSTA 3.2 (`asic/flow/signoff_sta.sh`).
+
+| | 16 multipliers (`j3`) | **64 multipliers (`y3`)** | |
+|---|---|---|---|
+| Cycles per inference, mean of 60 inputs | 247,435 | **82,564** | 3.0x fewer |
+| Shortest cycle, slow, 1.60V, -40C | 14.40ns | **13.95ns (71.7MHz)** | |
+| Shortest cycle, slow, 1.60V, 100C | 12.15ns | **12.16ns (82.2MHz)** | |
+| Shortest cycle, typical, 1.80V, 25C | | **under 8.0ns: 125MHz, the SRAM's limit** | |
+| Hold, worst of the four corners | fails, -0.97ns | **passes, +0.016ns** | |
+| Logic area (without fill and taps) | 0.70mm² | **1.12mm²** | |
+| SRAMs | 2.38mm² (20) | **1.90mm² (16)** | |
+| Logic and SRAMs | 3.08mm² | **3.03mm²** | |
+| **Speed per area** (same clock) | 1 | **3.05** | |
+| **Energy per inference**, typical, 1.80V | 154µJ | **96µJ** | 38% less |
+| Time per inference at 71.7MHz | 3.45ms | **1.15ms** | |
+| Power while computing at 71.5MHz | | 80mW | |
+
+- The energy is of one simulated inference on the final netlist and wires, 85,320 cycles with its
+  start and end; 1,125pJ per cycle. Data path logic 39%, SRAMs 25%, registers 19%, clock 17%.
+- `j3` passes hold under the rules it was signed off with (no variation allowance, not at -40C).
+- 13.95ns at -40C needed three rounds of edits on the routed layout
+  (`docs/handoff_layout_flow.md`, item 21; the edits are `asic/caravel_wrapper/routed_edits_accel_*.txt`).
+  The first routing gave 14.37ns.
+
+Checks on the final layout:
+
+| Check | Result |
+|---|---|
+| Final netlist runs keyword spotting, 3 random power-up states, 4 inferences each | 0 wrong, 407,994 cycles as in RTL |
+| The same with one altered gate, twice | both fail, as they must |
+| Slew and load limits, 4 corners | 0 violations |
+| Routing, antennas | 0 violations |
+| Layout against netlist (`fast_lvs.py`) | match: 857,885 cells, 101,500 nets |
+| SRAM supply contacts on the real GDS | 5,040 checked, 0 findings (1,105 with planted errors) |
+| KLayout, device layers | 0 violations |
+| KLayout, metal layers | running |
+| Magic, all rules | running |
+| Supply drop, four supply points on the ring, 178mW | 28mV on each rail |
+| ChipFoundry's precheck, run locally, nothing submitted | running |
+
+## The 64-multiplier RTL, and its estimates before layout
 
 | | `j3` (laid out) | 64 multipliers, first version | **Leaner, 48KB data memory** |
 |---|---|---|---|
@@ -46,10 +89,9 @@ sections further down are about the 16-multiplier version that was laid out.
 - **Not done: half the depthwise hardware.** From the measured areas it would save about 12%
   of the accelerator and cost about 11% more cycles: nothing per accelerator area, a loss
   for the whole chip.
-- **Energy after layout** will be higher than the estimate: `j3` came out at 154µJ. Scaling the
-  logic by the same factor (1.9) and leaving the SRAMs as they are gives about 95µJ.
+- **Energy after layout** is 96µJ, against 61µJ estimated before it (`j3`: 154 against 101).
 - **Power goes up** although energy goes down: the work is done in a third of the time (719pJ
-  per cycle against 403 in the estimates). The power grid needs a check at the next layout.
+  per cycle against 403 in the estimates).
 - **Two-cycle paths:** the operation's settings, the parameters and the operand latches
   are first used at least two cycles after they change, and the constraints say so. Simulating with
   garbage in the first of those cycles (`NN_SLOW_CHECK`) gives the same results on the random
@@ -486,13 +528,8 @@ path to OpenSTA), after it `chip_power.sh <run>`. Layout: `PDK_ROOT=... asic/nn_
 
 ## Next steps
 
-- **One layout of the current RTL,** signed off at -40C as well and with 5% on-chip variation
-  (`j3` had neither; it would need 14.40ns with both). With the new clock tree
-  (`docs/handoff_layout_flow.md`, item 15) the design is at 13.86ns there after placement,
-  clock tree and repair, not yet routed.
-- **Verified on gates:** the netlist passes keyword spotting (4 inferences, 0 wrong) right after
-  synthesis and again with the clock tree in. The first try failed: OpenLane's Yosys misread the
-  data memory's bank decoder (item 16 there), since fixed.
+- **Ask ChipFoundry** whether they accept Magic's reports inside their SRAM ("ChipFoundry's
+  precheck" below `j3`).
 - **Prepare the first layer's patches while the accelerator already works on it**
   (software only): about 4,000 cycles, 5%.
 - **Lower supply:** ask ChipFoundry about `vccd1` below 1.62V (above).
