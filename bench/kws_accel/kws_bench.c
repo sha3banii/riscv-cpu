@@ -198,7 +198,7 @@ static void infer(const int8_t *x, int8_t *y) {
             for (int i = 0; i < 40; i++) sum += c1_w[c * 40 + i];
             c1_bf[c] = c1_b[c] - C1_XZP * sum;
         }
-    conv1_patches(x, buf_b);
+    conv1_patches(x, buf_b, -4, 54);
     MARK(1);
     int8_t *o = a;
     for (int p = 0; p < NPIX; p++)
