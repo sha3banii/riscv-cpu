@@ -12,7 +12,11 @@ set_propagated_clock [all_clocks]
 set ::env(LAYERS_RC) $::env(RC)
 set ::tech [[ord::get_db] getTech]
 source $::env(SCRIPTS_DIR)/openroad/common/set_rc.tcl
-estimate_parasitics -placement
+if { [info exists ::env(ROUTED)] && $::env(ROUTED) == 1 } {
+    set ::env(STEP_DIR) /tmp
+    source $::env(SCRIPTS_DIR)/openroad/common/grt.tcl
+    estimate_parasitics -global_routing
+} else { estimate_parasitics -placement }
 set ck [get_clocks user_clock2]
 set T [get_property $ck period]
 proc wp {} { global ck; lindex [find_timing_paths -path_delay max -group_count 1 -from $ck -to $ck] 0 }

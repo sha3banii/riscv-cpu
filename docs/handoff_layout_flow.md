@@ -171,6 +171,18 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
     first 16KB of data memory had none, which no RTL simulation or timing check shows. Write
     `W'(~x)`. If `c13` or later code has that pattern (`grep "~[A-Za-z0-9_]*'(" rtl/*.sv`), check it.
 
+17. **Compare global routing's wire length with the placement's** ("Total wirelength" in the
+    globalrouting log, `route__wirelength__estimated`). With the SRAM rows where `j3` had them the
+    64-multiplier accelerator didn't fit between them, a third of the logic went above the upper row, and
+    routing took 47% more wire than the placement: 14.1ns before routing became 18.5ns after it, and repair
+    couldn't win it back. `gen_placement.py accel` (upper row 360um higher, all program SRAMs at the
+    bottom) and 60% density instead of 40%: 9.0 to 7.6m of wire, 14.2ns after repair, no
+    slew violations left. `clock_plan.sh` now plans on the global route too.
+
+18. **Bound the antenna repair before routing.** 25 iterations at a 50% margin inserted 26,000 diodes,
+    then hung rerouting a few nets. 4 at 10% (`config_accel.json`) insert 8,200 and leave 13 pins or fewer to the
+    repair after routing.
+
 **Clock gates and `-balance_levels`:** with clock gates in the design, the CTS step
 could balance levels across them. It added 2,312 buffers and 51uJ per inference
 (18% on top of the chip's energy) and gained nothing. It is off by default in

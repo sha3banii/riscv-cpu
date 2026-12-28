@@ -46,7 +46,9 @@
         2920,
         3520
     ],
-    "PL_TARGET_DENSITY_PCT": 40,
+    "PL_TARGET_DENSITY_PCT": 60,
+    "GRT_ANTENNA_ITERS": 4,
+    "GRT_ANTENNA_MARGIN": 10,
     "PL_TIME_DRIVEN": true,
     "PL_ROUTABILITY_DRIVEN": true,
     "MACRO_PLACEMENT_CFG": "dir::macro_placement_accel.cfg",
