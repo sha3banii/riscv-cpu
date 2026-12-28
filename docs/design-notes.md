@@ -4647,3 +4647,28 @@ OpenLane still exits with an error on this run: it counts setup at the 6ns layou
 **Open before a tapeout:** ChipFoundry's real SRAM gate areas; their confirmation of the macro's Magic DRC reports; gate-level simulation covers function only (no delays).
 
 `asic/core_sram/config.json` (the old core-only OpenRAM layout) no longer matches the RTL and is kept for reference only.
+
+## 2026-12-28 — ML accelerator and faster core adopted on master
+
+Decided with the user: the accelerator branch becomes the main line. The PC's unpushed work (layout `c13`,
+INT8 dot-product instructions in the core) will be rebased onto it later.
+
+**What it is.** A memory-mapped INT8 accelerator for the keyword-spotting network, on the data memory's port, not
+custom instructions: the core writes a list of descriptors, starts it with a store, and sleeps (`WFI`) until it is done. 64
+multipliers in an 8x8 array, a 64-bit memory connection, requantizers. This replaces steps 1 to 3 of the
+original plan (`CUSTOM.MAC`, SIMD, 4x4 systolic array) for this network. Why, and every figure: `docs/nn_accel.md`.
+
+**Decisions on the way:**
+- *Gains must be relative.* The first 64-multiplier version took three times the area for three times the speed. The
+  one kept does the same work with 26% less accelerator area and 48KB of data memory instead of 64KB (keyword spotting
+  uses 44KB): 3.05 times the speed of the 16-multiplier layout `j3` per area, 38% less energy.
+- *Timing is judged at -40C too, with 5% on-chip variation.* The cold slow corner is the slowest in sky130. `c9` was
+  never checked there.
+- *One full layout, after all changes were in.* The last nanosecond came from edits on the routed layout.
+- *Lower supply voltage* would save more energy, but needs ChipFoundry's confirmation.
+
+**Flow changes** that other layouts should use are in `docs/handoff_layout_flow.md`. The most important: OpenLane's
+timing step leaves out wires (item 19), and its Yosys misreads `~W'(x)` (item 16).
+
+**Open before a tapeout:** as on 2026-12-22 (SRAM gate areas, Magic reports inside the SRAM), and whether
+ChipFoundry's harness can supply less than 1.62V. Nothing has been submitted.

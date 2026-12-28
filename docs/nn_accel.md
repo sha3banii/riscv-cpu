@@ -48,8 +48,8 @@ Checks on the final layout:
 | Layout against netlist (`fast_lvs.py`) | match: 857,885 cells, 101,500 nets |
 | SRAM supply contacts on the real GDS | 5,040 checked, 0 findings (1,105 with planted errors) |
 | KLayout, device layers | 0 violations |
-| KLayout, metal layers | running |
-| Magic, all rules | running |
+| KLayout, metal layers | 0 on `y2`, 17 small edits earlier; on `y3` running with the precheck |
+| Magic, all rules | 134 `nwell.5a`, all inside the vendor's SRAMs, 0 outside |
 | Supply drop, four supply points on the ring, 178mW | 28mV on each rail |
 | ChipFoundry's precheck, run locally, nothing submitted | running |
 
@@ -96,7 +96,7 @@ Checks on the final layout:
   are first used at least two cycles after they change, and the constraints say so. Simulating with
   garbage in the first of those cycles (`NN_SLOW_CHECK`) gives the same results on the random
   operations and on 60 inputs; one cycle more of garbage fails.
-- The core is unchanged: CoreMark/MHz 2.63, same cycles on every random program.
+- The core is unchanged: CoreMark/MHz 2.63 (-O3; 2.45 with -O2), same cycles on every random program.
 
 ### Lower supply voltage
 
@@ -279,7 +279,7 @@ Same floorplan, 20 SRAM macros, core at `eb44435`. All figures from the routed d
 |---|---|---|
 | Guaranteed (slow corner) | 11.40ns, 87.7MHz | **11.13ns, 89.8MHz** |
 | Typical | 125MHz (SRAM limit) | **125MHz** (SRAM limit; logic alone 6.16ns) |
-| CoreMark/MHz | 2.29 | **2.63** |
+| CoreMark/MHz (-O3) | 2.29 | **2.63** |
 | CoreMark at the guaranteed clock | 201 | **236** |
 | Energy per inference (typical) | 282µJ | **154µJ** |
 | Worst hold, all corners (after 0.25ns uncertainty) | 0.035ns | **0.008ns** |

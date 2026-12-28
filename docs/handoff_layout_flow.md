@@ -1,12 +1,8 @@
 # Handoff: layout flow findings for the full chip (2026-12-26)
 
 From the cloud session that built the accelerator, for whoever runs the next
-full-chip layout. Everything is on branch `claude/hopeful-brahmagupta-cfgzom`.
-Nothing here needs a merge; to read or take single files:
-
-    git fetch origin claude/hopeful-brahmagupta-cfgzom
-    git show FETCH_HEAD:docs/handoff_layout_flow.md
-    git checkout FETCH_HEAD -- asic/flow/early_sta.sh asic/flow/early_sta.tcl asic/flow/fast_lvs.py asic/flow/fast_lvs_test.py
+full-chip layout. On `master` since 2026-12-28, with everything it describes.
+Unpushed work elsewhere (`c13`) is to be rebased onto `master`.
 
 ## 1. OpenROAD assumes half the real wire load
 

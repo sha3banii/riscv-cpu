@@ -338,3 +338,14 @@ CoreMark/s:     ≈267 typical / ≈153 guaranteed.
 Area:           standard cells 0.494mm², SRAMs 2.380mm², in a 10.28mm² user area.
 Signoff:        LVS, KLayout DRC, route DRC, antenna, power grid 0; hold met and 0 slew/load violations at TT/SS/FF; ChipFoundry precheck 14/14. Magic DRC reports only inside the vendor's SRAM (same as the macro alone).
 Notes:          Antenna uses assumed SRAM gate areas (the vendor gives none). design-notes.md 2026-12-22.
+
+## Milestone: ML accelerator (64 INT8 multipliers) and faster core, full-chip layout — 2026-12-28
+Layout:         asic/caravel_wrapper runs/y3: RV32IM core, 16KB instruction + 48KB data memory (16 x CF_SRAM_1024x32) and the accelerator of docs/nn_accel.md, in Caravel's user area. An intermediate layout with 16 multipliers (j3) is described there too.
+Keyword spotting: **82,564 cycles per inference** (mean of 60 inputs, 0 outputs wrong); 37.4M in software on c9. 1.15ms at 71.7MHz.
+CoreMark/MHz:   **2.45** (407,601 cycles from reset release to done, -O2, as in the entries above; was 2.14): branch prediction at fetch, loads one cycle earlier. With -O3 2.63, was 2.29.
+Clock (ASIC):   125MHz typical (TT, 1.80V, 25C: the SRAM's limit). Slow corner at 1.60V: **71.7MHz at -40C, 82.2MHz at 100C**. These include 5% on-chip variation, which c9's figures do not, and c9 was judged at 100C only, so they can't be compared with its 71.5MHz.
+Energy:         **96µJ per inference** (typical, 1.80V, final wires and simulated activity); 80mW at 71.5MHz. 0.055 TOPS/W for the whole chip on this network (1 MAC = 2 operations).
+Area:           logic 1.12mm², SRAMs 1.90mm².
+Correctness:    220 random programs (three configurations) write the same registers and memory as the Sail-verified core of c9; riscv-arch-test 39/44 I (by design) and 8/8 M; accelerator against its model on 12,000 random operations; keyword spotting bit-exact in RTL and on the final gates.
+Signoff:        LVS (fast_lvs), route DRC, antenna 0; hold met and 0 slew/load violations at SS (-40C, 100C), TT, FF; KLayout device layers 0; Magic 134 reports, all inside the vendor's SRAMs. ChipFoundry's precheck, which includes KLayout's metal rules, is still running on y3 (metal rules were 0 on y2, 17 small edits earlier).
+Notes:          docs/nn_accel.md; docs/handoff_layout_flow.md; design-notes.md 2026-12-28.
