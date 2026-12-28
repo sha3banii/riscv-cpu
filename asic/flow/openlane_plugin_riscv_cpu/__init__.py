@@ -142,6 +142,11 @@ class TimingPostGRT(ResizerTimingPostGRT):
     def get_script_path(self):
         return os.path.join(os.path.dirname(__file__), "timing_postgrt.tcl")
 
+    def run(self, state_in, **kwargs):
+        kwargs, env = self.extract_env(kwargs)
+        env["LAYOUT_EDITS_SCRIPT"] = os.path.join(os.path.dirname(__file__), "layout_edits.tcl")
+        return super().run(state_in, env=env, **kwargs)
+
 
 # --- Reading Magic's feedback file in linear time ----------------------------
 # OpenLane's DRC.from_magic_feedback copies the rest of the file for every entry:

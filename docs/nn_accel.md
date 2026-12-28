@@ -248,6 +248,9 @@ range.** Slow corner at -40C and 1.60V, checked later (2026-12-27) on the same l
 13.39ns, **74.7MHz**, and one register (`_70646_`) misses hold by 0.167ns of the 0.25ns
 margin (0.083ns left without it). To fix in the next layout: sign off at -40C as well. All
 other layouts in this file, and `c9` and `c13`, were judged at 100C only.
+**Timing checked again (2026-12-28):** OpenLane's timing tool left out part of the wires of 3,700 cells
+(`docs/handoff_layout_flow.md`, item 19). With all wires: **11.32ns, 88.3MHz** at 100C; 13.39ns
+at -40C as before; hold passes at the three corners of the table.
 At a supply of 1.40V: 15.70ns (63.7MHz) at 100C, slow; about 24ns at -40C (with the 100C
 SRAM file, the vendor has no cold one).
 

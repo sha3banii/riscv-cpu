@@ -19,6 +19,11 @@ source $::env(SCRIPTS_DIR)/openroad/common/resizer.tcl
 load_rsz_corners
 read_current_odb
 
+# riscv-cpu: a list of small edits (layout_edits.tcl)
+if { [info exists ::env(LAYOUT_EDITS)] && $::env(LAYOUT_EDITS) != "" } {
+    source $::env(LAYOUT_EDITS_SCRIPT)
+}
+
 set_propagated_clock [all_clocks]
 
 set_dont_touch_objects

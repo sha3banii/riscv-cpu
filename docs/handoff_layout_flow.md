@@ -183,6 +183,20 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
     then hung rerouting a few nets. 4 at 10% (`config_accel.json`) insert 8,200 and leave 13 pins or fewer to the
     repair after routing.
 
+19. **Time routed layouts with `asic/flow/signoff_sta.sh`, not OpenLane's `STAPostPNR`.** The OpenSTA 2.6
+    in OpenLane 2.3.10 can't match extracted names of cells below a kept hierarchy (`g_buf\[5\].u_mq/_71_`).
+    It prints "net ... not found" into `sta.log`, thousands of times, and times those nets with their wire
+    missing or incomplete. 3.2 matches all of them. The errors go both ways: a first routing
+    of the 64-multiplier chip showed 5 hold misses that aren't there (-0.023 against +0.074ns), and
+    `j3` is 11.32ns at 100C, not 11.07 (its rules: no variation allowance; hold still passes in its
+    three corners, by 0.08ns). With the 5% allowance `j3` misses hold in three of four corners, by 0.97ns
+    at -40C. **Check `c9`, `c13` and later layouts:** `grep -c "net .* not found" <run>/*stapostpnr*/*/sta.log`.
+    The script takes half a minute and fails if a name isn't matched.
+
+20. **Last nanosecond: small edits, then route again (35 minutes).** `LAYOUT_EDITS=<file>`
+    (`layout_edits.tcl`): move a register's clock pin up its own branch, a buffer after an overloaded output,
+    another gate size. Registers that start the longest paths often have spare time before them.
+
 **Clock gates and `-balance_levels`:** with clock gates in the design, the CTS step
 could balance levels across them. It added 2,312 buffers and 51uJ per inference
 (18% on top of the chip's energy) and gained nothing. It is off by default in

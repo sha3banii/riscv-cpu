@@ -25,6 +25,6 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 rc=$(sed -n 's/^rc="\(.*\)"$/\1/p' "$root/asic/nn_accel/run.sh")
 skip=(--skip Magic.DRC --skip KLayout.DRC --skip Checker.MagicDRC --skip Checker.KLayoutDRC --skip Netgen.LVS --skip Checker.LVS)
 [ "${FULL_CHECKS:-0}" = 1 ] && skip=()
-exec docker run --rm -v "$root":/work -v "$PDK_ROOT":/pdk:ro -e LAYERS_RC="${LAYERS_RC-$rc}" -e HOLD_ONLY="${HOLD_ONLY:-0}" -e KEEP_BUFFERS="${KEEP_BUFFERS:-0}" -e ECO_SWAP="${ECO_SWAP:-}" -e CTS_BALANCE="${CTS_BALANCE:-0}" -e CLOCK_TREE="${CLOCK_TREE-}" -e CLOCK_TREE_EXTRA="${CLOCK_TREE_EXTRA:-}" -e CLOCK_TREE_PARAMS="${CLOCK_TREE_PARAMS:-}" -e PDK_ROOT=/pdk -e PYTHONPATH=/work/asic/flow \
+exec docker run --rm -v "$root":/work -v "$PDK_ROOT":/pdk:ro -e LAYERS_RC="${LAYERS_RC-$rc}" -e HOLD_ONLY="${HOLD_ONLY:-0}" -e KEEP_BUFFERS="${KEEP_BUFFERS:-0}" -e ECO_SWAP="${ECO_SWAP:-}" -e LAYOUT_EDITS="${LAYOUT_EDITS:-}" -e CTS_BALANCE="${CTS_BALANCE:-0}" -e CLOCK_TREE="${CLOCK_TREE-}" -e CLOCK_TREE_EXTRA="${CLOCK_TREE_EXTRA:-}" -e CLOCK_TREE_PARAMS="${CLOCK_TREE_PARAMS:-}" -e PDK_ROOT=/pdk -e PYTHONPATH=/work/asic/flow \
     -w /work/asic/caravel_wrapper "${OPENLANE_IMAGE:-ghcr.io/efabless/openlane2:2.3.10}" \
     openlane --manual-pdk --pdk-root /pdk --pdk sky130A config_accel.json "${skip[@]}" "$@"
