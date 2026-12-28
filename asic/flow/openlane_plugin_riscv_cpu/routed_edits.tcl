@@ -2,6 +2,7 @@
 # drt_antenna.tcl, which then routes only the nets touched here again. One per line
 # (asic/flow/routed_eco.sh writes them):
 #   place <cell> <master> <x>         another cell of the same function, left edge at x (nm)
+#   flip <cell>                       mirrored left to right in its place (check_neighbours.py)
 #   clkswap <cell> <master>           the same for a clock cell of equal width
 #   clock <register> <buffer>         clock pin to this buffer's output, further up its own branch
 #   bufat <cell>/<pin> <master> <x> <y> <orient>   new buffer there, driving all loads of the pin
@@ -32,6 +33,15 @@ proc eco_place {name master x} {
     eco_touch $i
     if { ![$i swapMaster [edit_master $master]] } { error "ROUTED_EDITS: $name $master failed" }
     $i setLocation $x $y
+}
+proc eco_flip {name} {
+    set i [edit_find $name]
+    set at [$i getLocation]
+    set to [dict get {R0 MY MY R0 MX R180 R180 MX} [$i getOrient]]
+    eco_touch $i
+    $i setOrient $to
+    $i setLocation {*}$at
+    puts "\[INFO\] ECO: $name flipped to $to"
 }
 proc eco_clkswap {name master} {
     set i [edit_find $name]

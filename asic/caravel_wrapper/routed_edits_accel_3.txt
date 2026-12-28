@@ -1,0 +1,20 @@
+clkswap clktree_643 clkdlybuf4s25_1
+clock u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.u_rdata/_65_ clktree_716
+place _29506_ mux2_4 771420
+place _29572_ mux2_4 765900
+place _30515_ nand2_4 1311000
+place _30524_ inv_8 1317900
+place _44428_ o21bai_1 642620
+place _78371_ dfxtp_2 763140
+place _81533_ dfxtp_2 1055700
+place eco2_buf1 buf_12 1386900
+place fanout2371 buf_6 772340
+place fanout3569 buf_8 816500
+place fanout7615 buf_12 1190940
+place rebuffer48 buf_12 753020
+place wire4646 buf_8 1216700
+place wire4647 buf_12 1213940
+place wire6450 buf_12 1258560
+
+flip _49859_
+flip _51050_
