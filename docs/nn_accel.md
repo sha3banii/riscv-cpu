@@ -48,10 +48,14 @@ Checks on the final layout:
 | Layout against netlist (`fast_lvs.py`) | match: 857,885 cells, 101,500 nets |
 | SRAM supply contacts on the real GDS | 5,040 checked, 0 findings (1,105 with planted errors) |
 | KLayout, device layers | 0 violations |
-| KLayout, metal layers | 0 on `y2`, 17 small edits earlier; on `y3` running with the precheck |
+| KLayout, metal layers | 0 violations (in the precheck) |
 | Magic, all rules | 134 `nwell.5a`, all inside the vendor's SRAMs, 0 outside |
 | Supply drop, four supply points on the ring, 178mW | 28mV on each rail |
-| ChipFoundry's precheck, run locally, nothing submitted | running |
+| ChipFoundry's precheck, run locally, nothing submitted | all 15 required checks pass, its own LVS ("Circuits match uniquely") included |
+
+The precheck's optional Magic check was not run (off by default; it fails on the vendor's SRAM alone, see `j3`).
+Its LVS log notes "possible errors CVC 4": 1,460 gate inputs without a visible driver. All 532 cells named there
+are fed directly by an SRAM data output, and the SRAMs are black boxes in that check.
 
 ## The 64-multiplier RTL, and its estimates before layout
 

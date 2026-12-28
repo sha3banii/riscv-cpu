@@ -347,5 +347,5 @@ Clock (ASIC):   125MHz typical (TT, 1.80V, 25C: the SRAM's limit). Slow corner a
 Energy:         **96µJ per inference** (typical, 1.80V, final wires and simulated activity); 80mW at 71.5MHz. 0.055 TOPS/W for the whole chip on this network (1 MAC = 2 operations).
 Area:           logic 1.12mm², SRAMs 1.90mm².
 Correctness:    220 random programs (three configurations) write the same registers and memory as the Sail-verified core of c9; riscv-arch-test 39/44 I (by design) and 8/8 M; accelerator against its model on 12,000 random operations; keyword spotting bit-exact in RTL and on the final gates.
-Signoff:        LVS (fast_lvs), route DRC, antenna 0; hold met and 0 slew/load violations at SS (-40C, 100C), TT, FF; KLayout device layers 0; Magic 134 reports, all inside the vendor's SRAMs. ChipFoundry's precheck, which includes KLayout's metal rules, is still running on y3 (metal rules were 0 on y2, 17 small edits earlier).
+Signoff:        LVS (fast_lvs), route DRC, antenna 0; hold met and 0 slew/load violations at SS (-40C, 100C), TT, FF; KLayout device layers 0; Magic 134 reports, all inside the vendor's SRAMs. ChipFoundry's precheck 15/15 (KLayout's metal rules and netgen LVS included).
 Notes:          docs/nn_accel.md; docs/handoff_layout_flow.md; design-notes.md 2026-12-28.

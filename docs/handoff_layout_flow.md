@@ -231,7 +231,9 @@ could balance levels across them. It added 2,312 buffers and 51uJ per inference
 `run_accel.sh` (`CTS_BALANCE=0`); in `cts_sram.tcl` itself, without that variable, it
 is on when there are clock gates. `c9` has none.
 
-**Memory:** Magic takes about 7GB on this chip. Two at once ran out of 15GB.
+**Memory:** Magic takes about 7 to 8.5GB on this chip, KLayout's metal rules 10GB. Two at once ran out of 15GB.
+The precheck's output-enable check and LVS each run Magic: when it is killed they say only `FAIL (stat=5)`, on a
+cut-off netlist. LVS takes 2 hours, the output-enable check 20 minutes.
 
 ## 6. The accelerator
 
