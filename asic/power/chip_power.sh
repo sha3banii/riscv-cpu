@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Power of the laid-out user area running keyword spotting, from its final
-# netlist and extracted wires:   chip_power.sh <run dir>    (STA=path to OpenSTA)
-# As sim.sh and power.sh: one inference, 25 windows of 200 cycles traced, SRAM
+# netlist and extracted wires:   [CYCLES=82600] chip_power.sh <run dir>    (STA=path to OpenSTA)
+# As sim.sh and power.sh: one inference (CYCLES, a little over its length), 50 windows of 100 cycles traced, SRAM
 # accesses counted. No delays, so no glitches. Needs sim.sh accel's program.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; cd "$here/../.."; run=$1; o=build/power; w=$o/chip; mkdir -p $w
@@ -30,7 +30,7 @@ printf '`verilator_config\ntracing_off -file "*/cells.v"\ntracing_off -file "*/g
 verilator --cc --exe --build -j ${JOBS:-2} --trace --trace-underscore -O3 -MAKEFLAGS "OPT_FAST=-O1 OPT_SLOW=-O0" -Wno-fatal -Wno-lint -Wno-style --top-module riscv_soc \
     --Mdir $w/obj $w/t.vlt $w/shim.v $w/sim.v $w/cells.v $w/gates.v "$here/sram_count.v" "$here/sim_gates.cpp" > $w/ver.log 2>&1 || { grep -A3 -i error $w/ver.log | head -20; exit 2; }
 pc=$(riscv64-unknown-elf-nm $o/accel/kws.elf | awk '$3=="infer_entry"{print $1}')
-$w/obj/Vriscv_soc $o/accel/i.hex $o/accel/d.hex "$pc" 247000 $o/chip.vcd 25 200 | tee $o/chip.txt
+$w/obj/Vriscv_soc $o/accel/i.hex $o/accel/d.hex "$pc" ${CYCLES:-82600} $o/chip.vcd 50 100 | tee $o/chip.txt
 sed -i '1,30s/\$timescale.*/$timescale 1ns $end/' $o/chip.vcd
 cat > $w/p.tcl <<T
 read_liberty $L
