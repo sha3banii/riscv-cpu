@@ -43,6 +43,10 @@ if { $::env(GRT_RESIZER_GATE_CLONING) != 1 } {
     lappend setup_args -skip_gate_cloning
 }
 
+# riscv-cpu: KEEP_BUFFERS=1: setup repair must not remove buffers. After an electrical
+# repair it otherwise takes some out again, and those nets miss the slew limit.
+if { [info exists ::env(KEEP_BUFFERS)] && $::env(KEEP_BUFFERS) == 1 } { lappend setup_args -skip_buffer_removal }
+
 set hold_args [list]
 lappend hold_args -verbose
 lappend hold_args -hold
