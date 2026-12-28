@@ -20,6 +20,8 @@
 // WIDE (the accelerator): that port is 8 bytes wide. ld_half_i selects the even
 // word, the odd one or both, and ld_addr_i's bit 0 is not used; words alternate
 // between two banks (sram_banks). The core's side is the same, one word.
+// A second access (pb_*) can go to another pair of banks in the same cycle, while
+// ld_en_i; ld_data_i is then its write data. The caller keeps the two apart.
 module dmem_banked #(
     parameter int NBANKS    = 16,
     parameter     INIT_FILE = "",
@@ -44,7 +46,16 @@ module dmem_banked #(
     input  logic [1:0]    ld_half_i,  // WIDE only
     input  logic [63:0]   ld_data_i,  // [31:0] only, if not WIDE
     /* verilator lint_on UNUSEDSIGNAL */
-    output logic [63:0]   ld_rdata_o  // the word this port read last, two edges later
+    output logic [63:0]   ld_rdata_o, // the word this port read last, two edges later
+    // Second access (WIDE only)
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic          pb_v_i,
+    input  logic          pb_we_i,
+    input  logic [1:0]    pb_half_i,
+    input  logic [15:3]   pb_addr_i,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic [63:0]   pb_rdata_d_o,
+    output logic [63:0]   pb_rdata_o
 );
 
   logic [1:0] byte_sel;
@@ -89,6 +100,32 @@ module dmem_banked #(
   assign din_m   = ld_en_i ? ld_data_i[31:0] : din;
   assign half_m  = ld_en_i ? ld_half_i : {addr_i[2], !addr_i[2]};
 
+  // Each pair of banks has its own last multiplexer in front of its address and write
+  // enable: the core's, or this side's, which is port B's where that one goes. So port B
+  // adds nothing to the core's path but the OR into the bank enables.
+  localparam int NP = (NBANKS + 1) / 2;
+  logic [NP-1:0][9:0] pair_ad;
+  logic [NP-1:0]      pair_we;
+  logic [NBANKS-1:0]  b_cs;
+  if (WIDE) begin : g_pairs
+    logic [2:0] b_pair;
+    // 12 banks: the upper quarter of the addresses is a second view of the third one.
+    assign b_pair = {pb_addr_i[15], pb_addr_i[14] && !(NBANKS == 12 && pb_addr_i[15]), pb_addr_i[13]};
+    for (genvar p = 0; p < NP; p++) begin : g_p
+      logic       hit;
+      logic [9:0] leg;
+      assign hit = pb_v_i && b_pair == 3'(p);
+      assign leg = hit ? pb_addr_i[12:3] : ld_addr_i[10:1];
+      assign pair_ad[p] = ld_en_i ? leg : addr_i[12:3];
+      assign pair_we[p] = ld_en_i ? (hit ? pb_we_i : ld_we_i) : we_i;
+      assign b_cs[2*p +: 2] = {2{hit && ld_en_i}} & (pb_we_i ? pb_half_i : 2'b11);
+    end
+  end else begin : g_single
+    assign pair_ad = {NP{addr_m[9:0]}};
+    assign pair_we = {NP{we_m}};
+    assign b_cs    = '0;
+  end
+
   // The core and the loader port (the accelerator too) each have an output
   // register. As one, the accelerator's 60 buffer flops per bit sat on the
   // core's load bypass: their hold fix delayed it by over 1ns.
@@ -98,7 +135,7 @@ module dmem_banked #(
     port_rd_q <= ld_en_i && ld_re_i;
   end
 
-  sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(24), .MASK_TREE(1'b1), .RD2(1'b1), .WIDE(WIDE)) u_banks (
+  sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(24), .MASK_TREE(1'b1), .RD2(1'b1), .WIDE(WIDE), .DUAL(WIDE)) u_banks (
       .clk_i    (clk_i),
       .en_i     (en_m),
       .we_i     (we_m),
@@ -111,6 +148,12 @@ module dmem_banked #(
       .hold_i   (!core_rd_q),
       .en2_i    (port_rd_q),
       .rdata2_o (ld_rdata_o),
+      .pair_ad_i(pair_ad),
+      .pair_we_i(pair_we),
+      .b_cs_i   (b_cs),
+      .b_we_i   (pb_we_i),
+      .rdatab_d_o(pb_rdata_d_o),
+      .rdatab_o (pb_rdata_o),
       /* verilator lint_off PINCONNECTEMPTY */
       .rdata_d_o(),
       /* verilator lint_on PINCONNECTEMPTY */

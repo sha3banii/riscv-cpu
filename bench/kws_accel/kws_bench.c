@@ -4,15 +4,15 @@
 //   -DACCEL      nn_accel runs the network; the core lays out the input
 //                patches and computes the softmax
 // tb_kws_accel.sv hands over inputs and collects outputs through the mailbox
-// at 0xF000 and measures the cycles in between.
+// at MBOX and measures the cycles in between.
 #define main kws_selftest_main
 #include "../kws/kws.c"          // srdhm..softmax, the CPU kernels, parameters
 #undef main
 
-#define MB_X    ((const int8_t *)0x0000F000u)              // 490 bytes, tb writes
-#define MB_Y    ((volatile int8_t *)0x0000F200u)           // 12 bytes
-#define MB_REQ  (*(volatile uint32_t *)0x0000F300u)        // 1: waiting, 2: input ready
-#define MB_MARK (*(volatile uint32_t *)0x0000F304u)        // progress, for the breakdown
+#define MB_X    ((const int8_t *)(MBOX + 0u))              // 490 bytes, tb writes
+#define MB_Y    ((volatile int8_t *)(MBOX + 0x200u))           // 12 bytes
+#define MB_REQ  (*(volatile uint32_t *)(MBOX + 0x300u))        // 1: waiting, 2: input ready
+#define MB_MARK (*(volatile uint32_t *)(MBOX + 0x304u))        // progress, for the breakdown
 #define MARK(n) (MB_MARK = (n))
 
 #if defined(ACCEL) || defined(CPU_TUNED)
@@ -21,10 +21,11 @@ static uint32_t ALIGN8 buf_a[NPIX * NCH / 4], ALIGN8 buf_b[NPIX * NCH / 4];
 
 // conv1's 125 input patches, 10 rows of 4 bytes each, padding included
 // (im2col). x must be 2-byte aligned. Input row y holds taps ky = y + 4 - 2*oy
-// of every output row oy that sees it.
-static void conv1_patches(const int8_t *x, uint32_t *p) {
+// of every output row oy that sees it. Lays out input rows from..to-1 of -4..53; output row oy is
+// complete once row 2*oy + 5 is.
+static void conv1_patches(const int8_t *x, uint32_t *p, int from, int to) {
     const uint32_t zp = (uint8_t)C1_XZP;
-    for (int y = -4; y < 54; y++) {
+    for (int y = from; y < to; y++) {
         uint32_t w0, w1, w2, w3, w4;
         if (y >= 0 && y < 49) {
             const uint16_t *h = (const uint16_t *)(x + 10 * y);
@@ -51,40 +52,52 @@ static void conv1_patches(const int8_t *x, uint32_t *p) {
 #include "kws_accel_model.h"
 
 #define DOORBELL (*(volatile uint32_t *)0x0000FFBCu)
+#define PATCH_LEAD 8                    // input rows laid out before the accelerator starts
 static uint32_t ALIGN8 pooled_w[NCH / 4], ALIGN8 logits_w[4];   // 12 logits and 4 unused
 
 #define A(p) ((uint32_t)(p))
 #define CTRL(dw, single, last, rewind, k, oc, yzp) \
     ((dw) | (single) << 1 | (last) << 2 | (rewind) << 3 | ((k) - 1) << 4 | \
      ((oc) / 8 - 1) << 8 | (uint32_t)((yzp) & 0xFF) << 16)
-#define MATMUL(in, st, out, npx, k, oc, yzp, single, last) \
-    {CTRL(0, single, last, 0, k, oc, yzp), A(in), A(st), A(out), 0, (npx) | (oc) << 16, 0, 0}
-#define DWCONV(in, st, out, yzp) \
+// Parameter address and kernel shape: a sum, which the linker can fill in. Data addresses are 0x0008xxxx.
+#define SHAPE(pr, kw, kh, pad) \
+    (A(pr) - 0x80000u + ((uint32_t)((kw) - 1) << 16 | (uint32_t)((kh) - 1) << 24 | (uint32_t)(pad) << 31))
+#define MATMUL(in, st, pr, out, npx, k, oc, yzp, single, last) \
+    {CTRL(0, single, last, 0, k, oc, yzp), A(in), A(st), A(out), 0, (npx) | (oc) << 16, 0, SHAPE(pr, 1, 1, 0)}
+#define DWCONV(in, st, pr, out, yzp) \
     {CTRL(1, 0, 0, 0, 9, NCH, yzp), A(in), A(st), A(out), NCH | (5 * NCH) << 16, \
-     (5 * NCH) | NCH << 16, 4 | 24 << 8 | 4 << 16 | 24 << 24, 2 | 2 << 8 | 1 << 16}
-#define AVGPOOL(in, st, out) \
+     (5 * NCH) | NCH << 16, 4 | 24 << 8 | 4 << 16 | 24 << 24, SHAPE(pr, 3, 3, 1)}
+#define AVGPOOL(in, st, pr, out) \
     {CTRL(1, 0, 0, 1, 16, NCH, 0), A(in), A(st), A(out), NCH | (5 * NCH) << 16, \
-     NCH | NCH << 16, 4 | 24 << 8, 4 | 24 << 8}
+     NCH | NCH << 16, 4 | 24 << 8, SHAPE(pr, 5, 25, 0)}
 
 static const uint32_t ALIGN8 net[11][8] = {
-    MATMUL(buf_b, st_c1, buf_a, NPIX, 10, NCH, C1_YZP, 0, 0),
-    DWCONV(buf_a, st_dw0, buf_b, DW0_YZP),
-    MATMUL(buf_b, st_pw0, buf_a, NPIX, 16, NCH, PW0_YZP, 0, 0),
-    DWCONV(buf_a, st_dw1, buf_b, DW1_YZP),
-    MATMUL(buf_b, st_pw1, buf_a, NPIX, 16, NCH, PW1_YZP, 0, 0),
-    DWCONV(buf_a, st_dw2, buf_b, DW2_YZP),
-    MATMUL(buf_b, st_pw2, buf_a, NPIX, 16, NCH, PW2_YZP, 0, 0),
-    DWCONV(buf_a, st_dw3, buf_b, DW3_YZP),
-    MATMUL(buf_b, st_pw3, buf_a, NPIX, 16, NCH, PW3_YZP, 0, 0),
-    AVGPOOL(buf_a, st_pool, pooled_w),
-    MATMUL(pooled_w, st_fc, logits_w, 1, 16, 16, FC_YZP, 1, 1),
+    MATMUL(buf_b, st_c1, pr_c1, buf_a, NPIX, 10, NCH, C1_YZP, 0, 0),
+    DWCONV(buf_a, st_dw0, pr_dw0, buf_b, DW0_YZP),
+    MATMUL(buf_b, st_pw0, pr_pw0, buf_a, NPIX, 16, NCH, PW0_YZP, 0, 0),
+    DWCONV(buf_a, st_dw1, pr_dw1, buf_b, DW1_YZP),
+    MATMUL(buf_b, st_pw1, pr_pw1, buf_a, NPIX, 16, NCH, PW1_YZP, 0, 0),
+    DWCONV(buf_a, st_dw2, pr_dw2, buf_b, DW2_YZP),
+    MATMUL(buf_b, st_pw2, pr_pw2, buf_a, NPIX, 16, NCH, PW2_YZP, 0, 0),
+    DWCONV(buf_a, st_dw3, pr_dw3, buf_b, DW3_YZP),
+    MATMUL(buf_b, st_pw3, pr_pw3, buf_a, NPIX, 16, NCH, PW3_YZP, 0, 0),
+    AVGPOOL(buf_a, st_pool, pr_pool, pooled_w),
+    MATMUL(pooled_w, st_fc, pr_fc, logits_w, 1, 16, 16, FC_YZP, 1, 1),
 };
 
+#include "softmax_fast.h"
+
 static void infer(const int8_t *x, int8_t *y) {
-    conv1_patches(x, buf_b);
+    // The accelerator starts on conv1 while the core still lays out its later patches. It takes the
+    // patches 8 pixels (3.2 input rows) at a time, one group per about 360 cycles
+    // (64 channels x 5 beats of weights, 40 of inputs); the core
+    // lays that out in about 290. The core never waits for the accelerator, so its lead is fixed at compile time;
+    // tb_kws_accel.sv checks that no word is read before it is written, and reports the margin.
+    conv1_patches(x, buf_b, -4, PATCH_LEAD);
     MARK(1);
-    asm volatile("" ::: "memory");       // the buffers are the accelerator's now
+    asm volatile("" ::: "memory");       // buf_a is the accelerator's now
     DOORBELL = 0xACCE0000u | (A(net) & 0xFFFFu);
+    conv1_patches(x, buf_b, PATCH_LEAD, 54);
     while (DOORBELL)
 #ifdef POLL                              // rarely: every load takes a cycle from it
         for (int i = 0; i < 64; i++) asm volatile("");
@@ -93,7 +106,7 @@ static void infer(const int8_t *x, int8_t *y) {
 #endif
     asm volatile("" ::: "memory");
     MARK(2);
-    softmax((const int8_t *)logits_w, y);
+    softmax_fast((const int8_t *)logits_w, y);
 }
 
 #elif defined(CPU_TUNED)

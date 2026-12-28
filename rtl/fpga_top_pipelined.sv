@@ -29,6 +29,8 @@ module fpga_top_pipelined #(
     // M extension the forwarded operands into the DSP multipliers limit it
     // to ~164MHz post-route (2026-12-20), and 160 is the nearest ratio.
     /* verilator lint_off UNUSEDPARAM */  // MMCM-only (synthesis branch)
+    parameter     IMEM_HEX = "/home/faisal/projects/riscv-cpu/sw/coremark/coremark_rv32im.imem.hex",
+    parameter     DMEM_HEX = "/home/faisal/projects/riscv-cpu/sw/coremark/coremark_rv32im.dmem.hex",
     parameter int CLK_MULT = 8,
     parameter int CLK_DIV  = 5,
     // 0: no MMCM, core clocked straight from clk_i. Used by Fmax-
@@ -51,8 +53,8 @@ module fpga_top_pipelined #(
   MMCME2_BASE #(
       .CLKIN1_PERIOD   (10.0),
       .DIVCLK_DIVIDE   (1),
-      .CLKFBOUT_MULT_F (real'(CLK_MULT)),
-      .CLKOUT0_DIVIDE_F(real'(CLK_DIV))
+      .CLKFBOUT_MULT_F (CLK_MULT * 1.0),
+      .CLKOUT0_DIVIDE_F(CLK_DIV * 1.0)
   ) u_mmcm (
       .CLKIN1  (clk_i),
       .CLKFBIN (clk_fb_buf),
@@ -104,10 +106,10 @@ module fpga_top_pipelined #(
       // which was neither CoreMark-capable nor a realistic Fmax
       // measurement (16 RAMB36s of dmem spread across the device).
       // The rv32im build (sw/coremark/build.sh rv32im), since 2026-12-20.
-      .INIT_FILE("/home/faisal/projects/riscv-cpu/sw/coremark/coremark_rv32im.imem.hex"),
+      .INIT_FILE(IMEM_HEX),
       .IMEM_DEPTH_WORDS(4096),
       .DMEM_DEPTH_BYTES(16384),
-      .DMEM_INIT_FILE("/home/faisal/projects/riscv-cpu/sw/coremark/coremark_rv32im.dmem.hex"),
+      .DMEM_INIT_FILE(DMEM_HEX),
       .FAST_ADDERS(1'b0),      // Vivado's CARRY4 chain beats a LUT prefix network
       .DUP_CRITICAL(1'b0),     // instr register lives in the BRAM; Vivado replicates itself
       .LUTRAM_RF(1'b1),        // distributed-RAM register file (RAM32M)

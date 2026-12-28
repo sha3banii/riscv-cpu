@@ -21,7 +21,7 @@
 #   tighter than the design achieves. Results then go to
 #   fpga/vivado_runs/<top>_p<period_ns>. Running the board above 100MHz
 #   additionally needs a clock synthesizer (MMCM) in the top level.
-#   <top> is fpga_top or fpga_top_pipelined -- the file lists below
+#   <top> is fpga_top, fpga_top_pipelined or fpga_top_kws -- the file lists below
 #   mirror the Makefile's own SRC_fpga_top/SRC_fpga_top_pipelined
 #   exactly, kept as an explicit mapping (not a glob over rtl/*.sv) for
 #   the same reason the Makefile's own comment gives: blindly including
@@ -47,11 +47,14 @@ if {$top eq "fpga_top"} {
     set srcs [list "$rtl/d_ff.sv" "$rtl/alu.sv" "$rtl/decoder.sv" \
                     "$rtl/regfile.sv" "$rtl/imem.sv" "$rtl/dmem.sv" \
                     "$rtl/core.sv" "$rtl/fpga_top.sv"]
-} elseif {$top eq "fpga_top_pipelined"} {
-    set srcs [list "$rtl/d_ff.sv" "$rtl/alu.sv" "$rtl/decoder.sv" \
-                    "$rtl/regfile.sv" "$rtl/imem_pipelined.sv" "$rtl/dmem.sv" \
-                    "$rtl/ks_adder.sv" "$rtl/ex_alu.sv" "$rtl/ex_alu_decode.sv" "$rtl/load_fmt.sv" "$rtl/mul_unit.sv" "$rtl/div_unit.sv" "$rtl/keep_dup.sv" "$rtl/regfile_pipelined.sv" "$rtl/cp_fetch.sv" "$rtl/cp_decode.sv" "$rtl/cp_execute.sv" "$rtl/cp_ras.sv "$rtl/cp_bpred.sv "$rtl/nn_accel.sv" \
-                    "$rtl/core_pipelined.sv" "$rtl/rst_sync.sv" "$rtl/fpga_top_pipelined.sv"]
+} elseif {$top eq "fpga_top_pipelined" || $top eq "fpga_top_kws"} {
+    # Every module of the design, but for other tops and the older core: as fpga/synth.sh.
+    set srcs {}
+    foreach f [lsort [glob "$rtl/*.sv"]] {
+        set m [file rootname [file tail $f]]
+        if {[string match "fpga_top*" $m] ? $m ne $top : [regexp {^(asic_.*|riscv_soc|user_project.*|core|dmem_sram|imem)$} $m]} continue
+        lappend srcs $f
+    }
 } elseif {$top eq "fpga_top_picorv32" || $top eq "fpga_top_picorv32_bs"} {
     # Same-flow reference build (bench/refcores): PicoRV32 from
     # ~/tools/refcores with the same 16KB+16KB BRAM memories.
@@ -66,7 +69,7 @@ if {$top eq "fpga_top"} {
     set srcs [list $vex "$root/bench/refcores/vexriscv_bram_sys.sv" \
                    "$rtl/rst_sync.sv" "$root/bench/refcores/fpga_top_vexriscv.sv"]
 } else {
-    puts "ERROR: unknown top '$top'. Expected fpga_top, fpga_top_pipelined, fpga_top_picorv32[_bs] or fpga_top_vexriscv_sp/_mp."
+    puts "ERROR: unknown top '$top'. Expected fpga_top, fpga_top_pipelined, fpga_top_kws, fpga_top_picorv32[_bs] or fpga_top_vexriscv_sp/_mp."
     exit 1
 }
 
@@ -120,7 +123,14 @@ if {$period ne ""} {
 # Exploration builds of fpga_top_pipelined bypass its MMCM: the period
 # override constrains clk_i, which must then be the core clock.
 set generics {}
-if {$top eq "fpga_top_pipelined" && $period ne ""} { set generics [list -generic USE_MMCM=0] }
+# FPGA versions of the accelerator's and the memories' leaf modules.
+if {$top eq "fpga_top_pipelined" || $top eq "fpga_top_kws"} { lappend generics -verilog_define NN_FPGA }
+# The program (bench/kws_accel/run.sh soc) and, from Vivado's 100MHz input, a 100MHz core clock.
+# The network's images must have been split per bank (fpga/split_hex.py).
+if {$top eq "fpga_top_kws"} {
+    lappend generics -generic "IMEM_HEX=$root/build/fpga/kws/imem.hex" -generic "DMEM_HEX=$root/build/fpga/kws/dmem.hex"
+}
+if {$top eq "fpga_top_pipelined" && $period ne ""} { lappend generics -generic USE_MMCM=0 }
 # VexRiscv configurations with the debug plugin (bench/refcores/vexriscv_bram_sys.sv).
 if {$top eq "fpga_top_vexriscv_mp"} { lappend generics -verilog_define VEX_HAS_DEBUG }
 

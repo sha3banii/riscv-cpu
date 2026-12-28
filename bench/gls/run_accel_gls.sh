@@ -7,6 +7,8 @@
 #   NETLIST=<file>: that netlist instead of the final one. Do it right after synthesis: it
 #     found OpenLane's Yosys 0.46 reading ~W'(x) as W'(x), which left a third of the data
 #     memory's banks unselected (2026-12-27). Keep the run directory outside /tmp (yowasp-yosys).
+# The program must fit the netlist: for the layout y3 (2026-12-28) run it from commit 9583721, as
+# the descriptors changed after it (docs/nn_accel.md).
 #   GLS_MUTANT=<0..1>: one xor2, at that fraction of the netlist, made an or2.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; repo="$(cd "$here/../.." && pwd)"; run="$(cd "$1" && pwd)"

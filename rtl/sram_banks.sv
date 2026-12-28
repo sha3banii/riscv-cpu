@@ -30,6 +30,11 @@
 // odd bank has its own write data. rdata2_o is then {odd word, even word}, an
 // unselected one reading 0; rdata_o is meant for accesses to one word.
 //
+// DUAL (with WIDE): two accesses per cycle, to different pairs of banks. The one above, and a second one,
+// both words of a pair, enabled per bank by b_cs_i. The address and the write enable then come per pair, on
+// pair_ad_i and pair_we_i (addr_i still selects the first access's bank); its data are on
+// rdatab_d_o and, a cycle later, rdatab_o.
+//
 // NBANKS is a power of two or 12 (3 groups of 4). With 12, the upper quarter of
 // the address range is a second view of the third one: a program finds the same
 // memory at its end (0xC000-0xFFFF) as at 0x8000-0xBFFF.
@@ -47,6 +52,7 @@ module sram_banks #(
     // 1: rdata2_o, a second output register with its own enable.
     parameter bit RD2       = 1'b0,
     parameter bit WIDE      = 1'b0,
+    parameter bit DUAL      = 1'b0,
     localparam int BW       = (NBANKS > 1) ? $clog2(NBANKS) : 1,
     localparam int AW       = 10 + ((NBANKS > 1) ? $clog2(NBANKS) : 0)
 ) (
@@ -69,7 +75,15 @@ module sram_banks #(
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic          en2_i,
     /* verilator lint_on UNUSEDSIGNAL */
-    output logic [63:0]   rdata2_o   // [31:0] only, if not WIDE
+    output logic [63:0]   rdata2_o,  // [31:0] only, if not WIDE
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [(NBANKS+1)/2-1:0][9:0] pair_ad_i,   // these: DUAL only
+    input  logic [(NBANKS+1)/2-1:0]      pair_we_i,
+    input  logic [NBANKS-1:0]            b_cs_i,
+    input  logic                         b_we_i,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic [63:0]   rdatab_d_o,
+    output logic [63:0]   rdatab_o
 );
 
   logic [NBANKS-1:0] cs, cs_en;
@@ -107,8 +121,11 @@ module sram_banks #(
       end
     end
     for (genvar b = 0; b < NBANKS; b++) begin : g_cs
-      keep_and #(.W(2)) u_cs (.a_i({hi[b >> LW], lo[b % (1 << LW)]}), .y_o(cs[b]));
-      keep_buf #(.BIG(1'b1)) u_buf (.a_i(cs[b]), .y_o(cs_en[b]));
+      assign cs[b] = hi[b >> LW] && lo[b % (1 << LW)];
+      logic en;
+      if (DUAL) keep_sel u_cs (.hit_i(hi[b >> LW]), .use_i(lo[b % (1 << LW)]), .a_i(1'b1), .b_i(b_cs_i[b]), .y_o(en));
+      else      keep_and #(.W(2)) u_cs (.a_i({hi[b >> LW], lo[b % (1 << LW)]}), .y_o(en));
+      keep_buf #(.BIG(1'b1)) u_buf (.a_i(en), .y_o(cs_en[b]));
     end
   end else begin : g_dec1
     assign cs = en_i;
@@ -139,12 +156,22 @@ module sram_banks #(
     assign ben = {NBANKS{{8{wmask_i[3]}}, {8{wmask_i[2]}}, {8{wmask_i[1]}}, {8{wmask_i[0]}}}};
   end
   for (genvar b = 0; b < NBANKS; b++) begin : g_bank
+    logic [9:0] ad;
+    logic       we;
+    assign ad = DUAL ? pair_ad_i[b/2] : WIDE ? addr_i[10:1] : addr_i[9:0];
+    assign we = DUAL ? pair_we_i[b/2] : we_i;
+`ifdef NN_FPGA   // one block RAM, its contents from <INIT_FILE>.<bank> (fpga/split_hex.py)
+    fpga_sram #(.INIT_FILE(INIT_FILE), .BANK(b)) u_macro (
+        .clk_i(clk_i), .en_i(cs_en[b]), .we_i(we), .addr_i(ad),
+        .ben_i({ben[32*b + 24], ben[32*b + 16], ben[32*b + 8], ben[32*b]}),
+        .di_i((WIDE && b % 2 == 1) ? din_hi_i : din_i), .do_o(bank_do[32*b +: 32]));
+`else
     CF_SRAM_1024x32 u_macro (
         .CLKin    (clk_i),
         .EN       (cs_en[b]),
-        .R_WB     (!we_i),
+        .R_WB     (!we),
         .BEN      (ben[32*b +: 32]),
-        .AD       (WIDE ? addr_i[10:1] : addr_i[9:0]),
+        .AD       (ad),
         .DI       ((WIDE && b % 2 == 1) ? din_hi_i : din_i),
         .DO       (bank_do[32*b +: 32]),
         // Test modes off; internal power switches unused, so their gates are
@@ -162,6 +189,24 @@ module sram_banks #(
         .vpwrac   (1'b1),
         .vpwrpc   (1'b1)
     );
+`endif
+  end
+
+  if (DUAL) begin : g_dual
+    logic [NBANKS-1:0] selb_q;
+    logic              b_rd_q;
+    always_ff @(posedge clk_i) begin
+      selb_q <= b_cs_i & {NBANKS{!b_we_i}};
+      b_rd_q <= b_cs_i != '0 && !b_we_i;
+    end
+    always_comb begin
+      rdatab_d_o = 64'b0;
+      for (int b = 0; b < NBANKS; b++) rdatab_d_o[32*(b%2) +: 32] |= bank_do[32*b +: 32] & {32{selb_q[b]}};
+    end
+    nn_reg #(.W(64)) u_rb (.clk_i(clk_i), .en_i(b_rd_q), .d_i(rdatab_d_o), .q_o(rdatab_o));
+  end else begin : g_no_dual
+    assign rdatab_d_o = 64'b0;
+    assign rdatab_o   = 64'b0;
   end
 
   // An unselected bank's output may be anything; the AND removes it.
@@ -188,6 +233,7 @@ module sram_banks #(
   end
 
 `ifndef SYNTHESIS
+`ifndef NN_FPGA
   // Simulation-only preload (see header).
   if (INIT_FILE != "") begin : g_init
     for (genvar b = 0; b < NBANKS; b++) begin : g_init_bank
@@ -199,6 +245,7 @@ module sram_banks #(
       end
     end
   end
+`endif
 `endif
 
 endmodule

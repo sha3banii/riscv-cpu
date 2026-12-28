@@ -6,15 +6,16 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; root="$here/../.."; o="$root/build/power"; k="$root/bench/kws_accel"
 mode=$1; nw=${2:-40}; wl=${3:-200}; a=0; [ "$mode" = accel ] && a=1
+ld="$root/sw/coremark/link.ld"; [ $a = 0 ] || ld="$k/link_accel.ld"
 w="$o/$mode"; mkdir -p "$w"
 python3 "$k/make_model.py" "$k/../kws/kws_model.h" "$w/kws_accel_model.h"
 riscv64-unknown-elf-gcc -march=rv32im -mabi=ilp32 -O2 -w -nostdlib -nostartfiles -ffreestanding -ffunction-sections \
-    -fdata-sections -Wl,--gc-sections -D"${mode^^}" -DSELFTEST -DTESTS=1 -I"$w" -T "$root/sw/coremark/link.ld" \
+    -fdata-sections -Wl,--gc-sections -D"${mode^^}" -DSELFTEST -DTESTS=1 -DMBOX=0x7C00 -I"$w" -T "$ld" \
     "$root/sw/coremark/crt0.S" "$k/kws_bench.c" -lgcc -o "$w/kws.elf"
 hex() { riscv64-unknown-elf-objcopy -O binary "${@:3}" "$1" "$2.bin"; python3 -c "
 import sys,struct;d=open(sys.argv[1],'rb').read();d+=bytes(-len(d)%4)
 print('\n'.join('%08x'%x for x in struct.unpack('<%dI'%(len(d)//4),d)))" "$2.bin" > "$2.hex"; }
-hex "$w/kws.elf" "$w/i" -j .text; hex "$w/kws.elf" "$w/d" -j .rodata -j .data
+hex "$w/kws.elf" "$w/i" -j .text; hex "$w/kws.elf" "$w/d" -R .text
 pc=$(riscv64-unknown-elf-nm "$w/kws.elf" | awk '$3=="infer_entry"{print $1}')
 # Functional models of the cells used, from the liberty file itself.
 if [ ! "$o/cells$a.v" -nt "$o/soc$a.v" ]; then
@@ -25,5 +26,5 @@ if [ ! -x "$o/obj$a/Vriscv_soc" ] || [ "$here/sim_gates.cpp" -nt "$o/obj$a/Vrisc
     verilator --cc --exe --build -j 4 --trace --trace-underscore --trace-depth 2 -O3 -MAKEFLAGS "OPT_FAST=-O1 OPT_SLOW=-O0" -Wno-fatal -Wno-lint -Wno-style --top-module riscv_soc \
         --Mdir "$o/obj$a" "$o/soc$a.v" "$o/cells$a.v" "$here/sram_count.v" "$here/dlclkp_model.v" "$here/sim_gates.cpp" > "$o/ver$a.log" 2>&1 || { grep -A3 -i error "$o/ver$a.log" | head -20; exit 2; }
 fi
-case $mode in accel) n=82600;; cpu) n=38000000;; cpu_tuned) n=19200000;; esac
+case $mode in accel) n=61500;; cpu) n=38000000;; cpu_tuned) n=19200000;; esac
 "$o/obj$a/Vriscv_soc" "$w/i.hex" "$w/d.hex" "$pc" $n "$o/$mode.vcd" "$nw" "$wl" | tee "$o/$mode.txt"

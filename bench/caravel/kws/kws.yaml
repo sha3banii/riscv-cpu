@@ -1,0 +1,2 @@
+Tests:
+  - {name: kws, sim: RTL}

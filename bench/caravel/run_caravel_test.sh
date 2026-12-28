@@ -15,14 +15,18 @@
 #                                      design as one sv2v-converted file
 # Each run regenerates proj/verilog/rtl/riscv_soc_sv2v.v from rtl/ (Icarus
 # doesn't take all of our SystemVerilog) and the test's program image.
-# Needs Docker access (the user in the docker group; `sg docker` covers a
+# Without Docker: NATIVE=1 (both steps) uses this machine's Icarus Verilog (12) and
+# riscv32-unknown-elf-gcc (in ~/tools/riscv32-gcc/bin) and python3's own venv; PDK_ROOT: the folder with
+# sky130A; SV2V: sv2v's path. A test folder without a .S is the keyword-spotting program
+# (bench/kws_accel, on the design with the accelerator); INPUTS: how many of its 4 inputs it classifies.
+# Needs, unless NATIVE=1, Docker access (the user in the docker group; `sg docker` covers a
 # shell started before that).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 env_dir="${CARAVEL_ENV:-$HOME/tools/caravel_env}"
 proj="$env_dir/proj"
-. /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+[ -n "${NATIVE:-}${SV2V:-}" ] || . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
 
 if [ "${1:-}" = setup ]; then
   mkdir -p "$env_dir"; cd "$env_dir"
@@ -36,7 +40,7 @@ if [ "${1:-}" = setup ]; then
 -v $(USER_PROJECT_VERILOG)/rtl/riscv_soc_sv2v.v
 -v $(USER_PROJECT_VERILOG)/rtl/CF_SRAM_1024x32.v
 EOF
-  pdk_root=$(dirname "$(ls -d ~/.volare/volare/sky130/versions/*/sky130A | head -1)")
+  pdk_root="${PDK_ROOT:-$(dirname "$(ls -d ~/.volare/volare/sky130/versions/*/sky130A | head -1)")}"
   cat > proj/verilog/dv/cocotb/design_info.yaml <<EOF
 CARAVEL_ROOT: $env_dir/caravel
 MCW_ROOT: $env_dir/caravel_mgmt_soc_litex
@@ -48,6 +52,20 @@ clk: 25
 emailto:
 - null
 EOF
+  if [ -n "${NATIVE:-}" ]; then
+    [ -d venv-cocotb ] || { python3 -m venv venv-cocotb; ./venv-cocotb/bin/pip install -q caravel-cocotb; }
+    # The flow only calls `docker run <options> <image> sh -ec <command>`: run the command here.
+    mkdir -p native
+    cat > native/docker <<'EOF'
+#!/usr/bin/env bash
+while [ $# -gt 0 ] && [ "$1" != efabless/dv:cocotb ]; do
+  [ "$1" = -e ] && { [[ "$2" == DISPLAY=* ]] || export "$2"; shift; }; shift; done
+shift; [ $# -gt 0 ] || exit 0
+c="${3//\/opt\/riscv\/bin/$HOME/tools/riscv32-gcc/bin}"
+exec bash -ec "$c"
+EOF
+    chmod +x native/docker; echo "setup done in $env_dir"; exit 0
+  fi
   [ -d venv-cocotb ] || { nix-shell -p python312 --run "python3 -m venv venv-cocotb"; \
     ./venv-cocotb/bin/python3 -m pip install -q --upgrade pip caravel-cocotb; }
   sg docker -c "docker pull efabless/dv:cocotb"
@@ -58,14 +76,17 @@ fi
 test="${1:?usage: run_caravel_test.sh setup | <test> [tag]}"
 tag="${2:-$test}"
 src="$here/$test"
+PATH="$HOME/tools/riscv32-gcc/bin:$PATH"
 
 # 1. Our design as one plain-Verilog file (the ASIC flow's file list).
+design=(); [ -f "$src/$test.S" ] || design=(-DWITH_ACCEL -DNN_FAST_SIM)
+config=config.json; [ ${#design[@]} = 0 ] || config=config_accel.json
 files=$(cd "$repo" && python3 -c "
-import json; c=json.load(open('asic/caravel_wrapper/config.json'))
+import json; c=json.load(open('asic/caravel_wrapper/$config'))
 fs=[v.replace('dir::../../','') for v in c['VERILOG_FILES'] if 'blackbox' not in v]
 print(' '.join(fs))")
-(cd "$repo" && nix-shell -p haskellPackages.sv2v --run \
-  "sv2v -DSYNTHESIS -DUSE_POWER_PINS --top=user_project_wrapper $files -w $proj/verilog/rtl/riscv_soc_sv2v.v")
+with() { if [ -n "${SV2V:-}" ]; then bash -c "$1"; else nix-shell -p haskellPackages.sv2v --run "$1"; fi; }
+(cd "$repo" && with "${SV2V:-sv2v} -DSYNTHESIS -DUSE_POWER_PINS ${design[*]} --top=user_project_wrapper $files -w $proj/verilog/rtl/riscv_soc_sv2v.v")
 
 cp "$repo/sim/models/CF_SRAM_1024x32.v" "$proj/verilog/rtl/"
 
@@ -75,9 +96,14 @@ mkdir -p "$t"
 cp "$src/$test.py" "$src/$test.yaml" "$t/"
 cp "$repo/sw/caravel_fw/run_program.c" "$t/$test.c"
 tmp=$(mktemp -d)
+if [ -f "$src/$test.S" ]; then
 ~/tools/riscv32-gcc/bin/riscv32-unknown-elf-gcc -march=rv32im -mabi=ilp32 -nostdlib -nostartfiles \
     -T "$repo/bench/random/link.ld" -o "$tmp/prog.elf" "$src/$test.S"
 python3 "$repo/riscv-arch-test-config/elf_to_hex.py" "$tmp/prog.elf" "$tmp/p.imem.hex" "$tmp/p.dmem.hex" .text .data > /dev/null
+else   # also runs it on riscv_soc alone first
+OUT="$tmp" CDEFS="-DTESTS=${INPUTS:-4}" bash "$repo/bench/kws_accel/run.sh" soc > "$tmp/log" 2>&1 || true
+mv "$tmp/imem.hex" "$tmp/p.imem.hex"; mv "$tmp/dmem.hex" "$tmp/p.dmem.hex"
+fi
 python3 "$repo/sw/caravel_fw/gen_image.py" "$tmp/p.imem.hex" "$tmp/p.dmem.hex" "$t/prog_image.h"
 rm -rf "$tmp"
 grep -q "from $test.$test import $test" "$proj/verilog/dv/cocotb/cocotb_tests.py" || \
@@ -86,7 +112,12 @@ grep -q "from $test.$test import $test" "$proj/verilog/dv/cocotb/cocotb_tests.py
 # 3. Run (the flow uses `docker run -it`, so give it a pseudo-terminal).
 cd "$proj/verilog/dv/cocotb"
 rm -rf "sim/$tag"
+if [ -n "${NATIVE:-}" ]; then
+PATH="$env_dir/native:$env_dir/venv-cocotb/bin:$PATH" USER="$(id -un)" script -qec \
+  "caravel_cocotb -t $test -tag $tag -no_wave" "$env_dir/$tag.log" > /dev/null 2>&1 || true
+else
 sg docker -c "script -qec '$env_dir/venv-cocotb/bin/caravel_cocotb -t $test -tag $tag -no_wave' /dev/null" > /dev/null 2>&1 || true
+fi
 log="sim/$tag/RTL-$test/test.log"
 grep -E "\[TEST\]|TESTS=" "$log" | cut -c1-200
 grep -q "FAIL=0" "$log"

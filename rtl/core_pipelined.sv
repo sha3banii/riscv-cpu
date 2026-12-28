@@ -447,6 +447,10 @@ module core_pipelined #(
       logic [DAW-1:0] p_addr;
       logic [63:0]    p_data;
       logic [1:0]     p_half;
+      logic           pb_v, pb_we;         // the accelerator's second access
+      logic [1:0]     pb_half;
+      logic [15:3]    pb_addr;
+      logic [63:0]    pb_rdata_d, pb_rdata;
       if (ACCEL) begin : g_accel
         // Its own copy: its flops are clocked late, and the hold fix for them
         // would delay the core's reset too.
@@ -472,6 +476,12 @@ module core_pipelined #(
             .p_addr_o  (p_addr),
             .p_half_o  (p_half),
             .p_data_o  (p_data),
+            .pb_v_o    (pb_v),
+            .pb_we_o   (pb_we),
+            .pb_half_o (pb_half),
+            .pb_addr_o (pb_addr),
+            .pb_rdata_d_i(pb_rdata_d),
+            .pb_rdata_i(pb_rdata),
             .busy_o    (acc_busy)
         );
       end else begin : g_no_accel
@@ -482,6 +492,10 @@ module core_pipelined #(
         assign p_addr = ld_addr_i[DAW+1:2];
         assign p_half = 2'b0;
         assign p_data = {32'b0, ld_data_i};
+        assign pb_v    = 1'b0;
+        assign pb_we   = 1'b0;
+        assign pb_half = 2'b0;
+        assign pb_addr = '0;
       end
       dmem_banked #(.NBANKS(DMEM_BANKS), .INIT_FILE(DMEM_INIT_FILE), .WIDE(ACCEL)) u_dmem (
           .clk_i      (clk_i),
@@ -497,7 +511,13 @@ module core_pipelined #(
           .ld_addr_i  (p_addr),
           .ld_half_i  (p_half),
           .ld_data_i  (p_data),
-          .ld_rdata_o (dmem_port_rd)
+          .ld_rdata_o (dmem_port_rd),
+          .pb_v_i     (pb_v),
+          .pb_we_i    (pb_we),
+          .pb_half_i  (pb_half),
+          .pb_addr_i  (pb_addr),
+          .pb_rdata_d_o(pb_rdata_d),
+          .pb_rdata_o (pb_rdata)
       );
       assign dmem_word_mem = 32'b0;   // no MEM-stage word (LOAD_FMT_WB only)
     end else begin : gen_dmem_ff

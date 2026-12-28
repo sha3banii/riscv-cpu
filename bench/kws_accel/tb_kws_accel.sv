@@ -8,6 +8,7 @@ module tb_kws_accel #(
     parameter     IMEM_HEX = "imem.hex",
     parameter     DMEM_HEX = "dmem.hex",
     parameter     VEC_HEX  = "vectors.hex",
+    parameter int MBOX = 'hF000,
     parameter int NVEC = 4
 );
   logic clk = 0, rst_n = 0;
@@ -20,19 +21,18 @@ module tb_kws_accel #(
   ) DUT (.clk_i(clk), .rst_ni(rst_n), .ld_en_i(1'b0), .ld_imem_i(1'b0), .ld_we_i(1'b0),
          .ld_re_i(1'b0), .ld_addr_i(32'b0), .ld_data_i(32'b0));
 
-  // The mailbox, at 0xF000: in the last bank, or, with the accelerator, in the
-  // last two of 12, which its words alternate between.
-  localparam int B1 = ACCEL ? 11 : 15, B0 = B1 - 1;
+  // The mailbox's bank, or, with the accelerator, the two its words alternate between.
+  localparam int B0 = ACCEL ? 2*(MBOX >> 13) : MBOX >> 12, B1 = ACCEL ? B0 + 1 : B0, W0 = ACCEL ? (MBOX & 'h1FFF)/8 : (MBOX & 'hFFF)/4;
   `define BANK(b) DUT.gen_dmem_sram.u_dmem.u_banks.g_bank[b].u_macro.mem
   function automatic logic [31:0] mb(int w);
-    return !ACCEL ? `BANK(B1)[w] : w % 2 == 1 ? `BANK(B1)[512 + w/2] : `BANK(B0)[512 + w/2];
+    return !ACCEL ? `BANK(B0)[W0 + w] : w % 2 == 1 ? `BANK(B1)[W0 + w/2] : `BANK(B0)[W0 + w/2];
   endfunction
   function automatic void mb_set(int w, logic [31:0] x);
-    if (!ACCEL) `BANK(B1)[w] = x; else if (w % 2 == 1) `BANK(B1)[512 + w/2] = x; else `BANK(B0)[512 + w/2] = x;
+    if (!ACCEL) `BANK(B0)[W0 + w] = x; else if (w % 2 == 1) `BANK(B1)[W0 + w/2] = x; else `BANK(B0)[W0 + w/2] = x;
   endfunction
   logic [7:0] vec [NVEC*502];
   longint cyc = 0, t0, total = 0, tmark, best = 0, worst = 0;
-  int bad = 0;
+  int bad = 0, early;
   logic [31:0] mark_q = 0;
   always @(posedge clk) begin
     cyc <= cyc + 1;
@@ -46,12 +46,55 @@ module tb_kws_accel #(
     `define ACC DUT.gen_dmem_sram.g_accel.u_accel_port.u_accel
     int op = 0;
     longint macs = 0, port = 0, blocked = 0, busy = 0, idle = 0;
-    always @(posedge clk) if (total == 0) begin
+    // What each busy cycle of the first inference was used for, per operation:
+    // what memory port A moved, or why it stood still (_col: port B needed the same banks).
+    localparam int NU = 10;
+    string uname [NU] = '{"  weights", "  dw_input", " param_col", "   buffer", " descript", " write_col",
+                          " core_has", " wait_out", " dw_group", "    other"};
+    int use_n [0:12][NU];
+    longint op_macs [0:12];
+    int u;
+    always @(posedge clk) if (total == 0 && `ACC.busy_o) begin
+      if (`ACC.req_v) u = `ACC.core_req_i ? 6 : !`ACC.gnt ? (`ACC.reqb_we ? 5 : 2) : `ACC.req_tag.desc ? 4 : `ACC.req_tag.bufw ? 3 :
+                          `ACC.c_dw ? 1 : 0;
+      else u = (`ACC.state == 5 || `ACC.state == 7) ? 7 : `ACC.state == 8 ? 8 : 9;
+      use_n[op][u] <= use_n[op][u] + 1;
+      if (`ACC.mem_re_o && `ACC.req_tag.mac)
+        op_macs[op] <= op_macs[op] + 8*(`ACC.c_dw ? 64'($countones(`ACC.req_tag.rv)) : 64'(`ACC.req_tag.nr) + 1);
+    end
+    // The core lays out conv1's later patches while the accelerator works on the earlier ones: every
+    // word must be written before it is read (buf_b, by address: when the core last wrote it).
+    longint wrote [bit [15:0]], margin = 1 << 30;
+    int early = 0;
+    bit [15:3] rd_seen [$];
+    always @(posedge clk) begin
+      if (`ACC.core_we_word_i && !`ACC.core_req_i) $error("monitor");
+      if (`ACC.core_we_word_i) begin
+        wrote[`ACC.core_addr_i] = cyc;
+        if (op % 11 == 1 && `ACC.busy_o) foreach (rd_seen[i]) if (rd_seen[i] == `ACC.core_addr_i[15:3]) early++;
+      end
+      if (`ACC.state == 3) rd_seen.delete();
+      if (`ACC.mem_re_o && `ACC.req_tag.bufw && !`ACC.c_dw && op % 11 == 1) begin
+        rd_seen.push_back(`ACC.mem_addr_o);
+        for (int h = 0; h < 2; h++) if (wrote.exists({`ACC.mem_addr_o, 1'(h), 2'b0}) && cyc - wrote[{`ACC.mem_addr_o, 1'(h), 2'b0}] < margin)
+            margin = cyc - wrote[{`ACC.mem_addr_o, 1'(h), 2'b0}];
+      end
+    end
+    function automatic void table_out();
+      int sum;
+      $write("  op"); for (int i = 0; i < NU; i++) $write("%s", uname[i]); $display("   cycles  multipliers in use");
+      for (int o = 1; o <= (op < 11 ? op : 11); o++) begin
+        sum = 0; $write("  %2d", o - 1);
+        for (int i = 0; i < NU; i++) begin sum += use_n[o][i]; $write(" %8d", use_n[o][i]); end
+        $display(" %8d  %5.1f%%", sum, 100.0 * real'(op_macs[o]) / 64.0 / real'(sum));
+      end
+    endfunction
+    always @(posedge clk) begin
       if (`ACC.state == 3) begin
-        $display("  accelerator operation %0d starts at %0d", op, cyc - t0);
+        if (total == 0) $display("  accelerator operation %0d starts at %0d", op, cyc - t0);
         op <= op + 1;
       end
-      if (`ACC.busy_o) begin
+      if (`ACC.busy_o && total == 0) begin
         busy <= busy + 1;
         if (`ACC.gnt) port <= port + 1;
         if (`ACC.core_req_i && `ACC.req_v) blocked <= blocked + 1;
@@ -104,13 +147,19 @@ module tb_kws_accel #(
     end
     $display("%0d inferences, %0d of %0d outputs wrong; cycles per inference: mean %0d (min %0d, max %0d)",
              NVEC, bad, 12*NVEC, total/NVEC, best, worst);
-    if (bad == 0) $display("ALL TESTS PASSED"); else $display("FAILED");
+    if (bad == 0 && early == 0) $display("ALL TESTS PASSED"); else $display("FAILED");
     $finish;
   end
 `ifndef NL
+  if (!ACCEL) assign early = 0;
   if (ACCEL) begin : g_rep
+    assign early = g_mon.early;
     final $display("  accelerator, first inference: busy %0d cycles, %0d port accesses, %0d MACs, %0d cycles lost to the core",
                    g_mon.busy, g_mon.port, g_mon.macs, g_mon.blocked);
+    final g_mon.table_out();
+    final $display("  conv1 patches: %0d words read too early, the closest read %0d cycles after its write", g_mon.early, g_mon.margin);
   end
+`else
+  assign early = 0;
 `endif
 endmodule

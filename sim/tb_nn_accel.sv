@@ -23,15 +23,21 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
   logic [15:2] p_addr;
   logic [1:0]  p_half;
   logic [63:0] p_data;
+  logic        pb_v, pb_we;
+  logic [1:0]  pb_half;
+  logic [15:3] pb_addr;
+  logic [63:0] pb_rdata_d, pb_rdata;
   nn_accel_port u_port (
       .clk_i(clk), .rst_ni(rst_n), .addr_i(addr), .re_i(re), .we_i(we), .wdata_i(wdata),
       .size_i(size), .rdata_wb_i(p_rdata), .ld_en_i(1'b0), .ld_we_i(1'b0), .ld_re_i(1'b0),
       .ld_addr_i(14'b0), .ld_data_i(32'b0), .p_en_o(p_en), .p_we_o(p_we), .p_re_o(p_re),
-      .p_addr_o(p_addr), .p_half_o(p_half), .p_data_o(p_data));
+      .p_addr_o(p_addr), .p_half_o(p_half), .p_data_o(p_data),
+      .pb_v_o(pb_v), .pb_we_o(pb_we), .pb_half_o(pb_half), .pb_addr_o(pb_addr), .pb_rdata_d_i(pb_rdata_d), .pb_rdata_i(pb_rdata));
   dmem_banked #(.NBANKS(16), .WIDE(1'b1)) u_dmem (
       .clk_i(clk), .addr_i(addr), .re_i(re), .we_i(we), .wdata_i(wdata), .size_i(size),
       .rdata_wb_o(rdata), .ld_en_i(p_en), .ld_we_i(p_we), .ld_re_i(p_re), .ld_addr_i(p_addr),
-      .ld_half_i(p_half), .ld_data_i(p_data), .ld_rdata_o(p_rdata));
+      .ld_half_i(p_half), .ld_data_i(p_data), .ld_rdata_o(p_rdata),
+      .pb_v_i(pb_v), .pb_we_i(pb_we), .pb_half_i(pb_half), .pb_addr_i(pb_addr), .pb_rdata_d_o(pb_rdata_d), .pb_rdata_o(pb_rdata));
 
   // Backdoor. Words alternate between the banks of a pair.
   logic [31:0] img [16384];
@@ -100,7 +106,7 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
   int res_a [$], res_v [$];
   task automatic make_op(int d, bit last);
     bit dw, single, rew, pad;
-    int k, ncg, oc, npx, yzp, in, st, out, opitch, ipitch, irow, w, h, nx, ny, kw, kh, sz, p, e, m, b, acc, q, sp, orow;
+    int k, ncg, oc, npx, yzp, in, st, pr, out, opitch, ipitch, irow, w, h, nx, ny, kw, kh, sz, p, e, m, b, acc, q, sp, orow;
     dw = rnd(0, 1) == 1; single = rnd(0, 3) == 0; rew = 0; pad = 0;
     yzp = rnd(0, 2) == 0 ? -128 : rnd(-128, 127);
     ncg = rnd(1, dw ? 3 : 5); oc = 8*ncg;
@@ -125,7 +131,8 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
       in = (prev_len >= h*irow && rnd(0, 1) == 1) ? prev_out : alloc(h*irow);
     end
     opitch = oc + 8*rnd(0, 2);
-    st = alloc(dw ? (rew ? 1 : ncg)*(8 + k)*8 : oc*(2 + k)*4);
+    st = alloc(dw ? (rew ? 1 : ncg)*k*8 : oc*k*4);
+    pr = alloc(dw && rew ? 64 : oc*8);
     orow = nx*opitch + 8*rnd(0, 2);     // depthwise: output rows may have gaps
     out = alloc(dw ? ny*orow : npx*opitch);
     img[d/4]   = {8'($urandom), 8'(yzp), 8'(ncg - 1), 4'(k - 1), rew, last, single, dw};
@@ -135,10 +142,10 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
     img[d/4+4] = {16'(irow), 16'(ipitch)};
     img[d/4+5] = {16'(opitch), dw ? 16'(orow) : 16'(npx)};
     img[d/4+6] = {8'(ny - 1), 8'(nx - 1), 8'(h - 1), 8'(w - 1)};
-    img[d/4+7] = {15'b0, pad, 8'(kh - 1), 8'(kw - 1)};
+    img[d/4+7] = {pad, 7'(kh - 1), 8'(kw - 1), 16'(pr)};
     // Parameters (weights are the image's random bytes already).
     for (int s = 0; s < (dw ? (rew ? 1 : ncg)*8 : oc); s++) begin
-      sp = dw ? st + (s/8)*(8 + k)*8 + (s%8)*8 : st + s*(2 + k)*4;
+      sp = pr + s*8;
       sz = rnd(0, 5) == 0 ? rnd(0, 15) : rnd(4, 10);
       b = rnd(0, 7) == 0 ? rnd(-2000000, 2000000) : rnd(-60000, 60000);
       if (dw) b -= 128*64*rnd(0, 2);
@@ -147,24 +154,24 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
     end
     if (dw && rew && k == 16) begin        // one weight for all positions
       e = rnd(-128, 127);
-      for (int t = 0; t < 32; t++) img[st/4 + 16 + t] = {4{8'(e)}};
+      for (int t = 0; t < 32; t++) img[st/4 + t] = {4{8'(e)}};
     end
     // Model.
     for (p = 0; p < npx; p++) for (int c = 0; c < oc; c++) begin
       if (!dw) begin
-        sp = st + c*(2 + k)*4;
+        sp = st + c*k*4;
         acc = 0;
-        for (int i = 0; i < 4*k; i++) acc += rb(in + p*4*k + i) * rb(sp + 8 + i);
+        for (int i = 0; i < 4*k; i++) acc += rb(in + p*4*k + i) * rb(sp + i);
       end else begin
-        sp = st + (rew ? 0 : c/8)*(8 + k)*8;
+        sp = st + (rew ? 0 : c/8)*k*8;
         acc = 0;
         for (int y = 0; y < kh; y++) for (int x = 0; x < kw; x++) begin
           automatic int iy = p/nx + y - int'(pad), ix = p%nx + x - int'(pad);
           if (iy >= 0 && iy < h && ix >= 0 && ix < w)
-            acc += (rb(in + iy*irow + ix*ipitch + c) + 128) * rb(sp + 64 + 8*((y*kw + x) % 16) + c%8);
+            acc += (rb(in + iy*irow + ix*ipitch + c) + 128) * rb(sp + 8*((y*kw + x) % 16) + c%8);
         end
-        sp += (c%8)*8;
       end
+      sp = pr + (dw && rew ? c%8 : c)*8;
       b = int'(signed'(img[sp/4][23:0])); e = int'(img[sp/4][27:24]); m = int'(img[sp/4+1]);
       acc += b;
       q = requant(acc, m, e, single, yzp);

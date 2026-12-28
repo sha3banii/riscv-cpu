@@ -111,7 +111,7 @@ module imem_pipelined #(
   /* verilator lint_on UNUSEDSIGNAL */
 
   initial begin
-    if (INIT_FILE != "") $readmemh(INIT_FILE, mem);
+    if (INIT_FILE != "" && !USE_SRAM) $readmemh(INIT_FILE, mem);
   end
 
   // With DUP_RS (the ASIC build), the instruction register is itself a
@@ -143,6 +143,14 @@ module imem_pipelined #(
 `endif
     sram_banks #(.NBANKS(NBANKS), .INIT_FILE(INIT_FILE), .COPY(2), .EXT_CS(1'b1)) u_banks (
         .half_i   (2'b0),
+        .pair_ad_i('0),
+        .pair_we_i('0),
+        .b_cs_i   ('0),
+        .b_we_i   (1'b0),
+        /* verilator lint_off PINCONNECTEMPTY */
+        .rdatab_d_o(),
+        .rdatab_o (),
+        /* verilator lint_on PINCONNECTEMPTY */
         .din_hi_i (32'b0),
         .clk_i    (clk_i),
         .cs_i     (cs),

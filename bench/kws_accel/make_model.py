@@ -32,35 +32,37 @@ def emit(name, words):
 
 
 def matmul(name, w, b, m, s, fold=0):
-    """Per output channel: parameters, then its row of weights."""
+    """Weights: a row per output channel. Parameters: one beat per channel."""
     n, k = len(b), len(w) // len(b)
     assert k % 8 == 0
-    ws = []
+    ws, ps = [], []
     for c in range(n):
         r = w[c * k:(c + 1) * k]
         bias = b[c] - fold * sum(r)
         # 24-bit accumulator: the largest partial sum cannot overflow it.
         assert abs(bias) + sum(abs(x) for x in r) * 128 < 1 << 23
-        ws += params(bias, m[c], s[c]) + [word(r[i:i + 4]) for i in range(0, k, 4)]
+        ps += params(bias, m[c], s[c])
+        ws += [word(r[i:i + 4]) for i in range(0, k, 4)]
     # Outputs come 8 at a time: the missing ones get weights of 0.
-    ws += (params(0, 1 << 30, 0) + [0] * (k // 4)) * (-n % 8)
-    emit(name, ws)
+    ps += params(0, 1 << 30, 0) * (-n % 8)
+    ws += [0] * (k // 4) * (-n % 8)
+    emit('st_' + name, ws)
+    emit('pr_' + name, ps)
 
 
 # conv1: kws_model.h leaves the input zero point out of the bias.
-matmul('st_c1', A['c1_w'], A['c1_b'], A['c1_m'], A['c1_s'], fold=D['C1_XZP'])
+matmul('c1', A['c1_w'], A['c1_b'], A['c1_m'], A['c1_s'], fold=D['C1_XZP'])
 for i in range(4):
     # The accelerator's depthwise adds 128 to the input itself.
     assert D[f'DW{i}_XZP'] == -128
     w, b, m, s = (A[f'dw{i}_{x}'] for x in 'wbms')
     ws = []
     for g in range(0, 64, 8):
-        for c in range(g, g + 8):
-            ws += params(b[c], m[c], s[c])
         ws += [word(w[t * 64 + g + h:t * 64 + g + h + 4]) for t in range(9) for h in (0, 4)]
     emit(f'st_dw{i}', ws)
-    matmul(f'st_pw{i}', *(A[f'pw{i}_{x}'] for x in 'wbms'))
-matmul('st_fc', A['fc_w'], A['fc_b'], [D['FC_M']] * 12, [D['FC_S']] * 12)
+    emit(f'pr_dw{i}', [x for c in range(64) for x in params(b[c], m[c], s[c])])
+    matmul(f'pw{i}', *(A[f'pw{i}_{x}'] for x in 'wbms'))
+matmul('fc', A['fc_w'], A['fc_b'], [D['FC_M']] * 12, [D['FC_S']] * 12)
 
 # Average pool over 125 pixels as a depthwise layer with every weight 64 and
 # multiplier 1/(64*125). Exact for every possible sum, checked here.
@@ -70,5 +72,6 @@ for total in range(-128 * 125, 127 * 125 + 1):
     v = (64 * total * mult + (1 << 30)) >> 31
     got = (v + 2048 - (v < 0)) >> 12
     assert got == want
-emit('st_pool', params(-128 * 125 * 64, mult, shift) * 8 + [0x40404040] * 32)
+emit('st_pool', [0x40404040] * 32)
+emit('pr_pool', params(-128 * 125 * 64, mult, shift) * 8)
 open(sys.argv[2], 'w').write("\n".join(out) + "\n")

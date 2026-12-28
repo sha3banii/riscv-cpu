@@ -8,6 +8,8 @@
 // core makes no access. So the core's address, data and mask paths gain no
 // logic: only the multiplexer's select changes, from the static ld_en_i to
 // "or the core has no load or store in EX", which comes off the ID/EX register.
+// The accelerator's port B goes to dmem_banked on its own: it uses other banks
+// than port A in the same cycle.
 module nn_accel_port (
     input  logic          clk_i,
     input  logic          rst_ni,
@@ -32,14 +34,19 @@ module nn_accel_port (
     output logic          p_re_o,
     output logic [15:2]   p_addr_o,
     output logic [1:0]    p_half_o,   // even word, odd word
-    output logic [63:0]   p_data_o,
+    output logic [63:0]   p_data_o,   // the loader's, or port B's
+    output logic          pb_v_o,     // port B: takes effect in cycles with p_en_o
+    output logic          pb_we_o,
+    output logic [1:0]    pb_half_o,
+    output logic [15:3]   pb_addr_o,
+    input  logic [63:0]   pb_rdata_d_i,
+    input  logic [63:0]   pb_rdata_i,
     output logic          busy_o     // working, registered (the core's WFI)
 );
 
-  logic        a_re, a_we, core_req, busy;
+  logic        a_re, core_req, busy;
   logic [15:3] a_addr;
-  logic [1:0]  a_half;
-  logic [63:0] a_wdata;
+  logic [63:0] b_wdata;
   assign core_req = re_i || we_i;
 
   nn_accel u_accel (
@@ -50,20 +57,24 @@ module nn_accel_port (
       .core_addr_i   (addr_i[15:0]),
       .core_wdata_i  (wdata_i),
       .mem_re_o      (a_re),
-      .mem_we_o      (a_we),
-      .mem_half_o    (a_half),
       .mem_addr_o    (a_addr),
-      .mem_wdata_o   (a_wdata),
       .mem_rdata_i   (rdata_wb_i),
+      .memb_v_o      (pb_v_o),
+      .memb_we_o     (pb_we_o),
+      .memb_half_o   (pb_half_o),
+      .memb_addr_o   (pb_addr_o),
+      .memb_wdata_o  (b_wdata),
+      .memb_rdata_d_i(pb_rdata_d_i),
+      .memb_rdata_i  (pb_rdata_i),
       .busy_o        (busy)
   );
   always_ff @(posedge clk_i) busy_o <= busy && rst_ni;
 
   assign p_en_o   = ld_en_i || !core_req;
-  assign p_we_o   = ld_en_i ? ld_we_i   : a_we;
+  assign p_we_o   = ld_en_i && ld_we_i;
   assign p_re_o   = ld_en_i ? ld_re_i   : a_re;
   assign p_addr_o = ld_en_i ? ld_addr_i : {a_addr, 1'b0};
-  assign p_half_o = ld_en_i ? {ld_addr_i[2], !ld_addr_i[2]} : a_half;
-  assign p_data_o = ld_en_i ? {2{ld_data_i}} : a_wdata;
+  assign p_half_o = ld_en_i ? {ld_addr_i[2], !ld_addr_i[2]} : 2'b11;
+  assign p_data_o = ld_en_i ? {2{ld_data_i}} : b_wdata;
 
 endmodule
