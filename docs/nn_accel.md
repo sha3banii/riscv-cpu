@@ -96,7 +96,7 @@ passes with the gate. Keyword spotting hung there, because of the simulation, no
   make 0 x unknown 0; Icarus Verilog's `*` makes it unknown, and the program then never ended. The
   `NN_FAST_SIM` multiplier now gives 0. With 40 random power-up states of all registers and memories (Verilator, whole user
   design) every run had 0 outputs wrong in the same 58,945 cycles.
-- The whole-Caravel run with this multiplier has not finished yet.
+- With this multiplier the whole-Caravel run passes: one input, 0 outputs wrong, 58,945 cycles, as on our design alone.
 
 Caravel's own circuits and the pads are not in any of these figures, and leakage grows with temperature.
 
