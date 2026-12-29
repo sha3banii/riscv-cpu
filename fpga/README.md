@@ -7,6 +7,9 @@ Not tried on a board: the goal was that it fits and meets timing.
 
 ## Result (2026-12-28)
 
+**These are of the accelerator as of 2026-12-28.** The faster one of 2026-12-29 takes 53,134 cycles, but its first placement reached only
+62.8MHz (the core's path below, with longer wires); others are being tried.
+
 Yosys 0.72 and openXC7's nextpnr, placed and routed for the XC7A35T:
 
 | | Used | Of | |

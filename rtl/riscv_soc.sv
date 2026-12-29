@@ -9,6 +9,9 @@
 // unrelated: single bits cross through two-flop synchronizers, and every
 // memory access from the bus goes through one toggle handshake into the
 // core's clock domain (docs/caravel_soc.md).
+// The core's clock stops while there is nothing to do: run = 0, no memory access
+// from the bus pending, no reset. Only the synchronizers and the switch's control keep
+// running (clk_free). Firmware sees no difference, except the power (docs/nn_accel.md).
 //
 // Wishbone map (offsets from 0x3000_0000):
 //   0x0_0000  CTRL    rw  bit 0 run: 0 holds the core in reset (memory
@@ -59,6 +62,11 @@ module riscv_soc #(
 
   logic run;                 // CTRL.run
   logic done_w, fail_w;      // synchronized from the core domain
+  // The core side has seen run, and cleared the last run's done and fail in the same cycle. A cycle later
+  // than their synchronizers, so STATUS never shows the last run's flags after a start.
+  logic started_w, started_q, flags_ok;
+  always_ff @(posedge wb_clk_i) started_q <= started_w;
+  assign flags_ok = !run || started_q;
   logic [63:0] cycles_c;     // core domain, frozen at done
 
   // Memory access handshake (toggle request / toggle acknowledge). The
@@ -101,7 +109,7 @@ module riscv_soc #(
             end else begin
               case (wbs_adr_i[4:2])
                 3'd0:    wbs_dat_o <= {31'b0, run};
-                3'd1:    wbs_dat_o <= {29'b0, fail_w, done_w, run};
+                3'd1:    wbs_dat_o <= {29'b0, fail_w && flags_ok, done_w && flags_ok, run};
                 3'd2:    wbs_dat_o <= cycles_c[31:0];
                 3'd3:    wbs_dat_o <= cycles_c[63:32];
                 default: wbs_dat_o <= 32'b0;
@@ -116,25 +124,40 @@ module riscv_soc #(
   // ======================= crossings =================================
   // Two flops per single-bit crossing: the first may go metastable, the
   // second samples a settled value.
+  logic clk_free, clk_c;     // core_clk_i, and behind the clock switch
+  assign clk_free = core_clk_i;
   logic run_c, ld_req_c, ld_ack_t, rst_c;
-  logic done_c, fail_c;
+  logic done_c, fail_c, run_d1;
   // The core domain's own reset: Caravel's wb_rst_i, synchronized. Without
   // it the handshake flops could power up mismatched and perform a
   // spurious access before the firmware does anything.
-  sync2 u_s_rst  (.clk_i(core_clk_i), .d_i(wb_rst_i), .q_o(rst_c));
-  sync2 u_s_run  (.clk_i(core_clk_i), .d_i(run),      .q_o(run_c));
-  sync2 u_s_req  (.clk_i(core_clk_i), .d_i(ld_req_t), .q_o(ld_req_c));
+  sync2 u_s_rst  (.clk_i(clk_free), .d_i(wb_rst_i), .q_o(rst_c));
+  sync2 u_s_run  (.clk_i(clk_free), .d_i(run),      .q_o(run_c));
+  sync2 u_s_req  (.clk_i(clk_free), .d_i(ld_req_t), .q_o(ld_req_c));
   sync2 u_s_ack  (.clk_i(wb_clk_i),   .d_i(ld_ack_t), .q_o(ld_ack_t_s));
+  sync2 u_s_strt (.clk_i(wb_clk_i),   .d_i(run_d1),   .q_o(started_w));
   sync2 u_s_done (.clk_i(wb_clk_i),   .d_i(done_c),   .q_o(done_w));
   sync2 u_s_fail (.clk_i(wb_clk_i),   .d_i(fail_c),   .q_o(fail_w));
 
-  // ======================= core_clk_i domain =========================
+  // ======================= clock switch ==============================
+  // On from a cycle after a reason to run until 16 cycles after the last one: time for the core and
+  // the accelerator to take their reset and for an access to finish. The enable comes straight from a flop.
+  logic       clk_want, clk_on;
+  logic [3:0] clk_tail;
+  assign clk_want = rst_c || run_c || ld_req_c != ld_ack_t;
+  always_ff @(posedge clk_free) begin
+    clk_on   <= clk_want || clk_tail != 4'd0;
+    clk_tail <= clk_want ? 4'd15 : clk_tail - 4'(clk_tail != 4'd0);
+  end
+  soc_clkgate u_clk (.clk_i(clk_free), .en_i(clk_on), .clk_o(clk_c));
+
+  // ======================= core clock domain (clk_c) =================
   // Memory access while run_c = 0. The core leaves reset two cycles after
   // the loader lets go of the memories, so the instruction SRAM can read
   // address 0 before the first fetch (as after any reset).
-  logic ld_en, run_d1, core_rst_n, run_start;
+  logic ld_en, core_rst_n, run_start;
   assign ld_en = !run_c;
-  always_ff @(posedge core_clk_i) begin
+  always_ff @(posedge clk_c) begin
     run_d1 <= run_c;
     core_rst_n <= run_c && run_d1;   // straight from a flop: it reaches every corner
   end
@@ -147,7 +170,7 @@ module riscv_soc #(
   logic       ld_seen, ld_we, ld_re;
   logic [1:0] ld_rd_wait;
   logic [31:0] ld_rdata;
-  always_ff @(posedge core_clk_i) begin
+  always_ff @(posedge clk_c) begin
     if (rst_c) begin
       ld_seen    <= 1'b0;
       ld_we      <= 1'b0;
@@ -174,7 +197,7 @@ module riscv_soc #(
   // Done/fail: the core's halt flags, held until the next run starts (the
   // core's own clear when the firmware stops it to read results).
   logic halt, halt_fail;
-  always_ff @(posedge core_clk_i) begin
+  always_ff @(posedge clk_c) begin
     if (rst_c || run_start) begin
       done_c <= 1'b0;
       fail_c <= 1'b0;
@@ -186,9 +209,9 @@ module riscv_soc #(
 
   // Enabled a cycle late at both ends: the reset release is slow to arrive.
   logic count_q;
-  always_ff @(posedge core_clk_i) count_q <= core_rst_n && !done_c && !rst_c;
+  always_ff @(posedge clk_c) count_q <= core_rst_n && !done_c && !rst_c;
   cycle_counter #(.W(8), .N(8)) u_cycles (
-      .clk_i  (core_clk_i),
+      .clk_i  (clk_c),
       .clear_i(rst_c || run_start),
       .en_i   (count_q),
       .q_o    (cycles_c)
@@ -205,7 +228,7 @@ module riscv_soc #(
       .DMEM_BANKS   (ACCEL ? 12 : 16),
       .ACCEL        (ACCEL)
   ) u_core (
-      .clk_i      (core_clk_i),
+      .clk_i      (clk_c),
       .rst_ni     (core_rst_n),
       .retired_o  (retired),
       .pc_o       (pc),
@@ -237,4 +260,30 @@ module sync2 (
     meta <= d_i;
     q_o  <= meta;
   end
+endmodule
+
+// The core clock's switch: the library's clock gate on the ASIC, a model of it in simulation.
+module soc_clkgate (
+    input  logic clk_i,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic en_i,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic clk_o
+);
+`ifndef SYNTHESIS
+  `define SOC_GATE_MODEL
+`elsif SIM_CLKGATE                         // whole-Caravel simulation: SYNTHESIS is defined there too
+  `define SOC_GATE_MODEL
+`endif
+`ifdef NN_CLKGATE
+  sky130_fd_sc_hd__dlclkp_4 u_gate (.CLK(clk_i), .GATE(en_i), .GCLK(clk_o));
+`elsif SOC_GATE_MODEL
+  logic q;                                 // open while the clock is low
+  /* verilator lint_off LATCH */
+  always_latch if (!clk_i) q = en_i;
+  /* verilator lint_on LATCH */
+  assign clk_o = clk_i && q;
+`else
+  assign clk_o = clk_i;
+`endif
 endmodule

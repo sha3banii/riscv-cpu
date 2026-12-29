@@ -89,9 +89,20 @@ halt, fail, run and the cycle counter.
 | `run` | bus → core | two-flop synchronizer |
 | memory-access request (toggle) | bus → core | two-flop synchronizer; address, write data and read/write held stable by the bus side until the acknowledge returns |
 | memory-access acknowledge (toggle) | core → bus | two-flop synchronizer; a read's data is captured in the core domain and held before the acknowledge toggles |
-| done, fail | core → bus | two-flop synchronizer |
+| done, fail | core → bus | two-flop synchronizer. After a start STATUS shows them only once the core side has confirmed the start (`started_q`), by when the last run's are cleared |
 | `wb_rst_i` | bus → core | two-flop synchronizer (the core domain's own reset: without it the loader handshake could power up mismatched and write) |
 | CYCLES | core → bus | read only after done: the counter is frozen, so no synchronizer |
+
+**The core's clock stops when there is nothing to do** (2026-12-29): `run` = 0, no memory access from the bus waiting, no
+reset. One clock gate (`soc_clkgate`) sits in front of everything on `user_clock2` except the synchronizers and its own
+control, 11 flip-flops. It opens two or three cycles after a start or an access and closes 16 cycles after the
+last reason to run. The firmware does nothing for it but clear `run`, as before. A program that has ended but was not stopped still
+takes power. Tested by `sim/run_soc_clock.sh`: 1,500 random starts, stops, aborted runs and accesses at each of five
+pairs of clocks.
+
+**Fixed on the way:** if the firmware polled STATUS right after starting the core again, it could still see `done` of
+the previous run, unless the core's clock was much faster than the bus. The old design had this too; the new
+test found it.
 
 After loading, the core stays in reset two more cycles with the loader
 released, so the instruction SRAM reads address 0 before the first fetch,

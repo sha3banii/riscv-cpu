@@ -4702,7 +4702,8 @@ finishing results are the limit. Full use is not the goal, speed per area and en
 
 **Idle power was the bigger finding.** With the core stopped, the user area still draws 31mW at 100MHz, because nothing
 stops the clock. Listening at 50 inferences per second at 125MHz, about 90% of the energy would go into waiting. Open, for the user to decide:
-a clock gate at the root of the core's clock, or a slow clock from Caravel (to be checked).
+a clock gate at the root of the core's clock, or a slow clock from Caravel (to be checked). The user chose the clock gate; it is in
+`riscv_soc.sv`. Its test also found that STATUS could show the previous run's `done` just after a restart; fixed.
 
 **Two scripts were wrong or slow:** `asic/power/sim.sh` kept using an old simulator after a new synthesis (now rebuilt;
 the figures published before were checked against their cycle counts and are of the right netlists).

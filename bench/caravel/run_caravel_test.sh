@@ -86,7 +86,7 @@ import json; c=json.load(open('asic/caravel_wrapper/$config'))
 fs=[v.replace('dir::../../','') for v in c['VERILOG_FILES'] if 'blackbox' not in v]
 print(' '.join(fs))")
 with() { if [ -n "${SV2V:-}" ]; then bash -c "$1"; else nix-shell -p haskellPackages.sv2v --run "$1"; fi; }
-(cd "$repo" && with "${SV2V:-sv2v} -DSYNTHESIS -DUSE_POWER_PINS ${design[*]} --top=user_project_wrapper $files -w $proj/verilog/rtl/riscv_soc_sv2v.v")
+(cd "$repo" && with "${SV2V:-sv2v} -DSYNTHESIS -DSIM_CLKGATE -DUSE_POWER_PINS ${design[*]} --top=user_project_wrapper $files -w $proj/verilog/rtl/riscv_soc_sv2v.v")
 
 cp "$repo/sim/models/CF_SRAM_1024x32.v" "$proj/verilog/rtl/"
 

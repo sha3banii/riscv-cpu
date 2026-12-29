@@ -231,6 +231,10 @@ could balance levels across them. It added 2,312 buffers and 51uJ per inference
 `run_accel.sh` (`CTS_BALANCE=0`); in `cts_sram.tcl` itself, without that variable, it
 is on when there are clock gates. `c9` has none.
 
+**Clock gate at the root (since 2026-12-29, no layout with it yet).** `riscv_soc.u_clk` gates the whole core clock. 11 flip-flops
+(`u_s_rst`, `u_s_run`, `u_s_req`, `clk_on`, `clk_tail`) sit before it, so their clock arrives early, by about the depth of the
+tree. Check after CTS: hold from them into the gated logic (`run_c`, `rst_c`, `ld_req_c`), and setup from `ld_ack_t` back to `clk_on`.
+
 **Memory:** Magic takes about 7 to 8.5GB on this chip, KLayout's metal rules 10GB. Two at once ran out of 15GB.
 The precheck's output-enable check and LVS each run Magic: when it is killed they say only `FAIL (stat=5)`, on a
 cut-off netlist. LVS takes 2 hours, the output-enable check 20 minutes.

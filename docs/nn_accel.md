@@ -76,7 +76,8 @@ cycle, about a quarter of a busy one. Listening all the time, 50 inferences per 
 | any, clock stopped while idle (needs a clock gate at the root) | | 4.3mW | about 0 | **4.3mW** |
 
 So for this use the idle clock matters far more than anything left in the accelerator. A slow clock needs no change to the
-design if Caravel can supply it (not checked); a clock gate would allow a fast answer and a low average. Neither is done. Caravel's own circuits and the pads are not
+design if Caravel can supply it (not checked). The clock gate has been added since (`docs/caravel_soc.md`, `riscv_soc.sv`); its power on
+the synthesized gates (`asic/power/idle.sh`) and the whole-Caravel simulation with it are still to come. Caravel's own circuits and the pads are not
 included, and leakage grows with temperature.
 
 ## Using the multipliers better (2026-12-28, after `y3`; no layout yet)
