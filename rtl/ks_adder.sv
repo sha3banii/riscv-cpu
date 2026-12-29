@@ -52,7 +52,14 @@ module ks_adder #(
   /* verilator lint_on UNDRIVEN */
   /* verilator tracing_on */
 
-  if (FAST) begin : g_ks
+  // NN_FAST_SIM (whole programs, bench/caravel): Icarus Verilog re-evaluates every path of a
+  // prefix tree by itself, minutes for a cycle.
+`ifdef NN_FAST_SIM
+  localparam bit TREE = 1'b0;
+`else
+  localparam bit TREE = FAST;
+`endif
+  if (TREE) begin : g_ks
     assign h     = a_i ^ b_i;
     assign gg[0] = {a_i[W-1:1] & b_i[W-1:1], (a_i[0] & b_i[0]) | (h[0] & cin_i)};
     assign pp[0] = h;

@@ -55,7 +55,7 @@
 // Depthwise shapes must be consistent: the last output pixel's kernel ends at
 // (or, padded, one past) the last input column and row.
 /* verilator lint_off GENUNNAMED */
-// NN_FAST_SIM (simulation of whole programs) and NN_FPGA (DSP blocks, carry chains, distributed RAM;
+// NN_FAST_SIM (simulation of whole programs; Icarus Verilog can't do without) and NN_FPGA (DSP blocks, carry chains, distributed RAM;
 // fpga/README.md): plain arithmetic instead of the structures built for sky130 below.
 `ifdef NN_FAST_SIM
 `define NN_BEHAV
@@ -663,6 +663,14 @@ module nn_accel #(
     nn_lat #(.W(96)) u_hold4 (.clk_i(clk_i), .en_i(m1_last && dw_a[r]), .d_i(acc_d[r][7:4]), .dq_i(acc[r][7:4]), .q_o(hold[r][7:4]));
     // Lane 0 also adds the row's other seven products (matmul). Their sign bits
     // are inverted and a constant corrects for all eight: no sign extension.
+`ifdef NN_FAST_SIM
+    logic [23:0] sum;
+    always_comb begin
+      sum = (m1_f[r][0] ? bias0 : acc[r][0]) + 24'($signed(prod[r][0]));
+      if (!dw_p[r]) for (int l = 1; l < 8; l++) sum = sum + 24'($signed(prod[r][l]));
+    end
+    assign acc_d[r][0] = sum;
+`else
     logic [23:0] s0, c0;
     for (genvar b = 0; b < 24; b++) begin : g_col
       for (genvar l = 0; l < 8; l++) begin : g_t
@@ -678,6 +686,7 @@ module nn_accel #(
     end
     nn_heap #(.W(24), .H(9), .N({{7{4'd1}}, {17{4'd9}}}), .C(24'hF80000)) u_heap (.in_i(heap[r]), .s_o(s0), .c_o(c0));
     nn_add #(.W(24)) u_add (.a_i(s0), .b_i(c0), .cin_i(1'b0), .sum_o(acc_d[r][0]));
+`endif
     for (genvar l = 1; l < 8; l++) begin : g_lane
       nn_accadd u_add (.a_i(m1_f[r][l] ? p_bias[l] : acc[r][l]), .b_i(prod[r][l]), .sum_o(acc_d[r][l]));
     end
@@ -969,6 +978,10 @@ module nn_requant (
   logic [54:0] q_full;
   logic [24:0] q_zp;
   /* verilator lint_on UNUSEDSIGNAL */
+`ifdef NN_FAST_SIM
+  assign {q_s, q_c} = '0;
+  assign q_full = 55'($signed(qp[0])) + (55'($signed(qp[1])) << 8) + (55'($signed(qp[2])) << 16) + (55'($signed(qp[3])) << 24) + (55'(q1_half) << 30);
+`else
   // By bit: the four products, their sign bits (31, 39, 47, 55) inverted with a
   // constant to correct for it, and the rounding bit.
   logic [54:0][4:0] q_heap;
@@ -985,6 +998,7 @@ module nn_requant (
   end
   nn_heap #(.W(55), .H(5), .N(q_n()), .C(55'h7F7F7F80000000)) u_qheap (.in_i(q_heap), .s_o(q_s), .c_o(q_c));
   nn_add #(.W(55)) u_qadd (.a_i(q_s), .b_i(q_c), .cin_i(1'b0), .sum_o(q_full));
+`endif
 
   logic signed [38:0] q_sh;                // qv >> shift, and what it shifts out
   assign q_sh = $signed({qv, 15'b0}) >>> q2.shr;
@@ -1101,7 +1115,7 @@ module nn_add #(
     input  logic         cin_i,
     output logic [W-1:0] sum_o
 );
-`ifdef NN_FPGA                               // the carry chain is faster than any prefix tree
+`ifdef NN_BEHAV                              // the FPGA's carry chain is faster than any prefix tree
   assign sum_o = a_i + b_i + W'(cin_i);
 `else
   localparam int L = $clog2(W);
@@ -1206,6 +1220,9 @@ module nn_accadd (
     input  logic [16:0] b_i,
     output logic [23:0] sum_o
 );
+`ifdef NN_FAST_SIM
+  assign sum_o = a_i + 24'($signed(b_i));
+`else
   logic       c, e;
   logic [7:0] f, up;                         // up[i]: a change reaches bit 16 + i
   nn_rca #(.W(16)) u_lo (.a_i(a_i[15:0]), .b_i(b_i[15:0]), .sum_o(sum_o[15:0]), .c_o(c));
@@ -1218,6 +1235,7 @@ module nn_accadd (
   assign e   = c ^ b_i[16];
   assign e_k = e;
   assign sum_o[23:16] = a_i[23:16] ^ (up & {8{e_k}});
+`endif
 endmodule
 
 // Full and half adder: the library's cells with NN_CLKGATE.
