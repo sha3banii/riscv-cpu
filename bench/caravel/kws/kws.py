@@ -15,7 +15,8 @@ async def kws(dut):
     line1 = await uart.get_line()
     line2 = await uart.get_line()
     cocotb.log.info(f"[TEST] UART: '{line1}' / '{line2}'")
-    wrong, inputs = [int(w, 16) for w in line2.split(":")[1].split()][:2]
+    # The program writes two result words; the other four are uninitialised memory (X, printed as "0x").
+    wrong, inputs = [int(w, 16) for w in line2.split(":")[1].split()[:2]]
     if "program done" not in line1 or wrong != 0 or not 1 <= inputs <= 4:
         cocotb.log.error(f"[TEST] status '{line1}', {wrong} outputs wrong, {inputs} inputs")
     else:

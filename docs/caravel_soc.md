@@ -144,7 +144,10 @@ chip's present memories** (16KB + 64KB of CF_SRAM, 2026-12-22):
 
 **With the accelerator, in the whole Caravel chip** (2026-12-28, `bench/caravel/run_caravel_test.sh kws`): Caravel's RTL,
 its management core running our firmware, which loads the keyword-spotting program and network into our memories over
-Wishbone, checks them, starts our core and prints the result over the UART. **Result pending** (the run is still going).
+Wishbone, checks them, starts our core and prints the result over the UART. **One input classified, 0 outputs
+wrong, 66,664 core cycles from start to end (the program's own start included), exactly as on our design alone.** The test script then failed on the
+unused result words after those two (uninitialised memory); fixed, and its rerun and a run with 4 inputs are
+pending.
 RTL, no delays, with the accelerator's and the core's adders and multipliers in plain form (`NN_FAST_SIM`); the unit test
 compares both forms of the accelerator with the same model. Without that, Icarus Verilog evaluates the prefix trees path by path and one
 clock cycle takes minutes: the first run seemed to hang for two hours. It is the simulator, not a loop in the
