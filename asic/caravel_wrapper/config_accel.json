@@ -47,6 +47,9 @@
         2920,
         3520
     ],
+    "FP_OBSTRUCTIONS": [
+        [120, 2330, 2800, 3440]
+    ],
     "PL_TARGET_DENSITY_PCT": 60,
     "GRT_ANTENNA_ITERS": 4,
     "GRT_ANTENNA_MARGIN": 10,

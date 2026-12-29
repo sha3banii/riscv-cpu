@@ -174,6 +174,8 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
     couldn't win it back. `gen_placement.py accel` (upper row 360um higher, all program SRAMs at the
     bottom) and 60% density instead of 40%: 9.0 to 7.6m of wire, 14.2ns after repair, with 54 pins
     over 1.5ns slew left (the last ones went with item 21). `clock_plan.sh` now plans on the global route too.
+    The next design put a tenth of its logic above the upper row again (9.6m of wire, and the router stuck on
+    removing overflow) although there was room beside the middle: `FP_OBSTRUCTIONS` now keeps that area free of cells.
 
 18. **Bound the antenna repair before routing.** 25 iterations at a 50% margin inserted 26,000 diodes,
     then hung rerouting a few nets. 4 at 10% (`config_accel.json`) insert 8,200 and leave 13 pins or fewer to the
