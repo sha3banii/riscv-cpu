@@ -367,3 +367,12 @@ Idle power:     **31mW at 100MHz with the core stopped** (y3's final layout, typ
 FPGA:           16,868 LUT cells before two small ones share a site (was 16,585), 6,869 FFs, same DSP blocks and block RAM; simulated, 0 wrong. **75MHz not met**: 62.8, 70.6 and 72.1MHz in three placements, over 80% of the paths wires.
 Correctness:    accelerator against its model on 6,009 random operations (426 in the new mode), and again as FPGA, clock-gated, fast and two-cycle-path variants; keyword spotting on the synthesized gates and over Wishbone, 0 wrong. The core did not change.
 Notes:          docs/nn_accel.md; design-notes.md 2026-12-29.
+
+## Update: every block reviewed and slimmed — 2026-12-29
+Before layout, same method as the update above. Keyword spotting: 53,134 cycles per inference, unchanged (60 inputs, 0 of 720 outputs wrong).
+Area:           chip logic **0.891mm²**, was 0.931mm² (-4.3%). Alone: core multiplier -28%, requantizers -11% each.
+Energy:         **52.7µJ** per inference, was 55.5µJ (-5%).
+Idle power:     **0.15mW** at 100MHz with the clock stopped, was 0.21mW. It now also stops when the program has stored its halt word; the core used to spin at about 23mW until the firmware reacted.
+Clock:          the core's paths are no longer among the slowest; the accelerator's remaining ones are at 10.0-10.2ns (100C, 1.60V, ideal wires). Real figures only after layout.
+Divide:         37 cycles, was 36. CoreMark/MHz 2.45, unchanged (407,603 cycles).
+Correctness:    riscv-arch-test 47 of 52 in the default and the chip's configuration (as before); 80 random programs with the same writes as the previous core, 30 more as FPGA; 32 with sleep, 8 of them with the real clock gates; accelerator against its model on 7 random sequences, also as FPGA, clock-gated and two-cycle-path variants; the clock switch at five pairs of clocks; keyword spotting on the synthesized gates, 0 wrong.
