@@ -76,8 +76,22 @@ cycle, about a quarter of a busy one. Listening all the time, 50 inferences per 
 | any, clock stopped while idle (needs a clock gate at the root) | | 4.3mW | about 0 | **4.3mW** |
 
 So for this use the idle clock matters far more than anything left in the accelerator. A slow clock needs no change to the
-design if Caravel can supply it (not checked). The clock gate has been added since (`docs/caravel_soc.md`, `riscv_soc.sv`); its power on
-the synthesized gates (`asic/power/idle.sh`) and the whole-Caravel simulation with it are still to come. Caravel's own circuits and the pads are not
+design if Caravel can supply it (not checked). 
+
+**With the clock gate** (`riscv_soc.sv`, `docs/caravel_soc.md`), on the synthesized gates (`asic/power/idle.sh`, no layout wires, 100MHz):
+
+| | Without | **With** |
+|---|---|---|
+| Core stopped by the firmware | 20.9mW | **0.21mW** |
+| Core in an endless loop | 24.2mW | 24.2mW |
+| Energy per inference | 55.5µJ | 55.5µJ |
+| Chip logic (`soc_sta.sh`) | 0.930mm² | 0.931mm² |
+
+What is left is the side on Caravel's bus clock (at 25MHz here) and the 11 flip-flops before the gate. If wires add as much as they did in
+`y3` (1.5 times), listening at 125MHz takes about 4.6mW instead of 42mW. The firmware must stop the core
+(`run` = 0) between inferences; a program left spinning saves nothing. In whole-Caravel simulation `soc_smoke`
+passes with the gate; keyword spotting is still running.
+ Caravel's own circuits and the pads are not
 included, and leakage grows with temperature.
 
 ## Using the multipliers better (2026-12-28, after `y3`; no layout yet)

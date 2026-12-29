@@ -363,7 +363,7 @@ Notes:          docs/nn_accel.md, fpga/README.md; design-notes.md 2026-12-28.
 Keyword spotting: **53,134 cycles per inference** (mean of 60 inputs, 0 of 720 outputs wrong), was 60,855. Multipliers at work 77% of the time, was 67%.
 Area:           synthesis only, no layout yet: chip logic 0.930mm², was 0.927mm² (+0.3%). Speed per area at the same clock 1.15x; 1.50x against the laid-out y3.
 Energy:         55.5µJ per inference before layout, was 57.7µJ by the same estimate.
-Idle power:     **31mW at 100MHz with the core stopped** (y3's final layout, typical, user area only): the clock keeps running. 0.001mW leakage if it did not.
+Idle power:     **31mW at 100MHz with the core stopped** (y3's final layout, typical, user area only): the clock keeps running. 0.001mW leakage if it did not. With the clock gate added the same day: 20.9mW -> **0.21mW** (synthesized gates, before layout).
 FPGA:           16,868 LUT cells before two small ones share a site (was 16,585), 6,869 FFs, same DSP blocks and block RAM; simulated, 0 wrong. **75MHz not met by the first placement: 62.8MHz**, on a path in the core that did not change, 82% of it wires. Other placements are being tried.
 Correctness:    accelerator against its model on 6,009 random operations (426 in the new mode), and again as FPGA, clock-gated, fast and two-cycle-path variants; keyword spotting on the synthesized gates and over Wishbone, 0 wrong. The core did not change.
 Notes:          docs/nn_accel.md; design-notes.md 2026-12-29.
