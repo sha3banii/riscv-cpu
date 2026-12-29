@@ -334,6 +334,11 @@ module nn_heap_layer #(
     /* verilator lint_on UNUSEDSIGNAL */
     output logic [W*M-1:0] n_o
 );
+  /* verilator lint_off UNUSEDSIGNAL */
+  /* verilator lint_off UNDRIVEN */
+  logic [W*M-1:0] cy;                        // the carries, by column of origin
+  /* verilator lint_on UNDRIVEN */
+  /* verilator lint_on UNUSEDSIGNAL */
   for (genvar j = 0; j < W; j++) begin : g_col
     localparam logic [23:0] PL = PLAN[24*j +: 24];
     localparam int NB = int'(PL[5:0]), HA = int'(PL[11:6]), FA = int'(PL[17:12]), CI = int'(PL[23:18]);
@@ -341,25 +346,23 @@ module nn_heap_layer #(
     localparam int CO = FA + HA;
     localparam int NO = CO + CI + NX;        // the column's height after the layer
     /* verilator lint_off UNUSEDSIGNAL */
-    /* verilator lint_off UNDRIVEN */
-    logic [M-1:0] t, cy;                     // cy: carries to column j+1
-    /* verilator lint_on UNDRIVEN */
+    logic [M-1:0] t;
     /* verilator lint_on UNUSEDSIGNAL */
     assign t = t_i[M*j +: M];
     for (genvar i = 0; i < FA; i++) begin : g_fa
       if (i == 0 && C[j]) begin : g_c        // a + b + 1
         assign n_o[M*j] = !(t[1] ^ t[2]);
-        assign cy[0]    = t[1] | t[2];
+        assign cy[M*j]  = t[1] | t[2];
       end else begin : g_f
-        nn_fa u_fa (.a_i(t[3*i]), .b_i(t[3*i + 1]), .c_i(t[3*i + 2]), .s_o(n_o[M*j + i]), .c_o(cy[i]));
+        nn_fa u_fa (.a_i(t[3*i]), .b_i(t[3*i + 1]), .c_i(t[3*i + 2]), .s_o(n_o[M*j + i]), .c_o(cy[M*j + i]));
       end
     end
     if (HA == 1) begin : g_ha
       assign n_o[M*j + FA] = t[3*FA] ^ t[3*FA + 1];
-      assign cy[FA]        = t[3*FA] & t[3*FA + 1];
+      assign cy[M*j + FA]  = t[3*FA] & t[3*FA + 1];
     end
     if (CI > 0) begin : g_ci
-      assign n_o[M*j + CO +: CI] = g_col[j-1].cy[CI-1:0];
+      assign n_o[M*j + CO +: CI] = cy[M*(j - 1) +: CI];
     end
     if (NX > 0) begin : g_nx
       assign n_o[M*j + CO + CI +: NX] = t[NB-1 -: NX];
