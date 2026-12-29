@@ -1,129 +1,84 @@
 # riscv-cpu
 
-A RISC-V processor built from scratch on FPGA — a learning project aimed at
-genuinely understanding processor architecture and hardware/software
-co-design, not a toy exercise. It's built to reach a real, benchmarkable
-state, then extended with a custom ML (GEMM) accelerator.
+## Introduction
 
-## Goal
+A RISC-V processor with a neural-network accelerator, written from scratch in
+SystemVerilog and laid out as a chip. The target is ChipFoundry's Caravel
+platform on the SkyWater 130nm process (sky130). An FPGA build of the same
+design is the second target.
 
-Design, implement, and verify an RV32I core in SystemVerilog, bring it up on
-real hardware, run real software on it, and benchmark it against known
-reference cores. Then extend it with a general matrix-multiply (GEMM)
-accelerator — the same building blocks used for both CNN and transformer
-workloads.
+The goal is a small chip that runs a real ML workload well for its area and
+energy: keyword spotting from the MLPerf Tiny benchmark.
 
-**Core principle:** never let an AI coding assistant write something that
-can't be explained back. Tools like Claude Code are used here to get
-unstuck, generate starting points, explain concepts, write testbenches, and
-review work — not to write the design unsupervised.
+- **Core:** pipelined RV32IM with branch prediction. It sleeps while the
+  accelerator works.
+- **Accelerator:** 64 INT8 multipliers on the core's data memory. It runs the
+  whole network from one start command, with results identical to TensorFlow Lite's.
+- **Memory:** 16KB program and 48KB data, in ChipFoundry's SRAM blocks.
+- **System:** loaded, started and read over Caravel's Wishbone bus. The clock
+  to the core, accelerator and memory stops when idle.
 
-## Target hardware
+**Status:** the design is complete and verified in simulation. The full chip
+layout is in progress. Nothing has been submitted for manufacturing.
 
-[Arty A7-35T](https://digilent.com/reference/programmable-logic/arty-a7/start) (Xilinx/AMD Artix-7, 20,800 LUTs)
+Claude (Anthropic's AI model) does the design, verification and layout. The
+project owner sets the goals and decides on scope.
 
-## Toolchain
+## Flows
 
-Industry-standard tooling, chosen deliberately over easier alternatives:
+**Verification.** Simulation uses Verilator and Icarus Verilog:
 
-| Purpose | Tool |
+- **Core:** riscv-arch-test, and random programs checked against a reference
+  core that was verified with the official RISC-V Sail model.
+- **Accelerator:** random operations compared with a reference model.
+- **System:** keyword spotting on the synthesized chip gates and in a simulation
+  of the whole Caravel chip.
+
+riscv-arch-test passes 47 of 52. The other 5 are misaligned accesses that cross
+a word boundary, which the core leaves out by design.
+
+**ASIC (primary).** RTL to finished layout with open-source tools:
+
+| Step | Tools |
 |---|---|
-| HDL | SystemVerilog |
-| Synthesis / implementation | AMD Vivado WebPACK (native Windows) |
-| Simulation | Verilator and/or ModelSim/Questa Starter (WSL2) |
-| Waveform viewing | GTKWave / Vivado built-in |
-| RISC-V toolchain | riscv-gnu-toolchain (GCC), GDB, OpenOCD, Spike (WSL2) |
-| Compiler extension target | LLVM (TableGen backend) |
-| Version control | Git |
+| Synthesis, placement, routing | OpenLane 2 (Yosys, OpenROAD) with our own added steps |
+| Timing and power | OpenSTA on extracted wires, from -40C to 100C |
+| Layout checks | KLayout, Magic, Netgen, our own fast layout-against-netlist check |
+| Submission check | ChipFoundry's precheck |
 
-## Dev environment
+**FPGA (secondary).** Arty A7-35T, with Yosys and nextpnr (openXC7). It
+simulates cycle for cycle like the chip, and has not been run on a board.
 
-- Windows host + WSL2 Ubuntu 24.04.4 LTS
-- Vivado runs natively on Windows; everything else runs in WSL2
-- Project lives on the WSL2 native filesystem (not `/mnt/c`) for I/O
-  performance
-- JTAG/USB flashing via `usbipd-win` passthrough or Vivado Hardware Manager
-  on Windows
+More detail: [layout flow](docs/handoff_layout_flow.md),
+[FPGA build](fpga/README.md).
 
-## Development stages
+## Benchmarks
 
-1. **SystemVerilog fundamentals** — ALU, register file, FSMs (Nandland
-   YouTube series)
-2. **RV32I core** — fetch, decode, execute, writeback. Reference cores:
-   PicoRV32, SERV, VexRiscv. Primary text: Harris & Harris, *Digital Design
-   and Computer Architecture: RISC-V Edition* (EdX ENGR85A/85B)
-3. **Software bring-up** — bare-metal C, UART, memory-mapped I/O
-4. **GEMM/ML accelerator extension** (see below)
+**Keyword spotting** (60 test inputs, all outputs correct):
 
-### Correctness gate
+| | |
+|---|---|
+| Cycles per inference | **53,134** |
+| Multipliers at work | **77%** |
+| Area, before layout | 0.93mm² logic + 1.90mm² SRAM |
+| Clock speed, energy, idle power | pending the finished layout |
 
-Required to pass before any performance-tuning work begins:
+**Core:** 2.45 CoreMark/MHz (RV32IM, -O2). For comparison, VexRiscv publishes
+2.30 to 2.57 for its full RV32IM versions. Compilers and settings may differ.
 
-- [ ] `riscv-tests` — PASS
-- [ ] `riscv-arch-test` — PASS
+**FPGA:** 72MHz after routing, or 0.74ms per inference, using 84 of 90 DSP blocks.
 
-## Benchmark targets
+All results: [`docs/metrics.md`](docs/metrics.md).
 
-Primary metric: **CoreMark/MHz**. IPC, Fmax, LUT/FF/BRAM usage, and power are
-tracked in [`docs/metrics.md`](docs/metrics.md) after every milestone.
+## Repository
 
-| Core | CoreMark/MHz | Notes |
-|---|---|---|
-| SERV | ~0.14 | bit-serial, smallest RISC-V core |
-| PicoRV32 | ~0.9 | clean reference, no pipeline |
-| VexRiscv (small / full) | ~1.4 / ~3.9 | SpinalHDL, configurable, Linux-capable |
-| SiFive E31 (silicon) | ~3.5 | commercial embedded core |
-| Apple M4 (1 P-core) | ~2.7 | ceiling reference, OoO, 3nm |
+| Folder | Contents |
+|---|---|
+| `rtl/` | The design |
+| `sim/`, `bench/` | Tests and benchmarks |
+| `asic/`, `fpga/` | Chip layout and FPGA builds |
+| `sw/` | Software that runs on the core |
+| `docs/` | [Accelerator](docs/nn_accel.md), [chip design](docs/caravel_soc.md), [decision log](docs/design-notes.md) |
 
-Realistic near-term target: **1.0–1.5 CoreMark/MHz** with a basic 5-stage
-pipeline.
-
-## ML accelerator extension
-
-Reframed as a general GEMM (matrix multiply) accelerator — the same hardware
-serves both CNN and transformer linear layers. Built additively, stage by
-stage:
-
-1. Single MAC unit → `CUSTOM.MAC`
-2. 4-wide SIMD MAC → `CUSTOM.SIMD_MAC`
-3. Systolic array (target 4×4 = 16 MACs/cycle)
-4. Scratchpad BRAM + DMA engine (addresses the memory-wall problem)
-5. INT8 datapath, including a REQUANTISE unit (INT32 acc → INT8, fixed-point
-   scale, per Jacob et al. 2018)
-6. BF16 datapath added *additively* (separate array, FP32 accumulation,
-   BF16 converter) — does not modify the INT8 hardware
-7. LUT-approximated softmax unit, if extended to full transformer attention
-8. Stretch goal: FlashAttention-style tiled attention
-
-Custom instructions live in the `custom-0`..`custom-3` opcode spaces:
-`CUSTOM.GEMM.INT8`, `CUSTOM.GEMM.BF16`, `CUSTOM.REQUANT`,
-`CUSTOM.CVT.FP32toBF16`.
-
-Estimated LUT budget on the Arty A7-35T: ~11,500 / 20,800 (~55%) for the core
-plus both INT8 and BF16 arrays.
-
-Benchmark reference: Google TPU v1 (256×256 INT8 systolic array, 28nm,
-700MHz, 92 TOPS, ~2.3 TOPS/W) — not a RISC-V core, but datatype-matched and
-fully documented in the 2017 ISCA paper. MLPerf-style workloads (ResNet-50,
-BERT layers) are used for comparison. TOPS/W, MXU utilization %, and
-roofline position are tracked in `docs/metrics.md`.
-
-## Repository layout
-
-```
-.
-├── CLAUDE.md          # full project charter and design reasoning
-├── docs/
-│   └── metrics.md      # benchmark dashboard, updated per milestone
-└── README.md
-```
-
-## Status
-
-Early stage — see [`CLAUDE.md`](CLAUDE.md) for the up-to-date checklist. Git
-history and this README are the current state of the project; no
-SystemVerilog has been written yet.
-
-## License
-
-Personal learning project — no license file yet.
+ChipFoundry's SRAM files are proprietary and not included. No license has been
+chosen yet.
