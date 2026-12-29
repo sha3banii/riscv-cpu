@@ -66,18 +66,20 @@ module cp_fetch #(
     output logic        predict_redirect_id_o
 );
 
-  logic [31:0] pc, pc_next;
+  localparam logic [31:0] PC_MASK = 32'((33'd1 << PC_W) - 33'd1);
+  logic [31:0] pc, pc_base;
   logic        pc_we;
   logic        predict_redirect_raw;
 
   // pc's next state exactly (synchronous reset, then write enable).
-  assign pc_d_o = !rst_ni ? 32'b0 : pc_we ? pc_next : pc;
+  // The predictor's hit settles last, so it only picks between two finished addresses.
+  assign pc_d_o = (bp_hit_i && bank_use_o) ? PC_MASK & bp_target_i : pc_base;
 
   d_ff #(.WIDTH(32)) u_pc (
       .clk_i  (clk_i),
-      .rst_ni (rst_ni),
-      .we_i   (pc_we),
-      .d_i    (pc_next),
+      .rst_ni (1'b1),              // pc_d has the reset and the hold
+      .we_i   (1'b1),
+      .d_i    (pc_d_o),
       .q_o    (pc)
   );
 
@@ -90,10 +92,15 @@ module cp_fetch #(
   assign imm_b_raw_id = {{20{instr_id_i[31]}}, instr_id_i[7], instr_id_i[30:25], instr_id_i[11:8], 1'b0};
   assign imm_j_raw_id = {{12{instr_id_i[31]}}, rs_hz_id_i[4:0], instr_id_i[14:12], rs_hz_id_i[5],
                          instr_id_i[30:25], rs_hz_id_i[9:6], 1'b0};
-  ks_adder #(.W(32), .FAST(FAST_ADDERS)) u_br_target (
-      .a_i(pc_id_o), .b_i(imm_b_raw_id), .cin_i(1'b0), .sum_o(br_target_id), .cout_o(br_target_unused_cout));
-  ks_adder #(.W(32), .FAST(FAST_ADDERS)) u_jal_target (
-      .a_i(pc_id_o), .b_i(imm_j_raw_id), .cin_i(1'b0), .sum_o(jal_target_id), .cout_o(jal_target_unused_cout));
+  ks_adder #(.W(PC_W), .FAST(FAST_ADDERS)) u_br_target (
+      .a_i(pc_id_o[PC_W-1:0]), .b_i(imm_b_raw_id[PC_W-1:0]), .cin_i(1'b0), .sum_o(br_target_id[PC_W-1:0]), .cout_o(br_target_unused_cout));
+  ks_adder #(.W(PC_W), .FAST(FAST_ADDERS)) u_jal_target (
+      .a_i(pc_id_o[PC_W-1:0]), .b_i(imm_j_raw_id[PC_W-1:0]), .cin_i(1'b0), .sum_o(jal_target_id[PC_W-1:0]), .cout_o(jal_target_unused_cout));
+
+  if (PC_W < 32) begin : g_hi0
+    assign br_target_id[31:PC_W] = '0;
+    assign jal_target_id[31:PC_W] = '0;
+  end
 
   // The redirect is deliberately not gated by EX's raw (unregistered)
   // flush: flush_d has top priority anyway, so in the one cycle where
@@ -111,13 +118,8 @@ module cp_fetch #(
   // stalled instruction's prediction must not be recorded as taken yet.
   assign predict_redirect_id_o = predict_redirect_raw && !stall_i;
   assign pc_we   = flush_d_i || !stall_i;
-  localparam logic [31:0] PC_MASK = 32'((33'd1 << PC_W) - 33'd1);
-  logic [31:0] pc_inc, pc_base;
+  logic [31:0] pc_inc;
   assign pc_inc  = pc + 32'd4;
-  assign pc_next = PC_MASK & (flush_d_i ? pc_redirect_target_d_i :
-                   predict_redirect_raw ? (pd_id_i[1] ? ras_target_id_i :
-                                           pd_id_i[0] ? jal_target_id : br_target_id) :
-                   (BPRED && bp_hit_i) ? bp_target_i : pc_inc);
   // The bank is decoded for both outcomes of the predictor's lookup, which
   // settles last; as a decoder on pc_d it was the slowest path.
   assign pc_base = !rst_ni ? 32'b0 : !pc_we ? pc : PC_MASK & (flush_d_i ? pc_redirect_target_d_i :

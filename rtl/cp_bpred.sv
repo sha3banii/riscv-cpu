@@ -77,11 +77,9 @@ module cp_bpred #(
     back_q    <= back_ex_i;
     jal_q     <= jal_ex_i;
     ctr_q     <= ctr_ex;
-    if (branch_ex_i || jal_ex_i) begin
-      pc_q  <= pc_ex_i[PC_W-1:2];
-      tgt_q <= target_ex_i[PC_W-1:2];
-    end
   end
+  nn_reg #(.W(2*PC_W-4)) u_learn (.clk_i(clk_i), .en_i(branch_ex_i || jal_ex_i),
+      .d_i({pc_ex_i[PC_W-1:2], target_ex_i[PC_W-1:2]}), .q_o({pc_q, tgt_q}));
   assign ctr_new = against_q ? (ctr_q == 2'd3 ? 2'd3 : ctr_q + 2'd1)
                              : (ctr_q == 2'd0 ? 2'd0 : ctr_q - 2'd1);
 

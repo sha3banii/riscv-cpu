@@ -1,6 +1,6 @@
 {
     "DESIGN_NAME": "nn_accel",
-    "VERILOG_FILES": ["dir::../../rtl/nn_accel.sv"],
+    "VERILOG_FILES": ["dir::../../rtl/nn_cells.sv", "dir::../../rtl/nn_accel.sv"],
     "VERILOG_DEFINES": ["SYNTHESIS", "NN_CLKGATE"],
     "CLOCK_PORT": "clk_i",
     "CLOCK_PERIOD": 10.5,

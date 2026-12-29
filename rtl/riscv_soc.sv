@@ -1,7 +1,7 @@
 `timescale 1ns / 1ps
 
 // The chip's user design inside Caravel: the pipelined RV32IM core with
-// 16KB instruction and 64KB data memory (4KB SRAM macros), loaded and
+// 16KB instruction and 48KB data memory (64KB without ACCEL; 4KB SRAM macros), loaded and
 // started by Caravel's management core over Wishbone.
 //
 // Clocks: the bus side runs on wb_clk_i (the management clock), the core
@@ -9,7 +9,7 @@
 // unrelated: single bits cross through two-flop synchronizers, and every
 // memory access from the bus goes through one toggle handshake into the
 // core's clock domain (docs/caravel_soc.md).
-// The core's clock stops while there is nothing to do: run = 0, no memory access
+// The core's clock stops while there is nothing to do: run = 0 or the halt word stored, no memory access
 // from the bus pending, no reset. Only the synchronizers and the switch's control keep
 // running (clk_free). Firmware sees no difference, except the power (docs/nn_accel.md).
 //
@@ -94,10 +94,6 @@ module riscv_soc #(
         end
       end else if (valid) begin
         if ((is_imem || is_dmem) && !run) begin
-          ld_addr_q <= wbs_adr_i[16:0];
-          ld_imem_q <= is_imem;
-          ld_rd_q   <= !wbs_we_i;
-          ld_data_q <= wbs_dat_i;
           ld_req_t  <= !ld_req_t;
           ld_busy   <= 1'b1;
         end else begin
@@ -120,6 +116,11 @@ module riscv_soc #(
       end
     end
   end
+
+  logic ld_take;
+  assign ld_take = !ld_busy && valid && (is_imem || is_dmem) && !run;
+  nn_regw #(.W(51)) u_ld (.clk_i(wb_clk_i), .en_i(ld_take),
+      .d_i({wbs_dat_i, wbs_adr_i[16:0], is_imem, !wbs_we_i}), .q_o({ld_data_q, ld_addr_q, ld_imem_q, ld_rd_q}));
 
   // ======================= crossings =================================
   // Two flops per single-bit crossing: the first may go metastable, the
@@ -144,7 +145,8 @@ module riscv_soc #(
   // the accelerator to take their reset and for an access to finish. The enable comes straight from a flop.
   logic       clk_want, clk_on;
   logic [3:0] clk_tail;
-  assign clk_want = rst_c || run_c || ld_req_c != ld_ack_t;
+  // After the halt word there is nothing left to do either, until run changes (run_d1: run as the core has seen it).
+  assign clk_want = rst_c || (run_c && !done_c) || run_c != run_d1 || ld_req_c != ld_ack_t;
   always_ff @(posedge clk_free) begin
     clk_on   <= clk_want || clk_tail != 4'd0;
     clk_tail <= clk_want ? 4'd15 : clk_tail - 4'(clk_tail != 4'd0);
@@ -187,12 +189,13 @@ module riscv_soc #(
       end
       if (ld_re) ld_rd_wait <= 2'd2;
       else if (ld_rd_wait != 2'd0) ld_rd_wait <= ld_rd_wait - 2'd1;
-      if (ld_rd_wait == 2'd1) ld_rdata_q <= ld_rdata;
       // Acknowledge once the access is complete (a read: its data captured).
       if (ld_ack_t != ld_seen && ld_req_c == ld_seen && !ld_re && ld_rd_wait == 2'd0)
         ld_ack_t <= ld_seen;
     end
   end
+
+  nn_reg #(.W(32)) u_rdata (.clk_i(clk_c), .en_i(ld_rd_wait == 2'd1), .d_i(ld_rdata), .q_o(ld_rdata_q));
 
   // Done/fail: the core's halt flags, held until the next run starts (the
   // core's own clear when the firmware stops it to read results).

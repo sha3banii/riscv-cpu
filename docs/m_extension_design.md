@@ -154,7 +154,7 @@ EX/MEM:  bubble (DIV writes nothing)            ← result + DIV's rd injected
   enters EX at D+1, when the divide is in WB, and takes the value from the
   WB bypass.
 
-A divide costs 37 cycles (36 in the divider, plus the one before the next
+A divide costs 38 cycles (37 in the divider, plus the one before the next
 instruction can use the result), whether or not the next instruction
 needs it. No new forwarding logic; nothing is added to the ALU path.
 

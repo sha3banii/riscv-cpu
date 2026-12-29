@@ -11,7 +11,10 @@ build() { local d=$1; shift
 verilator --binary --timing --assert -Wno-fatal -Wno-WIDTH -O3 -j 4 --Mdir "$o/$d" "$@" -Irtl rtl/*.sv \
     sim/models/CF_SRAM_1024x32.v sim/tb_core_wfi.sv --top-module tb_core_wfi > "$o/build.log" 2>&1 || { grep -A5 Error "$o/build.log"; exit 2; }; }
 export GATED="${GATED:-0}"; build obj "$@"
-[ "$GATED" = 0 ] || build objg -DNN_CLKGATE asic/power/dlclkp_model.v asic/power/keep_buf_model.v "$@"
+if [ "$GATED" = 1 ]; then
+    for s in 2 4; do sed "s/dlclkp_2/dlclkp_$s/" asic/power/dlclkp_model.v; done > "$o/dlclkp.v"
+    build objg -DNN_CLKGATE "$o/dlclkp.v" asic/power/keep_buf_model.v "$@"
+fi
 one() {
   s=$1; o=$2; w="$o/$s"; mkdir -p "$w"
   RANDOM_EXT=mul,div python3 bench/random/gen_random.py "$s" 110 "$w/p.S"

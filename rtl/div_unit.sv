@@ -9,9 +9,9 @@
 //   rem_i     return the remainder (REM*) instead of the quotient (DIV*).
 //   done_o    one cycle: result_o holds the answer (a register output).
 //
-// Timeline: start (operands registered) -> PREP (magnitudes) -> 32 x ITER
+// Timeline: start (operands registered) -> PREP_A, PREP_B (magnitudes) -> 32 x ITER
 // -> FIX (signs, result registered) -> DONE. The core holds the divide in
-// EX from its start cycle until done_o, 36 cycles in all.
+// EX from its start cycle until done_o, 37 cycles in all.
 //
 // The special cases need no extra logic except one. The spec's results:
 //   * divide by zero: quotient all ones, remainder = the dividend. Long
@@ -41,32 +41,27 @@ module div_unit #(
     output logic [31:0] result_o
 );
 
-  typedef enum logic [2:0] {IDLE, PREP, ITER, FIX, DONE} state_t;
+  typedef enum logic [2:0] {IDLE, PREP_A, PREP_B, ITER, FIX, DONE} state_t;
   state_t state;
 
-  logic [31:0] a_q, b_q;        // raw dividend; divisor, raw then magnitude
+  logic [31:0] b_q;             // divisor, raw then magnitude
   logic        neg_a, neg_b;    // operand negative (signed op)
   logic        rem_q;
-  logic [31:0] r_q, q_q;        // partial remainder; dividend bits shifting out, quotient bits in
+  logic [31:0] r_q, q_q;        // partial remainder; dividend (raw, then magnitude) shifting out, quotient bits in
   logic [4:0]  count;
 
-  // One negator, shared: PREP negates the dividend, FIX the result.
-  // (The divisor gets its own, also in PREP.)
-  logic [31:0] neg_in, neg_out, negb_out, res_mag;
-  logic        unused_c0, unused_c1, unused_c2;
-  assign res_mag = rem_q ? r_q : q_q;
-  assign neg_in  = (state == PREP) ? a_q : res_mag;
-  ks_adder #(.W(32), .FAST(FAST)) u_neg  (.a_i(~neg_in), .b_i(32'b0), .cin_i(1'b1),
-                                          .sum_o(neg_out), .cout_o(unused_c0));
-  ks_adder #(.W(32), .FAST(FAST)) u_negb (.a_i(~b_q), .b_i(32'b0), .cin_i(1'b1),
-                                          .sum_o(negb_out), .cout_o(unused_c1));
-
-  // One long-division step: bring down the next dividend bit, and if the
-  // divisor fits, subtract it and set the quotient bit.
+  // One adder for everything: in ITER the long-division step (bring down the next dividend
+  // bit, and if the divisor fits, subtract it and set the quotient bit), otherwise a negation:
+  // of the dividend, the divisor, and at the end the result.
+  logic [31:0] res_mag, sub;
   logic [32:0] shifted, diff;
+  logic        iter, unused_c;
+  assign iter    = state == ITER;
+  assign res_mag = rem_q ? r_q : q_q;
   assign shifted = {r_q, q_q[31]};
-  ks_adder #(.W(33), .FAST(FAST)) u_sub (.a_i(shifted), .b_i(~{1'b0, b_q}), .cin_i(1'b1),
-                                         .sum_o(diff), .cout_o(unused_c2));
+  assign sub     = (iter || state == PREP_B) ? b_q : state == PREP_A ? q_q : res_mag;
+  ks_adder #(.W(33), .FAST(FAST)) u_sub (.a_i(shifted & {33{iter}}), .b_i(~{1'b0, sub}), .cin_i(1'b1),
+                                         .sum_o(diff), .cout_o(unused_c));
   logic fits;
   assign fits = !diff[32];      // no borrow: shifted >= divisor
 
@@ -81,40 +76,29 @@ module div_unit #(
       state <= IDLE;
     end else begin
       case (state)
-        IDLE: if (start_i) state <= PREP;
-        PREP: state <= ITER;
-        ITER: if (count == 5'd31) state <= FIX;
-        FIX:  state <= DONE;
-        DONE: state <= IDLE;
+        IDLE:   if (start_i) state <= PREP_A;
+        PREP_A: state <= PREP_B;
+        PREP_B: state <= ITER;
+        ITER:   if (count == 5'd31) state <= FIX;
+        FIX:    state <= DONE;
+        DONE:   state <= IDLE;
         default: state <= IDLE;
       endcase
     end
   end
 
-  always_ff @(posedge clk_i) begin
-    case (state)
-      IDLE: if (start_i) begin
-        a_q   <= a_i;
-        b_q   <= b_i;
-        neg_a <= signed_i & a_i[31];
-        neg_b <= signed_i & b_i[31];
-        rem_q <= rem_i;
-      end
-      PREP: begin
-        if (neg_b) b_q <= negb_out;
-        q_q   <= neg_a ? neg_out : a_q;
-        r_q   <= 32'b0;
-        count <= 5'd0;
-      end
-      ITER: begin
-        r_q   <= fits ? diff[31:0] : shifted[31:0];
-        q_q   <= {q_q[30:0], fits};
-        count <= count + 5'd1;
-      end
-      FIX: result_o <= neg_res ? neg_out : res_mag;
-      default: ;
-    endcase
-  end
+  logic start;
+  assign start = state == IDLE && start_i;
+  // Enabled only when they change, so each is one clock gate and plain flip-flops.
+  nn_reg #(.W(3)) u_ctl (.clk_i(clk_i), .en_i(start),
+      .d_i({rem_i, signed_i & a_i[31], signed_i & b_i[31]}), .q_o({rem_q, neg_a, neg_b}));
+  nn_reg #(.W(32)) u_b (.clk_i(clk_i), .en_i(start || (state == PREP_B && neg_b)),
+      .d_i(state == IDLE ? b_i : diff[31:0]), .q_o(b_q));
+  nn_reg #(.W(32)) u_q (.clk_i(clk_i), .en_i(start || iter || (state == PREP_A && neg_a)),
+      .d_i(state == IDLE ? a_i : iter ? {q_q[30:0], fits} : diff[31:0]), .q_o(q_q));
+  nn_reg #(.W(37)) u_r (.clk_i(clk_i), .en_i(state == PREP_A || iter),
+      .d_i(iter ? {count + 5'd1, fits ? diff[31:0] : shifted[31:0]} : 37'b0), .q_o({count, r_q}));
+  nn_reg #(.W(32)) u_res (.clk_i(clk_i), .en_i(state == FIX), .d_i(neg_res ? diff[31:0] : res_mag), .q_o(result_o));
 
   assign busy_o = (state != IDLE) && (state != DONE);
   assign done_o = (state == DONE);

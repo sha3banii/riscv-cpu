@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-// core_pipelined return-address stack: an 8-entry stack predicting the
+// core_pipelined return-address stack: a 4-entry stack predicting the
 // target of the `ret` idiom (jalr x0, 0(x1)). 96.4% of CoreMark's JALRs
 // are this pattern, and the stack predicts nearly all of them.
 //

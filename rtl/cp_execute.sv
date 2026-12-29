@@ -31,6 +31,7 @@ module cp_execute #(
     parameter bit MUL_LATE     = 1'b0   // product ready in WB, not MEM (LOAD_FMT_WB)
 ) (
     input  logic        clk_i,
+    input  logic        quiet_i,      // nothing in EX or MEM (cp_decode)
     input  logic        rst_ni,
     // ID/EX register (see cp_decode).
     input  logic        reg_we_ex_i,
@@ -263,9 +264,13 @@ module cp_execute #(
 
   // ---- ALU and the instruction's (non-load) result ----
   logic [31:0] pc_plus_imm_ex;
-  assign pc_plus_imm_ex = pc_ex_i + imm_ex_i;
+  logic        pci_unused_cout;
+  // Not a plain `+`: synthesis makes that a ripple chain, which was among the core's slowest paths.
+  ks_adder #(.W(32), .FAST(FAST_ADDERS)) u_pc_imm (
+      .a_i(pc_ex_i), .b_i(imm_ex_i), .cin_i(1'b0), .sum_o(pc_plus_imm_ex), .cout_o(pci_unused_cout));
 
   logic [31:0] result_ex;
+  logic        cmp_lt, cmp_ltu, cmp_nz_ex;
   ex_alu #(.FAST(FAST_ADDERS)) u_ex_alu (
       .a_i           (rdata1_ex_fwd),
       .b_i           (alu_b_ex),
@@ -276,28 +281,14 @@ module cp_execute #(
       .pc_plus_4_i   (pc_plus_4_ex_i),
       .imm_i         (imm_ex_i),
       .pc_plus_imm_i (pc_plus_imm_ex),
+      .lt_o          (cmp_lt),
+      .ltu_o         (cmp_ltu),
       .result_o      (result_ex)
   );
 
   // ---- Branch comparator ----
-  // Is the branch's "SUB/SLT/SLTU result" nonzero: a != b, a < b signed,
-  // or a < b unsigned. Signed: if the signs differ, a is less iff a is
-  // negative; otherwise the unsigned order is the signed order.
-  // Unsigned a < b is the borrow out of a - b: a + ~b + 1 carries out iff
-  // a >= b. Built on ks_adder (log-depth with FAST_ADDERS) rather than a
-  // behavioral `<`, whose structure is left to synthesis: after the
-  // divider was added, ABC built it as a chain of or4 gates and this path
-  // went from ~11ns to ~13.5ns at SS (2026-12-20).
-  logic cmp_ltu, cmp_lt, cmp_nz_ex;
-  /* verilator lint_off UNUSEDSIGNAL */
-  logic [31:0] cmp_diff_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
-  logic        cmp_cout;
-  ks_adder #(.W(32), .FAST(FAST_ADDERS)) u_cmp_sub (
-      .a_i(rdata1_ex_fwd), .b_i(~rdata2_ex_fwd), .cin_i(1'b1),
-      .sum_o(cmp_diff_unused), .cout_o(cmp_cout));
-  assign cmp_ltu   = !cmp_cout;
-  assign cmp_lt    = (rdata1_ex_fwd[31] ^ rdata2_ex_fwd[31]) ? rdata1_ex_fwd[31] : cmp_ltu;
+  // Is the branch's "SUB/SLT/SLTU result" nonzero: a != b, a < b signed, or a < b unsigned. The
+  // decoder has the ALU subtract for a branch, so the orders are its adder's borrow.
   logic cmp_eq, ret_eq;
   fast_eq #(.W(32)) u_cmp_eq (.a_i(rdata1_ex_fwd), .b_i(rdata2_ex_fwd), .eq_o(cmp_eq));
   assign cmp_nz_ex = br_eq_ex_i ? !cmp_eq :
@@ -350,14 +341,15 @@ module cp_execute #(
       predict_redirect_id_d_o <= 1'b0;
     end else begin
       flush_d_o               <= flush;
-      pc_redirect_target_d_o  <= pc_redirect_target_ex & PC_MASK;
       flush_d2_o              <= flush_d_o;
       predict_redirect_id_d_o <= predict_redirect_id_i;
     end
   end
 
+  nn_reg #(.W(32)) u_tgt (.clk_i(clk_i), .en_i(!quiet_i), .d_i(pc_redirect_target_ex & PC_MASK), .q_o(pc_redirect_target_d_o));
+
   // ---- Load formatting, decode half ----
-  // Byte-lane / sign / load-vs-result selects for cp_memory's AND-OR,
+  // Byte-lane / sign / load-vs-result selects for load_fmt's AND-OR,
   // from EX values only, so none of it is on the data memory's read path.
   logic        ld_res_ex;
   logic [3:0]  ld_b0_ex, ld_sgn_b_ex;
@@ -384,16 +376,11 @@ module cp_execute #(
   end
 
   // Data fields need no reset: they only matter when reg_we_wb is set.
-  always_ff @(posedge clk_i) begin
-    result_mem     <= result_ex;
-    rd_mem_o       <= div_inject ? div_rd_q : rd_ex_i;
-    ld_res_mem_o   <= ld_res_ex;
-    ld_b0_mem_o    <= ld_b0_ex;
-    ld_b1_mem_o    <= ld_b1_ex;
-    ld_hi_mem_o    <= ld_hi_ex;
-    ld_sgn_b_mem_o <= ld_sgn_b_ex;
-    ld_sgn_h_mem_o <= ld_sgn_h_ex;
-  end
+  nn_regw #(.W(53)) u_mem (.clk_i(clk_i), .en_i(!quiet_i),
+      .d_i({result_ex, div_inject ? div_rd_q : rd_ex_i,
+            ld_res_ex, ld_b0_ex, ld_b1_ex, ld_hi_ex, ld_sgn_b_ex, ld_sgn_h_ex}),
+      .q_o({result_mem, rd_mem_o,
+            ld_res_mem_o, ld_b0_mem_o, ld_b1_mem_o, ld_hi_mem_o, ld_sgn_b_mem_o, ld_sgn_h_mem_o}));
   assign result_mem_o = result_mem;
 
 endmodule

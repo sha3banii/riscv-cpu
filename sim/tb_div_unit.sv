@@ -5,7 +5,7 @@
 // every pair from a list of edge values, then random operands (biased so
 // small divisors and equal-magnitude operands show up). Each divide is
 // started on the first idle cycle, so back-to-back divides are covered;
-// done_o must come exactly 35 edges after the start edge (36 cycles in
+// done_o must come exactly 36 edges after the start edge (37 cycles in
 // EX counting the start cycle), with busy_o high in between.
 module tb_div_unit;
 
@@ -57,7 +57,7 @@ module tb_div_unit;
       @(negedge clk); lat++;
     end
     checks++;
-    if (lat != 35 || !done_s || r_f !== exp || r_s !== exp) begin
+    if (lat != 36 || !done_s || r_f !== exp || r_s !== exp) begin
       if (errors < 20)
         $display("FAIL %s %h / %h: expected %h, fast %h, slow %h, latency %0d", names[op], x, y, exp, r_f, r_s, lat);
       errors++;

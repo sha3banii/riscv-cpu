@@ -41,6 +41,9 @@ module nn_accel_port (
     output logic [15:3]   pb_addr_o,
     input  logic [63:0]   pb_rdata_d_i,
     input  logic [63:0]   pb_rdata_i,
+    output logic          snp_v_o,    // the core's last word store, registered
+    output logic [15:0]   snp_a_o,
+    output logic [31:0]   snp_d_o,
     output logic          busy_o     // working, registered (the core's WFI)
 );
 
@@ -66,6 +69,9 @@ module nn_accel_port (
       .memb_wdata_o  (b_wdata),
       .memb_rdata_d_i(pb_rdata_d_i),
       .memb_rdata_i  (pb_rdata_i),
+      .snp_v_o       (snp_v_o),
+      .snp_a_o       (snp_a_o),
+      .snp_d_o       (snp_d_o),
       .busy_o        (busy)
   );
   always_ff @(posedge clk_i) busy_o <= busy && rst_ni;

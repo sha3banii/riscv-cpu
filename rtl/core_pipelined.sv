@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 
-// Five-stage pipelined RV32I core: IF, ID, EX, MEM, WB.
+// Five-stage pipelined RV32IM core: IF, ID, EX, MEM, WB.
 //
 // This top level wires the stages together and holds the three memories
 // (instruction memory, register file, data memory), so testbenches can
@@ -76,7 +76,7 @@ module core_pipelined #(
     parameter int IMEM_BANKS = 4,    // 16KB (Caravel: see docs/caravel_soc.md)
     parameter int DMEM_BANKS = 16,   // 64KB
     // The neural-network accelerator (nn_accel) on the data memory's port:
-    // USE_SRAM_DMEM with 16 banks only. WFI then sleeps while it works
+    // USE_SRAM_DMEM with 12 or 16 banks. WFI then sleeps while it works
     // (without it, WFI is a no-op). docs/nn_accel.md.
     parameter bit ACCEL = 1'b0,
     // Branch prediction at fetch (cp_bpred.sv). Off on the FPGA, where the PC
@@ -115,6 +115,13 @@ module core_pipelined #(
   localparam int PC_W = USE_SRAM_IMEM ? IAW + 2 : 32;
   localparam int DAW = 10 + ((DMEM_BANKS > 1) ? $clog2(DMEM_BANKS) : 0);
   logic [63:0] dmem_port_rd;   // USE_SRAM_DMEM: the loader's and accelerator's reads
+  /* verilator lint_off UNUSEDSIGNAL */
+  /* verilator lint_off UNDRIVEN */
+  logic        snp_v;          // ACCEL: the last word store, registered in the accelerator's port
+  logic [15:0] snp_a;
+  logic [31:0] snp_d;
+  /* verilator lint_on UNDRIVEN */
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [31:0] dmem_word_wb;   // USE_SRAM_DMEM: the banks' WB-stage word
 
   // In the first cycle after reset, ID holds no valid instruction (the
@@ -136,6 +143,7 @@ module core_pipelined #(
   logic        load_use_stall;  // a load/multiply consumer waits
   /* verilator lint_on UNUSEDSIGNAL */
   logic        stall;           // freeze fetch/decode: load_use_stall, the divide hold or WFI
+  logic        quiet;           // EX, MEM and WB hold bubbles (cp_decode)
   logic        acc_busy, asleep;  // ACCEL: WFI sleeps while the accelerator works
 
   logic [IMEM_BANKS-1:0] bank_base, bank_bp;
@@ -244,6 +252,7 @@ module core_pipelined #(
       .div_done_i             (div_done),
       .acc_busy_i             (acc_busy),
       .sleep_o                (asleep),
+      .quiet_o                (quiet),
       .rs1_o                  (rs1),
       .rs2_o                  (rs2),
       .load_use_stall_o       (load_use_stall),
@@ -356,6 +365,7 @@ module core_pipelined #(
   cp_execute #(.FAST_ADDERS(FAST_ADDERS), .DUP_CRITICAL(DUP_CRITICAL), .M_EXT(M_EXT),
                .PC_W(PC_W), .MUL_LATE(LOAD_FMT_WB)) u_execute (
       .clk_i                   (clk_i),
+      .quiet_i                 (quiet),
       .rst_ni                  (rst_ni),
       .reg_we_ex_i             (reg_we_ex),
       .mem_read_ex_i           (mem_read_ex),
@@ -482,6 +492,9 @@ module core_pipelined #(
             .pb_addr_o (pb_addr),
             .pb_rdata_d_i(pb_rdata_d),
             .pb_rdata_i(pb_rdata),
+            .snp_v_o   (snp_v),
+            .snp_a_o   (snp_a),
+            .snp_d_o   (snp_d),
             .busy_o    (acc_busy)
         );
       end else begin : g_no_accel
@@ -620,16 +633,9 @@ module core_pipelined #(
     end else begin : g_word_reg
       always_ff @(posedge clk_i) word_wb <= dmem_word_mem;
     end
-    always_ff @(posedge clk_i) begin
-      result_wb   <= result_late_mem;
-      mul_wb      <= mul_mem;
-      ld_res_wb   <= ld_res_mem;
-      ld_b0_wb    <= ld_b0_mem;
-      ld_b1_wb    <= ld_b1_mem;
-      ld_hi_wb    <= ld_hi_mem;
-      ld_sgn_b_wb <= ld_sgn_b_mem;
-      ld_sgn_h_wb <= ld_sgn_h_mem;
-    end
+    nn_regw #(.W(49)) u_wb (.clk_i(clk_i), .en_i(!quiet),
+        .d_i({result_late_mem, mul_mem, ld_res_mem, ld_b0_mem, ld_b1_mem, ld_hi_mem, ld_sgn_b_mem, ld_sgn_h_mem}),
+        .q_o({result_wb, mul_wb, ld_res_wb, ld_b0_wb, ld_b1_wb, ld_hi_wb, ld_sgn_b_wb, ld_sgn_h_wb}));
     load_fmt u_ld_fmt (
         .word_i    (word_wb),
         .res_i     (res_fmt_wb),
@@ -674,11 +680,19 @@ module core_pipelined #(
 
   // Halt detector (see the halt_o port): the EX store is registered, then
   // compared, then the flags set -- two cycles after the store leaves EX.
+  // The accelerator's port has that register already (its doorbell is a store too).
   logic        hst_q;
   logic [31:0] hdata_q;
+  if (USE_SRAM_DMEM && ACCEL) begin : g_halt_snp
+    assign hst_q   = snp_v && snp_a == 16'hFFF8;
+    assign hdata_q = snp_d;
+  end else begin : g_halt
+    always_ff @(posedge clk_i) begin
+      hst_q   <= mem_write_ex && mem_size_ex == 2'b10 && agu_sum_ex[15:0] == 16'hFFF8;
+      hdata_q <= rdata2_ex_fwd;
+    end
+  end
   always_ff @(posedge clk_i) begin
-    hst_q   <= mem_write_ex && mem_size_ex == 2'b10 && agu_sum_ex[15:0] == 16'hFFF8;
-    hdata_q <= rdata2_ex_fwd;
     if (!rst_ni) begin
       halt_o      <= 1'b0;
       halt_fail_o <= 1'b0;

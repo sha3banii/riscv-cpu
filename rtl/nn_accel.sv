@@ -90,6 +90,10 @@ module nn_accel #(
     input  logic [63:0] memb_rdata_d_i,  // a read's word one edge later, from the memory itself
     input  logic [63:0] memb_rdata_i,    // registered, two edges later
     /* verilator lint_on UNUSEDSIGNAL */
+    // The core's last word store, registered (the core's halt detector uses it too).
+    output logic        snp_v_o,
+    output logic [15:0] snp_a_o,
+    output logic [31:0] snp_d_o,
     output logic        busy_o
 );
 
@@ -102,6 +106,7 @@ module nn_accel #(
   /* verilator lint_on UNUSEDSIGNAL */
   always_ff @(posedge clk_i) snp_v <= rst_ni && core_we_word_i;
   nn_reg #(.W(48)) u_snp (.clk_i(clk_i), .en_i(core_we_word_i), .d_i({core_addr_i, core_wdata_i}), .q_o({snp_a, snp_d}));
+  assign {snp_v_o, snp_a_o, snp_d_o} = {snp_v, snp_a, snp_d};
   logic go;
   assign go = snp_v && snp_a == DOORBELL && snp_d[31:16] == 16'hACCE;
 
@@ -356,10 +361,6 @@ module nn_accel #(
       t1 <= mem_re_o ? req_tag : '0;
       t2 <= t1;
     end
-    if (slot_free) begin
-      req_addr <= gen_addr;
-      req_tag  <= gen_tag;
-    end
     reqb_s1 <= reqb_sel;
     {bt1_row, bt1_idx} <= {reqb_sel, reqb_idx};
     {bt2_row, bt2_idx} <= {bt1_row, bt1_idx};
@@ -371,8 +372,9 @@ module nn_accel #(
       reqb_addr <= dn_wr ? DOORBELL[15:3] : take_ld ? iptr : take_par ? pptr : waddr[15:3];
       reqb_sel  <= take_ld ? ld_row : pch;
     end
-    if (slotb_free && !take_par && !take_ld) reqb_wdata <= dn_wr ? 64'b0 : obuf[wptr];
   end
+  nn_reg #(.W($bits(gen_tag) + 13)) u_req (.clk_i(clk_i), .en_i(take_rd), .d_i({gen_tag, gen_addr}), .q_o({req_tag, req_addr}));
+  nn_reg #(.W(64)) u_reqb_d (.clk_i(clk_i), .en_i(take_wr || dn_wr), .d_i(dn_wr ? 64'b0 : obuf[wptr]), .q_o(reqb_wdata));
 
   always_ff @(posedge cclk) begin
     if (!rst_ni) begin
@@ -737,7 +739,7 @@ module nn_accel #(
         assign heap[r][b][8] = 1'b0;
       end
     end
-    nn_heap #(.W(24), .H(9), .N({{7{4'd1}}, {17{4'd9}}}), .C(24'hF80000)) u_heap (.in_i(heap[r]), .s_o(s0), .c_o(c0));
+    nn_heap #(.W(24), .H(9), .N({{7{6'd1}}, {17{6'd9}}}), .C(24'hF80000)) u_heap (.clk_i(1'b0), .en_i(1'b0), .in_i(heap[r]), .s_o(s0), .c_o(c0));
     nn_add #(.W(24)) u_add (.a_i(s0), .b_i(c0), .cin_i(1'b0), .sum_o(acc_d[r][0]));
 `endif
     for (genvar l = 1; l < 8; l++) begin : g_lane
@@ -992,8 +994,8 @@ endmodule
 // `single` (TFLite's fully-connected layer) one rounding: the first step
 // truncates and the second rounds ties up, which is exact, since nested
 // floors compose (with shift 0 there is no second step: the first rounds).
-// The 24 x 31 multiply is four products with one byte of mul each, added in
-// the next cycle. rdivpot() is the shift, plus 1 if what was shifted out is
+// The 24 x 31 multiply is one compressor tree with a register where four bits per column are
+// left, and one adder at its end. rdivpot() is the shift, plus 1 if what was shifted out is
 // more than half, or exactly half and rounds up.
 module nn_requant (
     input  logic              clk_i, cclk_i, rst_ni,
@@ -1036,48 +1038,54 @@ module nn_requant (
   end
   assign {v_o, word_o, lane_o} = {q4.v, q4.word, q4.lane};
 
-  logic [3:0][31:0] qp, qp_d;             // x * byte b of mul
   logic signed [23:0] qv, q_shd;
   logic               q_inc;
   logic [31:0] qm8_d;
   assign qm8_d = {1'b0, mul_i};
+  // Operands: per byte of mul one copy of x and two of the byte (for x's low and high half).
+  logic [3:0][23:0] qa;
+  logic [3:0][7:0]  qm0, qm1;
   for (genvar b = 0; b < 4; b++) begin : g_qmul
-    // Operands: each multiplier has its own copy, the byte twice.
-    logic [23:0] qa;
-    logic [7:0]  qm0, qm1;
-    nn_keep #(.W(24), .COPY(3*b)) u_qa (.clk_i(clk_i), .en_i(v_i), .d_i(x_i), .q_o(qa));
-    nn_keep #(.W(8), .COPY(3*b + 1)) u_qm0 (.clk_i(clk_i), .en_i(v_i), .d_i(qm8_d[8*b +: 8]), .q_o(qm0));
-    nn_keep #(.W(8), .COPY(3*b + 2)) u_qm1 (.clk_i(clk_i), .en_i(v_i), .d_i(qm8_d[8*b +: 8]), .q_o(qm1));
-    nn_mul24x8u u_mul (.a_i(qa), .b0_i(qm0), .b1_i(qm1), .p_o(qp_d[b]));
-    nn_reg #(.W(32)) u_q1 (.clk_i(clk_i), .en_i(q0.v), .d_i(qp_d[b]), .q_o(qp[b]));
+    nn_keep #(.W(24), .COPY(3*b)) u_qa (.clk_i(clk_i), .en_i(v_i), .d_i(x_i), .q_o(qa[b]));
+    nn_keep #(.W(8), .COPY(3*b + 1)) u_qm0 (.clk_i(clk_i), .en_i(v_i), .d_i(qm8_d[8*b +: 8]), .q_o(qm0[b]));
+    nn_keep #(.W(8), .COPY(3*b + 2)) u_qm1 (.clk_i(clk_i), .en_i(v_i), .d_i(qm8_d[8*b +: 8]), .q_o(qm1[b]));
   end
 
-  logic q1_half;                           // the first step rounds
-  assign q1_half = !single_i || q1.shr == 0;
-  logic [54:0] q_s, q_c;
+  logic q0_half;                           // the first step rounds
+  assign q0_half = !single_i || q0.shr == 0;
   /* verilator lint_off UNUSEDSIGNAL */
   logic [54:0] q_full;
   logic [24:0] q_zp;
   /* verilator lint_on UNUSEDSIGNAL */
-`ifdef NN_FAST_SIM
-  assign {q_s, q_c} = '0;
+`ifdef NN_BEHAV
+  logic [3:0][31:0] qp;                    // x * byte b of mul
+  logic             q1_half;
+  for (genvar b = 0; b < 4; b++) begin : g_qp
+    nn_reg #(.W(32)) u_q1 (.clk_i(clk_i), .en_i(q0.v), .d_i(32'($signed(qa[b]) * $signed({1'b0, qm1[b]}))), .q_o(qp[b]));
+  end
+  nn_reg #(.W(1)) u_h (.clk_i(clk_i), .en_i(q0.v), .d_i(q0_half), .q_o(q1_half));
   assign q_full = 55'($signed(qp[0])) + (55'($signed(qp[1])) << 8) + (55'($signed(qp[2])) << 16) + (55'($signed(qp[3])) << 24) + (55'(q1_half) << 30);
 `else
-  // By bit: the four products, their sign bits (31, 39, 47, 55) inverted with a
-  // constant to correct for it, and the rounding bit.
-  logic [54:0][4:0] q_heap;
-  function automatic logic [219:0] q_n();
-    for (int b = 0; b < 55; b++) q_n[4*b +: 4] = 4'(b < 32) + 4'(b >= 8 && b < 40) + 4'(b >= 16 && b < 48) + 4'(b >= 24) + 4'(b == 30);
+  // By bit: x[i] * mul[b-i]. x's sign bit counts negative: its products are inverted and
+  // a constant corrects for them (-2^54 + 2^23, modulo 2^55). Bit 30 also has the rounding bit.
+  logic [54:0]       q_s, q_c;
+  logic [54:0][24:0] q_heap;
+  function automatic logic [329:0] q_n();
+    for (int b = 0; b < 55; b++) q_n[6*b +: 6] = 6'(((b < 23) ? b : 23) - ((b > 30) ? b - 30 : 0) + 1 + ((b == 30) ? 1 : 0));
   endfunction
   for (genvar b = 0; b < 55; b++) begin : g_qcol
-    localparam int LO = (b >= 48) ? 3 : (b >= 40) ? 2 : (b >= 32) ? 1 : 0;   // products lo..
-    localparam int HI = (b >= 24) ? 3 : (b >= 16) ? 2 : (b >= 8) ? 1 : 0;    // ..hi reach this bit
-    for (genvar i = 0; i < 5; i++) begin : g_t
-      if (i <= HI - LO) assign q_heap[b][i] = qp[LO + i][b - 8*(LO + i)] ^ (b - 8*(LO + i) == 31);
-      else assign q_heap[b][i] = (b == 30 && i == 4) && q1_half;
+    localparam int LO = (b > 30) ? b - 30 : 0;   // x's bits lo..hi reach this bit
+    localparam int HI = (b < 23) ? b : 23;
+    for (genvar k = 0; k < 25; k++) begin : g_t
+      localparam int I = LO + k, J = b - I;
+      if (I > HI) assign q_heap[b][k] = (b == 30 && k == 24) && q0_half;
+      else begin : g_and
+        assign q_heap[b][k] = (qa[J / 8][I] && ((I < 12) ? qm0[J / 8][J % 8] : qm1[J / 8][J % 8])) ^ (I == 23);
+      end
     end
   end
-  nn_heap #(.W(55), .H(5), .N(q_n()), .C(55'h7F7F7F80000000)) u_qheap (.in_i(q_heap), .s_o(q_s), .c_o(q_c));
+  nn_heap #(.W(55), .H(25), .N(q_n()), .C(55'h40000000800000), .REG(4)) u_qheap (
+      .clk_i(clk_i), .en_i(q0.v), .in_i(q_heap), .s_o(q_s), .c_o(q_c));
   nn_add #(.W(55)) u_qadd (.a_i(q_s), .b_i(q_c), .cin_i(1'b0), .sum_o(q_full));
 `endif
 
@@ -1093,342 +1101,6 @@ module nn_requant (
                          .d_i({q_sh[38:15], q_sh[14] && (single_i || !qv[23] || q_sh[13:0] != 0)}));
   nn_reg #(.W(8)) u_q4 (.clk_i(clk_i), .en_i(q3.v), .d_i(q_sat), .q_o(byte_o));
 
-endmodule
-
-// Clock gate: clk_o has a pulse in the cycles where en_i was high just before
-// the edge. Without NN_CLKGATE the clock always runs.
-module nn_clkgate (
-    input  logic clk_i,
-    /* verilator lint_off UNUSEDSIGNAL */
-    input  logic en_i,
-    /* verilator lint_on UNUSEDSIGNAL */
-    output logic clk_o
-);
-`ifdef NN_CLKGATE
-  sky130_fd_sc_hd__dlclkp_2 u_gate (.CLK(clk_i), .GATE(en_i), .GCLK(clk_o));
-`else
-  assign clk_o = clk_i;
-`endif
-endmodule
-
-// Register with enable; with NN_CLKGATE one clock gate for all its bits.
-module nn_reg #(
-    parameter int W = 32
-) (
-    input  logic         clk_i,
-    input  logic         en_i,
-    input  logic [W-1:0] d_i,
-    output logic [W-1:0] q_o
-);
-`ifdef NN_CLKGATE
-  if (W >= 4) begin : g_gated
-    logic gclk;
-    nn_clkgate u_cg (.clk_i(clk_i), .en_i(en_i), .clk_o(gclk));
-    always_ff @(posedge gclk) q_o <= d_i;
-  end else begin : g_plain               // a gate costs more than it saves
-    always_ff @(posedge clk_i) if (en_i) q_o <= d_i;
-  end
-`else
-  always_ff @(posedge clk_i) if (en_i) q_o <= d_i;
-`endif
-endmodule
-
-// Two of nn_reg that keep their names.
-// nn_slow: its value is first used two cycles after it changes, and the layout's
-// constraints rely on it (asic/caravel_wrapper/user_project_wrapper.sdc, two-cycle paths).
-// NN_SLOW_CHECK shows garbage in the first cycle: the tests must still pass.
-// nn_keep: synthesis may not merge it with an equal one, for deliberate copies
-// (see keep_dup.sv; COPY makes each one a module of its own).
-`ifndef NN_FPGA
-(* keep_hierarchy *)
-`endif
-module nn_slow #(                          // see below
-    parameter int W = 1,
-    /* verilator lint_off UNUSEDPARAM */
-    parameter int COPY = 0
-    /* verilator lint_on UNUSEDPARAM */
-) (
-    input  logic         clk_i,
-    input  logic         en_i,
-    input  logic [W-1:0] d_i,
-    output logic [W-1:0] q_o
-);
-`ifdef NN_SLOW_CHECK
-  logic [W-1:0] q, junk;
-  logic         fresh;
-  nn_reg #(.W(W)) u_r (.clk_i(clk_i), .en_i(en_i), .d_i(d_i), .q_o(q));
-  always_ff @(posedge clk_i) begin
-    fresh <= en_i && d_i != q;
-    for (int i = 0; i < W; i++) junk[i] <= 1'($urandom);
-  end
-  assign q_o = fresh ? junk : q;
-`else
-  nn_reg #(.W(W)) u_r (.clk_i(clk_i), .en_i(en_i), .d_i(d_i), .q_o(q_o));
-`endif
-endmodule
-
-`ifndef NN_FPGA                            // there: free to move into the DSP blocks
-(* keep_hierarchy *)
-`endif
-module nn_keep #(
-    parameter int W = 1,
-    /* verilator lint_off UNUSEDPARAM */
-    parameter int COPY = 0
-    /* verilator lint_on UNUSEDPARAM */
-) (
-    input  logic         clk_i,
-    input  logic         en_i,
-    input  logic [W-1:0] d_i,
-    output logic [W-1:0] q_o
-);
-  nn_reg #(.W(W)) u_r (.clk_i(clk_i), .en_i(en_i), .d_i(d_i), .q_o(q_o));
-endmodule
-
-// Sum of two numbers, no carry out. Han-Carlson parallel prefix: Kogge-Stone
-// on the odd bits only, and one more level for the even ones, so about half of
-// ks_adder's prefix cells. Yosys and ABC turn a plain `+` into a slow ripple
-// chain (15ns for 24 bits at the slow corner); (* keep *) on every level stops
-// them from restructuring this one (see ks_adder.sv).
-module nn_add #(
-    parameter int W = 16
-) (
-    input  logic [W-1:0] a_i, b_i,
-    input  logic         cin_i,
-    output logic [W-1:0] sum_o
-);
-`ifdef NN_BEHAV                              // the FPGA's carry chain is faster than any prefix tree
-  assign sum_o = a_i + b_i + W'(cin_i);
-`else
-  localparam int L = $clog2(W);
-  for (genvar l = 0; l <= L + 1; l++) begin : g_lv
-    /* verilator lint_off UNUSEDSIGNAL */
-    (* keep *) logic [W-1:0] g, p;         // carry out of the span ending here, if generated / passed on
-    /* verilator lint_on UNUSEDSIGNAL */
-    if (l == 0) begin : g_in
-      assign p = a_i ^ b_i;
-      assign g = {a_i[W-1:1] & b_i[W-1:1], (a_i[0] & b_i[0]) | (p[0] & cin_i)};
-    end else begin : g_l
-      localparam int D = (l == 1 || l == L + 1) ? 1 : 1 << (l - 1);
-      for (genvar i = 0; i < W; i++) begin : g_bit
-        if (i >= D && ((l <= L) ? i % 2 == 1 : i % 2 == 0)) begin : g_merge
-          assign g[i] = g_lv[l-1].g[i] | (g_lv[l-1].p[i] & g_lv[l-1].g[i-D]);
-          assign p[i] = g_lv[l-1].p[i] & g_lv[l-1].p[i-D];
-        end else begin : g_pass
-          assign g[i] = g_lv[l-1].g[i];
-          assign p[i] = g_lv[l-1].p[i];
-        end
-      end
-    end
-  end
-  assign sum_o = g_lv[0].p ^ {g_lv[L+1].g[W-2:0], cin_i};
-`endif
-endmodule
-
-// N terms to a sum/carry pair (s_o + c_o = their sum, modulo 2^W), in layers
-// of 3:2 compressors.
-module nn_csa #(
-    parameter int N = 5,
-    parameter int W = 24
-) (
-    input  logic [N*W-1:0] in_i,
-    output logic [W-1:0]   s_o, c_o
-);
-  function automatic int left(input int l);     // terms left after l layers
-    left = N;
-    for (int i = 0; i < l; i++) left = left - left / 3;
-  endfunction
-  localparam int LV = (N <= 3) ? 1 : (N <= 4) ? 2 : (N <= 6) ? 3 : 4;   // N <= 9
-  for (genvar l = 0; l <= LV; l++) begin : g_lv
-    /* verilator lint_off UNUSEDSIGNAL */   // the terms already used up
-    logic [N*W-1:0] t;
-    /* verilator lint_on UNUSEDSIGNAL */
-    if (l == 0) begin : g_in
-      assign t = in_i;
-    end else begin : g_l
-      localparam int P = left(l - 1);
-      for (genvar g = 0; g < P / 3; g++) begin : g_fa
-        logic [W-1:0] x, y, z;
-        assign {z, y, x} = g_lv[l-1].t[3*g*W +: 3*W];
-        assign t[2*g*W +: W]       = x ^ y ^ z;
-        assign t[(2*g + 1)*W +: W] = {(x[W-2:0] & y[W-2:0]) | (x[W-2:0] & z[W-2:0]) | (y[W-2:0] & z[W-2:0]), 1'b0};
-      end
-      if (P % 3 != 0) begin : g_rest
-        assign t[2*(P/3)*W +: (P%3)*W] = g_lv[l-1].t[3*(P/3)*W +: (P%3)*W];
-      end
-      assign t[N*W-1 : left(l)*W] = '0;
-    end
-  end
-  assign {c_o, s_o} = g_lv[LV].t[2*W-1:0];
-endmodule
-
-// The same, as small as it gets: one inverting gate per bit in the carry chain,
-// alternately AND-OR and OR-AND, so no inverters. (* keep *) as above.
-module nn_rca #(
-    parameter int W = 16
-) (
-    input  logic [W-1:0] a_i, b_i,
-    output logic [W-1:0] sum_o,
-    output logic         c_o                 // carry out (W even)
-);
-`ifdef NN_BEHAV
-  assign {c_o, sum_o} = {1'b0, a_i} + {1'b0, b_i};
-`else
-  /* verilator lint_off UNUSEDSIGNAL */
-  /* verilator lint_off UNOPTFLAT */
-  (* keep *) logic [W:0] c;                  // carry into bit i; inverted for odd i
-  /* verilator lint_on UNOPTFLAT */
-  /* verilator lint_on UNUSEDSIGNAL */
-  assign c[0] = 1'b0;
-  assign c_o  = c[W];
-  for (genvar i = 0; i < W; i++) begin : g_bit
-    logic x;
-    assign x = a_i[i] ^ b_i[i];
-    if (i % 2 == 0) begin : g_even
-      assign c[i+1]   = !((a_i[i] & b_i[i]) | ((a_i[i] | b_i[i]) & c[i]));
-      assign sum_o[i] = x ^ c[i];
-    end else begin : g_odd
-      assign c[i+1]   = !(!(a_i[i] & b_i[i]) & (!(a_i[i] | b_i[i]) | c[i]));
-      assign sum_o[i] = !(x ^ c[i]);
-    end
-  end
-`endif
-endmodule
-
-// 24-bit a plus signed 17-bit b. The top 8 bits only go up or down by one, or
-// stay: their carries are ready before the low half's carry arrives.
-module nn_accadd (
-    input  logic [23:0] a_i,
-    input  logic [16:0] b_i,
-    output logic [23:0] sum_o
-);
-`ifdef NN_FAST_SIM
-  assign sum_o = a_i + 24'($signed(b_i));
-`else
-  logic       c, e;
-  logic [7:0] f, up;                         // up[i]: a change reaches bit 16 + i
-  nn_rca #(.W(16)) u_lo (.a_i(a_i[15:0]), .b_i(b_i[15:0]), .sum_o(sum_o[15:0]), .c_o(c));
-  assign f = a_i[23:16] ^ {8{b_i[16]}};      // +1: all lower bits 1; -1: all 0
-  always_comb begin
-    up = '1;
-    for (int i = 1; i < 8; i++) for (int j = 0; j < i; j++) up[i] &= f[j];
-  end
-  (* keep *) logic e_k;
-  assign e   = c ^ b_i[16];
-  assign e_k = e;
-  assign sum_o[23:16] = a_i[23:16] ^ (up & {8{e_k}});
-`endif
-endmodule
-
-// Full and half adder: the library's cells with NN_CLKGATE.
-module nn_fa (
-    input  logic a_i, b_i, c_i,
-    output logic s_o, c_o
-);
-`ifdef NN_CLKGATE
-  sky130_fd_sc_hd__fa_1 u_fa (.A(a_i), .B(b_i), .CIN(c_i), .SUM(s_o), .COUT(c_o));
-`else
-  assign {c_o, s_o} = 2'(a_i) + 2'(b_i) + 2'(c_i);
-`endif
-endmodule
-
-// Adds bits of different weights: N bits (per column j) in_i[j][N-1:0] of weight 2^j and
-// the constant C, into s_o + c_o (modulo 2^W). Dadda's scheme: each layer
-// brings the highest column down to the next of 13, 9, 6, 4, 3, 2 with as few adders as
-// possible. Late inputs belong at a column's high indices, they enter last.
-module nn_heap #(
-    parameter int W = 17,
-    parameter int H = 9,                     // highest column, constant included
-    parameter logic [4*W-1:0] N = '0,    // 4 bits per column
-    parameter logic [W-1:0]      C = '0
-) (
-    /* verilator lint_off UNUSEDSIGNAL */    // bits above N
-    input  logic [W-1:0][H-1:0] in_i,
-    /* verilator lint_on UNUSEDSIGNAL */
-    output logic [W-1:0]        s_o, c_o
-);
-`ifdef NN_BEHAV
-  assign c_o = '0;
-  always_comb begin
-    s_o = C;
-    for (int j = 0; j < W; j++)
-      for (int i = 0; i < H; i++) if (i < int'(N[4*j +: 4])) s_o = s_o + (W'(in_i[j][i]) << j);
-  end
-`else
-  function automatic int target(input int l);  // height after layer l counted from the last (0)
-    target = (l == 0) ? 2 : (l == 1) ? 3 : (l == 2) ? 4 : (l == 3) ? 6 : 9;
-  endfunction
-  localparam int LV = (H <= 3) ? 1 : (H <= 4) ? 2 : (H <= 6) ? 3 : (H <= 9) ? 4 : 5;
-  // For layer l and column j, 5 bits each at 20*(W*l + j): the column's height
-  // before the layer, the half adders in it (0 or 1), the full adders, and the
-  // carries that enter from column j-1. One table: Yosys is slow at functions.
-  function automatic logic [20*W*LV-1:0] plan();
-    logic [W*5-1:0] m;
-    int ci, ex, h, f, a;
-    m = '0;
-    for (int i = 0; i < W; i++) m[5*i +: 5] = 5'(N[4*i +: 4]) + 5'(C[i]);
-    for (int k = 0; k < LV; k++) begin
-      ci = 0;
-      for (int i = 0; i < W; i++) begin
-        h  = int'({27'b0, m[5*i +: 5]});
-        ex = h + ci - target(LV - 1 - k);
-        f  = (ex > 0) ? ex / 2 : 0;
-        a  = (ex > 0) ? ex % 2 : 0;
-        plan[20*(W*k + i) +: 20] = {5'(ci), 5'(f), 5'(a), 5'(h)};
-        m[5*i +: 5] = 5'(h + ci - 2*f - a);
-        ci = f + a;
-      end
-    end
-  endfunction
-  localparam logic [20*W*LV-1:0] PLAN = plan();
-  localparam int M = H + 1;
-  for (genvar l = 0; l <= LV; l++) begin : g_lv
-    /* verilator lint_off UNUSEDSIGNAL */
-    /* verilator lint_off UNDRIVEN */
-    logic [W*M-1:0] t;                       // the bits before layer l
-    logic [W*M-1:0] n;                       // and after it
-    logic [W*M-1:0] cy;                      // the carries out of layer l, by column of origin
-    /* verilator lint_on UNDRIVEN */
-    /* verilator lint_on UNUSEDSIGNAL */
-    if (l > 0) begin : g_t
-      assign t = g_lv[l-1].n;
-    end
-    for (genvar j = 0; j < W; j++) begin : g_col
-      if (l == 0) begin : g_in               // the constant first
-        for (genvar i = 0; i < M; i++) begin : g_b
-          if (C[j] && i == 0) assign t[M*j] = 1'b1;
-          else if (i - int'(C[j]) < int'(N[4*j +: 4])) assign t[M*j + i] = in_i[j][i - int'(C[j])];
-          else assign t[M*j + i] = 1'b0;
-        end
-      end
-      if (l < LV) begin : g_add
-        localparam logic [19:0] PL = PLAN[20*(W*l + j) +: 20];
-        localparam int NB = int'(PL[4:0]), HA = int'(PL[9:5]), FA = int'(PL[14:10]), CI = int'(PL[19:15]);
-        localparam int NX = NB - 2*FA - HA;  // left in this column, without the carries
-        for (genvar i = 0; i < FA; i++) begin : g_fa
-          if (l == 0 && i == 0 && C[j]) begin : g_c
-            assign n[M*j] = !(t[M*j + 1] ^ t[M*j + 2]);
-            assign cy[M*j]          = t[M*j + 1] | t[M*j + 2];
-          end else begin : g_f
-            nn_fa u_fa (.a_i(t[M*j + 3*i]), .b_i(t[M*j + 3*i + 1]), .c_i(t[M*j + 3*i + 2]),
-                        .s_o(n[M*j + i]), .c_o(cy[M*j + i]));
-          end
-        end
-        if (HA == 1) begin : g_ha
-          assign n[M*j + FA] = t[M*j + 3*FA] ^ t[M*j + 3*FA + 1];
-          assign cy[M*j + FA]          = t[M*j + 3*FA] & t[M*j + 3*FA + 1];
-        end
-        for (genvar i = FA + HA; i < M; i++) begin : g_rest
-          if (i < FA + HA + CI) assign n[M*j + i] = cy[M*(j - 1) + i - FA - HA];
-          else if (i < NX + CI) assign n[M*j + i] = t[M*j + i - CI + 2*FA + HA];
-          else assign n[M*j + i] = 1'b0;
-        end
-      end else begin : g_out
-        assign s_o[j] = t[M*j];
-        assign c_o[j] = t[M*j + 1];
-      end
-    end
-  end
-`endif
 endmodule
 
 // Signed 9 x 8. The partial products with a negative weight are inverted and
@@ -1447,8 +1119,8 @@ module nn_mul9x8 (
 `else
   logic [16:0][8:0] pp;
   logic [16:0]      s, c;
-  function automatic logic [67:0] cnt();
-    for (int b = 0; b < 17; b++) cnt[4*b +: 4] = (b < 8) ? 4'(b + 1) : (b < 16) ? 4'(16 - b) : 4'd0;
+  function automatic logic [101:0] cnt();
+    for (int b = 0; b < 17; b++) cnt[6*b +: 6] = (b < 8) ? 6'(b + 1) : (b < 16) ? 6'(16 - b) : 6'd0;
   endfunction
   for (genvar b = 0; b < 17; b++) begin : g_col
     localparam int J0 = (b > 8) ? b - 8 : 0;   // first row that reaches bit b
@@ -1462,98 +1134,9 @@ module nn_mul9x8 (
       end
     end
   end
-  nn_heap #(.W(17), .H(9), .N(cnt()), .C(17'h10180)) u_heap (.in_i(pp), .s_o(s), .c_o(c));
+  nn_heap #(.W(17), .H(9), .N(cnt()), .C(17'h10180)) u_heap (.clk_i(1'b0), .en_i(1'b0), .in_i(pp), .s_o(s), .c_o(c));
   /* verilator lint_off PINCONNECTEMPTY */
   nn_rca #(.W(17)) u_add (.a_i(s), .b_i(c), .sum_o(p_o), .c_o());
   /* verilator lint_on PINCONNECTEMPTY */
 `endif
-endmodule
-
-// Signed 24 times unsigned 8, same method.
-module nn_mul24x8u (
-    input  logic [23:0] a_i,
-    input  logic [7:0]  b0_i, b1_i,        // the same value: two copies
-    output logic [31:0] p_o
-);
-`ifdef NN_BEHAV
-  assign p_o = 32'($signed(a_i) * $signed({1'b0, b1_i}));
-`else
-  logic [31:0][8:0] pp;
-  logic [31:0]      s, c;
-  function automatic logic [127:0] cnt();
-    for (int b = 0; b < 32; b++) cnt[4*b +: 4] = (b < 8) ? 4'(b + 1) : (b < 24) ? 4'd8 : 4'(31 - b);
-  endfunction
-  for (genvar b = 0; b < 32; b++) begin : g_col
-    localparam int J0 = (b > 23) ? b - 23 : 0;
-    for (genvar i = 0; i < 9; i++) begin : g_t
-      localparam int J = J0 + i;
-      if (J < 8 && b >= J && b - J < 24) begin : g_and
-        assign pp[b][i] = (a_i[b - J] & ((b - J < 12) ? b0_i[J] : b1_i[J])) ^ (b - J == 23);
-      end else begin : g_no
-        assign pp[b][i] = 1'b0;
-      end
-    end
-  end
-  // -2^23 for each row: -(255 << 23)
-  nn_heap #(.W(32), .H(9), .N(cnt()), .C(32'h80800000)) u_heap (.in_i(pp), .s_o(s), .c_o(c));
-  nn_add #(.W(32)) u_add (.a_i(s), .b_i(c), .cin_i(1'b0), .sum_o(p_o));
-`endif
-endmodule
-
-// A word of storage that is written rarely. With NN_CLKGATE it is latches, a
-// quarter smaller than flip-flops: open in the first half of the cycle after
-// en_i, when dq_i, d_i a cycle later from a register, holds still. Without, a
-// register that takes d_i. The same to the outside: q_o has the value from the
-// cycle after en_i.
-module nn_lat #(
-    parameter int W = 32
-) (
-    input  logic         clk_i,
-    input  logic         en_i,
-    /* verilator lint_off UNUSEDSIGNAL */
-    input  logic [W-1:0] d_i, dq_i,
-    /* verilator lint_on UNUSEDSIGNAL */
-    output logic [W-1:0] q_o
-);
-`ifdef NN_CLKGATE
-  logic gclk;
-  nn_clkgate u_cg (.clk_i(clk_i), .en_i(en_i), .clk_o(gclk));
-  for (genvar i = 0; i < W; i++) begin : g_b
-    sky130_fd_sc_hd__dlxtp_1 u_l (.D(dq_i[i]), .GATE(gclk), .Q(q_o[i]));
-  end
-`else
-  always_ff @(posedge clk_i) if (en_i) q_o <= d_i;
-`endif
-endmodule
-
-// Multiplexers out of the library's 4-to-1 cell (NN_CLKGATE).
-module nn_mux4 #(
-    parameter int W = 32
-) (
-    input  logic [3:0][W-1:0] d_i,
-    input  logic [1:0]        sel_i,
-    output logic [W-1:0]      q_o
-);
-`ifdef NN_CLKGATE
-  for (genvar i = 0; i < W; i++) begin : g_b
-    sky130_fd_sc_hd__mux4_1 u_m (.A0(d_i[0][i]), .A1(d_i[1][i]), .A2(d_i[2][i]), .A3(d_i[3][i]),
-                                 .S0(sel_i[0]), .S1(sel_i[1]), .X(q_o[i]));
-  end
-`else
-  assign q_o = d_i[sel_i];
-`endif
-endmodule
-
-module nn_mux16 #(
-    parameter int W = 32
-) (
-    input  logic [15:0][W-1:0] d_i,
-    input  logic [3:0]         sel_i,
-    output logic [W-1:0]       q_o
-);
-  logic [3:0][W-1:0] m;
-  for (genvar i = 0; i < 4; i++) begin : g_m
-    nn_mux4 #(.W(W)) u_m (.d_i(d_i[4*i +: 4]), .sel_i(sel_i[1:0]), .q_o(m[i]));
-  end
-  nn_mux4 #(.W(W)) u_o (.d_i(m), .sel_i(sel_i[3:2]), .q_o(q_o));
 endmodule

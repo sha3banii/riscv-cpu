@@ -79,6 +79,7 @@ module cp_decode #(
     /* verilator lint_on UNUSEDSIGNAL */
     // WFI_EN: asleep, and not in the last cycle of it: no fetch is needed.
     output logic        sleep_o,
+    output logic        quiet_o,          // EX, MEM and WB hold bubbles: their data registers may stand still
 
     output logic [4:0]  rs1_o,
     output logic [4:0]  rs2_o,
@@ -271,7 +272,7 @@ module cp_decode #(
   assign load_use_stall_o = stall_ex || stall_mem;
 
   // ---- Divide hold ----
-  // A divide spends 36 cycles in the divider. From the cycle it reaches EX
+  // A divide spends 37 cycles in the divider. From the cycle it reaches EX
   // (div_ex: the divider captures its operands; the divide itself goes on
   // into MEM as a bubble) until the divider presents the result (done),
   // fetch and decode are frozen and EX receives bubbles -- the load-use
@@ -362,37 +363,29 @@ module cp_decode #(
   assign branch_ex_o      = branch_ex_q      && !ex_killed;
   assign ras_predict_ex_o = ras_predict_ex_q && !ex_killed;
 
-  // ---- ID/EX register: data fields (no enable, no reset) ----
-  always_ff @(posedge clk_i) begin
-    rdata1_ex_o            <= rdata1_g_id;
-    rdata2_ex_o            <= rdata2_g_id;
-    imm_ex_o               <= imm_id;
-    pc_ex_o                <= pc_id_i;
-    pc_plus_4_ex_o         <= pc_plus_4_id;
-    rd_ex                  <= rd_id;
-    rs1_ex_o               <= rs1;
-    alu_sel_ex_o           <= alu_sel_id;
-    alu_sub_ex_o           <= alu_sub_id;
-    alu_b_base_ex_o        <= alu_b_base_g_id;
-    fwd2a_mem_ex_o         <= fwd2a_mem_id;
-    fwd2a_wb_ex_o          <= fwd2a_wbo_id;
-    predict_taken_ex_o     <= predict_taken_id;
-    ras_target_ex_o        <= ras_target_id_i;
-    mem_size_ex_o          <= mem_size_id;
-    mem_load_unsigned_ex_o <= mem_load_unsigned_id;
-    fwd1_mem_ex_o          <= fwd1_mem_id;
-    fwd1_wb_ex_o           <= fwd1_wbo_id;
-    fwd2_mem_ex_o          <= fwd2_mem_id;
-    fwd2_wb_ex_o           <= fwd2_wbo_id;
-    br_eq_ex_o             <= br_eq_id;
-    br_lt_ex_o             <= br_lt_id;
-    br_invert_ex_o         <= br_invert_id;
-    mul_a_signed_ex_o      <= mul_a_signed_id;
-    mul_b_signed_ex_o      <= mul_b_signed_id;
-    mul_hi_ex_o            <= mul_hi_id;
-    div_signed_ex_o        <= div_signed_id;
-    div_rem_ex_o           <= div_rem_id;
-  end
+  // ---- ID/EX register: data fields (no reset) ----
+  // While the core sleeps or divides, EX, MEM and WB hold bubbles after the first cycle, so
+  // none of their data registers needs a clock.
+  assign quiet_o = sleep_q || div_busy_i;
+  localparam int EXW = $bits({
+      rdata1_ex_o, rdata2_ex_o, imm_ex_o, pc_ex_o, pc_plus_4_ex_o, rd_ex,
+      rs1_ex_o, alu_sel_ex_o, alu_sub_ex_o, alu_b_base_ex_o, fwd2a_mem_ex_o, fwd2a_wb_ex_o,
+      predict_taken_ex_o, ras_target_ex_o, mem_size_ex_o, mem_load_unsigned_ex_o, fwd1_mem_ex_o, fwd1_wb_ex_o,
+      fwd2_mem_ex_o, fwd2_wb_ex_o, br_eq_ex_o, br_lt_ex_o, br_invert_ex_o, mul_a_signed_ex_o,
+      mul_b_signed_ex_o, mul_hi_ex_o, div_signed_ex_o, div_rem_ex_o});
+  nn_regw #(.W(EXW)) u_ex (.clk_i(clk_i), .en_i(!quiet_o),
+      .d_i({
+      rdata1_g_id, rdata2_g_id, imm_id, pc_id_i, pc_plus_4_id, rd_id,
+      rs1, alu_sel_id, alu_sub_id, alu_b_base_g_id, fwd2a_mem_id, fwd2a_wbo_id,
+      predict_taken_id, ras_target_id_i, mem_size_id, mem_load_unsigned_id, fwd1_mem_id, fwd1_wbo_id,
+      fwd2_mem_id, fwd2_wbo_id, br_eq_id, br_lt_id, br_invert_id, mul_a_signed_id,
+      mul_b_signed_id, mul_hi_id, div_signed_id, div_rem_id}),
+      .q_o({
+      rdata1_ex_o, rdata2_ex_o, imm_ex_o, pc_ex_o, pc_plus_4_ex_o, rd_ex,
+      rs1_ex_o, alu_sel_ex_o, alu_sub_ex_o, alu_b_base_ex_o, fwd2a_mem_ex_o, fwd2a_wb_ex_o,
+      predict_taken_ex_o, ras_target_ex_o, mem_size_ex_o, mem_load_unsigned_ex_o, fwd1_mem_ex_o, fwd1_wb_ex_o,
+      fwd2_mem_ex_o, fwd2_wb_ex_o, br_eq_ex_o, br_lt_ex_o, br_invert_ex_o, mul_a_signed_ex_o,
+      mul_b_signed_ex_o, mul_hi_ex_o, div_signed_ex_o, div_rem_ex_o}));
   assign rd_ex_o = rd_ex;
 
 endmodule

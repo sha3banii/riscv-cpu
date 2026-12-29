@@ -10,13 +10,13 @@ o=../build/power; lib=$o/sky130_fd_sc_hd__tt_025C_1v80.lib; y="${YOSYS:-yowasp-y
 src=$(python3 - <<'P'
 import json
 c = json.load(open('../asic/caravel_wrapper/config.json'))
-print(' '.join('../' + f[len('dir::../../'):] for f in c['VERILOG_FILES'] if '/rtl/' in f and 'user_project' not in f and 'nn_accel' not in f))
+print(' '.join('../' + f[len('dir::../../'):] for f in c['VERILOG_FILES'] if '/rtl/' in f and 'user_project' not in f and 'nn_' not in f))
 P
 )
 for a in ${A:-0 1}; do
 cat > $o/syn$a.ys <<Y
 read_liberty -lib -ignore_miss_func $lib
-read_verilog -sv -DSYNTHESIS ${DEFS--DNN_CLKGATE} $src ../rtl/nn_accel.sv ../rtl/nn_accel_port.sv ../asic/cf_sram/CF_SRAM_1024x32_blackbox.v
+read_verilog -sv -DSYNTHESIS ${DEFS--DNN_CLKGATE} $src ../rtl/nn_cells.sv ../rtl/nn_accel.sv ../rtl/nn_accel_port.sv ../asic/cf_sram/CF_SRAM_1024x32_blackbox.v
 chparam -set ACCEL $a riscv_soc
 synth -top riscv_soc -flatten
 dfflibmap -liberty $lib

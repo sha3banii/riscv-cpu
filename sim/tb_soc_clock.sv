@@ -4,7 +4,7 @@
 // memory accesses over Wishbone, with pauses of all lengths between them, so that they meet the clock
 // on, off, and on its way off. Checks every word read against a model, the
 // program's result and its cycle count (the same every time), and that after 40 core cycles with nothing
-// to do the clock has stopped and stays so until the next access or start.
+// to do (also after the program's halt word) the clock has stopped and stays so until the next access or start.
 // WB_PERIOD, CORE_PERIOD: the two unrelated clocks. Build and run: sim/run_soc_clock.sh
 module tb_soc_clock #(
     parameter real WB_PERIOD   = 25.0,
@@ -88,7 +88,9 @@ module tb_soc_clock #(
           bus(1, 0, 0, q); running = 0; aborts++;
         end else begin
           do bus(0, 4, 0, st); while (!st[1]);
-          if ($urandom_range(1, 0) == 1) repeat (30) @(posedge core_clk);
+          running = 0;                        // the halt word stops the clock too, without the bus
+          repeat ($urandom_range(1, 0) == 1 ? 30 : $urandom_range(120, 0)) @(posedge core_clk);
+          running = 1;
           bus(1, 0, 0, q); running = 0; runs++;
           bus(0, 8, 0, q);
           if (cyc0 == 0) cyc0 = q;

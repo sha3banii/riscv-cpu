@@ -4707,3 +4707,29 @@ a clock gate at the root of the core's clock, or a slow clock from Caravel (to b
 
 **Two scripts were wrong or slow:** `asic/power/sim.sh` kept using an old simulator after a new synthesis (now rebuilt;
 the figures published before were checked against their cycle counts and are of the right netlists).
+
+## 2026-12-29 (later) — Review of every block, before the final layout
+
+The user asked whether any block is bloated or limits the clock, then to fix what is worth fixing before the final layout.
+Area of each block was measured with synthesis kept inside its borders, and each change on its own, then all together.
+
+- **One adder tree instead of finished partial products** (`nn_heap` with a register inside, `rtl/nn_cells.sv`). The core's
+  multiplier was sixteen 8x8 tiles, each reduced to two words before the next layer: 28% smaller now, first stage as
+  fast. The four requantizers each finished four 24x8 products with an adder: 11% smaller, slowest path 9.5 -> 7.0ns.
+  The register sits where the columns are nine (multiplier) or four (requantizer) bits high; other heights were measured.
+- **Fetch:** the branch predictor's late hit now only drives the last multiplexer in front of the program memory's address.
+  Jump and branch target adders have the program counter's 14 bits, not 32.
+- **The branch comparison is the ALU's own subtraction** (it had an adder of its own); `pc + immediate` got a fast adder.
+- **Divider:** one adder instead of three. A divide takes 37 cycles, was 36.
+- **Registers stand still while the core sleeps or divides:** EX, MEM and WB hold bubbles then, so their data registers
+  need no clock. Preferred to one gate for the whole core: that needs the wake-up signal early in the clock tree.
+- **The halt detector uses the accelerator's copy of the last store** instead of a second one.
+- **The clock now also stops once the program has stored its halt word**, not only when the firmware clears `run`.
+
+Together 4.3% less logic and 5% less energy per inference before layout, with the same cycles. The slowest paths left are the
+accelerator's, all within 0.2ns of each other: a faster clock would need another pipeline stage in several places.
+
+**Not done:** clock gates for the accelerator's sequencer counters (about 0.4% of logic; their enables settle late); fewer copies of the operand
+buffer's outputs (they feed 64 multipliers every cycle).
+
+**Yosys** takes minutes over one large generate loop: `nn_heap` has a module per layer for that reason only.

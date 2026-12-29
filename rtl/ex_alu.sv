@@ -29,6 +29,8 @@ module ex_alu #(
     input  logic [31:0] pc_plus_4_i,
     input  logic [31:0] imm_i,
     input  logic [31:0] pc_plus_imm_i,
+    output logic        lt_o,        // with sub_i: a < b, signed and unsigned (the branches use them too)
+    output logic        ltu_o,
     output logic [31:0] result_o
 );
 
@@ -62,6 +64,9 @@ module ex_alu #(
   logic ltu, lt;
   assign ltu = !cout;
   assign lt  = (a_i[31] ^ b_i[31]) ? a_i[31] : ltu;
+
+  assign lt_o  = lt;
+  assign ltu_o = ltu;
 
   logic [4:0] shamt;
   assign shamt = b_i[4:0];

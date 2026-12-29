@@ -16,32 +16,21 @@
 // the result mux into the MEM/WB register took 6.2ns at TT against the
 // 5.6ns cycle (2026-12-20).
 //
-// TILED=1 (ASIC): long multiplication with bytes as digits. Each operand
-// is split into four bytes, and the product is the sum of the sixteen
-// byte-by-byte products, each shifted left by (i + j) bytes:
+// TILED=1 (ASIC): one compressor tree (nn_heap) over the bits of all 33 partial products,
+// built from the library's full adders, with the EX/MEM register where nine bits per column
+// are left, and one Kogge-Stone add at the end. Signs: the operands are taken as 33 bits,
+// the 33rd being the sign or 0; the products with exactly one of these count negative, so they
+// are inverted and a constant corrects for it (Baugh-Wooley).
+// Until 2026-12-29 it was sixteen 8x8 tiles, each reduced to a sum and a carry of its own, and
+// word-wide carry-save layers: 28% larger at the same stage-1 delay (71,500 against 51,200um2 alone).
 //
-//   A * B = sum over i, j of  A[i] * B[j] * 256^(i+j)
-//
-// The bytes are unsigned, so this is the unsigned product; signed
-// operands are handled by a correction term (see below). No carry chain
-// is used until the very end: each byte product stays a sum/carry pair
-// (mul8x8_cs), and all 35 terms (32 from the tiles, two corrections, one
-// constant) go through a carry-save (Wallace) tree -- three layers in
-// stage 1, five in stage 2 -- before one Kogge-Stone add.
-//
-// Measured standalone (asic/unit_timing, sky130 hd, no wires or buffering,
-// 2026-12-20): stage 1 4.66ns TT / 9.26ns SS, stage 2 4.37ns TT / 8.57ns
-// SS, against the core's 5.6ns TT / 14.4ns SS cycle. Stage 1's worst path
-// spends 1.5ns on one unbuffered operand bit driving 81 gates, which the
-// real flow's buffering shortens. A first version built with `*` and
-// chained adds measured 8.6ns / 10.1ns per stage at TT.
-//
-// The sixteen byte multipliers are deliberately separate: the four with
-// i == j are the terms of a 4-way INT8 dot product, which a later dot4
-// instruction can reuse (docs/gemm_accelerator_scope.md).
-//
-// TILED=0 (FPGA): four 17x17 signed DSP48 multiplies in stage 1, their
-// shifted sum in stage 2 (see g_dsp).
+// TILED=0 (FPGA, and simulation of whole programs): four 17x17 multiplies, see below.
+`ifdef NN_FAST_SIM
+`define NN_BEHAV
+`endif
+`ifdef NN_FPGA
+`define NN_BEHAV
+`endif
 module mul_unit #(
     parameter bit TILED      = 1'b1,
     parameter bit FINAL_LATE = 1'b0
@@ -81,83 +70,47 @@ module mul_unit #(
     assign hi_out = hi_q;
   end
 
-  if (TILED) begin : g_tiled
-    // Unsigned byte digits: product of the unsigned 32-bit values is the
-    // sum of the sixteen byte products, tile (i, j) shifted i + j bytes.
-    // Each tile is an 8x8 AND array (8 rows) reduced to a sum/carry pair
-    // by a 4-layer carry-save tree (mul8x8_cs), so no carry propagates in
-    // stage 1 at all.
-    logic [16*2*64-1:0] terms1;   // 32 terms: each tile's sum and carry, shifted
-    for (genvar i = 0; i < 4; i++) begin : g_ti
-      for (genvar j = 0; j < 4; j++) begin : g_tj
-        logic [15:0] ts, tc;
-        logic [7:0] a_byte, b_byte;
-        assign a_byte = (j < 2) ? a_i[8*i +: 8] : a2_i[8*i +: 8];
-        assign b_byte = (i < 2) ? b_i[8*j +: 8] : b2_i[8*j +: 8];
-        mul8x8_cs u_tile (.a_i(a_byte), .b_i(b_byte), .sum_o(ts), .carry_o(tc));
-        assign terms1[64*(2*(4*i + j))     +: 64] = 64'(ts) << (8 * (i + j));
-        assign terms1[64*(2*(4*i + j) + 1) +: 64] = 64'(tc) << (8 * (i + j));
+  /* verilator lint_off UNUSEDSIGNAL */
+  /* verilator lint_off UNDRIVEN */
+  logic [63:0][32:0] pp;                     // TREE: the partial products' bits, by column
+  /* verilator lint_on UNDRIVEN */
+  /* verilator lint_on UNUSEDSIGNAL */
+  // Partial-product bits per column, for the tree.
+  function automatic logic [383:0] cnt();
+    for (int b = 0; b < 64; b++) cnt[6*b +: 6] = (b < 33) ? 6'(b + 1) : 6'(65 - b);
+  endfunction
+`ifdef NN_BEHAV
+  localparam bit TREE = 1'b0;
+`else
+  localparam bit TREE = TILED;
+`endif
+  if (TREE) begin : g_tiled
+    // Column b holds x[i] * y[b-i]. The upper half of each operand's rows uses the second copies.
+    logic a32, b32, en_q;
+    assign a32 = a_signed_i & a_i[31];
+    assign b32 = b_signed_i & b_i[31];
+    always_ff @(posedge clk_i) en_q <= en_i;
+    for (genvar b = 0; b < 64; b++) begin : g_col
+      localparam int I0 = (b > 32) ? b - 32 : 0;
+      for (genvar k = 0; k < 33; k++) begin : g_t
+        localparam int I = I0 + k, J = b - I;
+        if (I > 32 || J < 0) assign pp[b][k] = 1'b0;
+        else begin : g_and
+          logic x, y;
+          assign x = (I == 32) ? a32 : (J >= 16) ? a2_i[I % 32] : a_i[I % 32];
+          assign y = (J == 32) ? b32 : (I >= 16) ? b2_i[J % 32] : b_i[J % 32];
+          assign pp[b][k] = (x && y) ^ ((I == 32) != (J == 32));
+        end
       end
     end
-
-    // Signs: if an operand is signed and negative, its true value is the
-    // unsigned value minus 2^32, so the product needs  - 2^32 * (other
-    // operand, unsigned)  for each such operand (the 2^64 cross term
-    // vanishes mod 2^64). Subtracting x is adding ~x + 1; with the
-    // correction 0 that is ~0 + 1 = 0, so both terms are always added and
-    // the two "+1"s become the constant term 2.
-    logic [63:0] corr_a, corr_b;
-    assign corr_a = (a_signed_i & a_i[31]) ? {b2_i, 32'b0} : 64'b0;
-    assign corr_b = (b_signed_i & b_i[31]) ? {a2_i, 32'b0} : 64'b0;
-
-    // 35 terms -> 11 in stage 1 (three carry-save layers: 35 -> 24 -> 16
-    // -> 11), registered; 11 -> 2 in stage 2 (five layers), then one
-    // Kogge-Stone add (in stage 3 with FINAL_LATE). The split balances the stages: stage 1 also has
-    // the core's operand forwarding in front of it.
-    logic [35*64-1:0] terms_s1;
-    assign terms_s1 = {64'd2, ~corr_b, ~corr_a, terms1};
-    logic [24*64-1:0] r24;
-    logic [16*64-1:0] r16;
-    logic [11*64-1:0] r11, r11_q;
-    csa_layer #(.N(35)) u_l1 (.in_i(terms_s1), .out_o(r24));
-    csa_layer #(.N(24)) u_l2 (.in_i(r24), .out_o(r16));
-    csa_layer #(.N(16)) u_l3 (.in_i(r16), .out_o(r11));
-
-    // EX/MEM boundary: eleven partial sums. (Moving layer 3 into MEM for
-    // FINAL_LATE was tried on 2026-12-20: the routed TT path got worse,
-    // 6.06ns vs 5.64ns -- the stage-1 limit is the operand fan-out, not
-    // the layer count -- so it was reverted.)
-`ifdef NN_CLKGATE   // clocked only for multiplies (nn_accel.sv)
-    logic en_q;
-    always_ff @(posedge clk_i) en_q <= en_i;
-    for (genvar g = 0; g < 11; g++) begin : g_r11
-      nn_reg #(.W(64)) u_r (.clk_i(clk_i), .en_i(en_i), .d_i(r11[64*g +: 64]), .q_o(r11_q[64*g +: 64]));
-    end
-`else
-    always_ff @(posedge clk_i) r11_q <= r11;
-`endif
-
-    logic [8*64-1:0] r8;
-    logic [6*64-1:0] r6;
-    logic [4*64-1:0] r4;
-    logic [3*64-1:0] r3;
     logic [2*64-1:0] r2;
-    csa_layer #(.N(11)) u_l4 (.in_i(r11_q), .out_o(r8));
-    csa_layer #(.N(8)) u_l5 (.in_i(r8), .out_o(r6));
-    csa_layer #(.N(6)) u_l6 (.in_i(r6), .out_o(r4));
-    csa_layer #(.N(4)) u_l7 (.in_i(r4), .out_o(r3));
-    csa_layer #(.N(3)) u_l8 (.in_i(r3), .out_o(r2));
+    nn_heap #(.W(64), .H(33), .N(cnt()), .C(64'h2_0000_0000), .REG(9)) u_heap (
+        .clk_i(clk_i), .en_i(en_i), .in_i(pp), .s_o(r2[63:0]), .c_o(r2[127:64]));
     // FINAL_LATE: MEM/WB boundary, the last sum/carry pair.
     logic [2*64-1:0] r2_add;
     if (FINAL_LATE) begin : g_r2_q
       logic [2*64-1:0] r2_q;
-`ifdef NN_CLKGATE
-      for (genvar g = 0; g < 2; g++) begin : g_r2
-        nn_reg #(.W(64)) u_r (.clk_i(clk_i), .en_i(en_q), .d_i(r2[64*g +: 64]), .q_o(r2_q[64*g +: 64]));
-      end
-`else
-      always_ff @(posedge clk_i) r2_q <= r2;
-`endif
+      nn_regw #(.W(128)) u_r (.clk_i(clk_i), .en_i(en_q), .d_i(r2), .q_o(r2_q));
       assign r2_add = r2_q;
     end else begin : g_r2
       assign r2_add = r2;
@@ -208,54 +161,4 @@ module mul_unit #(
 
   assign result_o = hi_out ? product[63:32] : product[31:0];
 
-endmodule
-
-
-// One layer of a carry-save (Wallace) tree: N 64-bit terms in, groups of
-// three replaced by a sum and a carry (x + y + z == s + c mod 2^64, one
-// full adder per bit, no carry propagation), leftover terms passed
-// through: N - N/3 terms out.
-module csa_layer #(
-    parameter int N = 3
-) (
-    input  logic [N*64-1:0]           in_i,
-    output logic [(N - N/3)*64-1:0]   out_o
-);
-  localparam int G = N / 3;
-  for (genvar g = 0; g < G; g++) begin : g_fa
-    logic [63:0] x, y, z;
-    assign x = in_i[64*(3*g)     +: 64];
-    assign y = in_i[64*(3*g + 1) +: 64];
-    assign z = in_i[64*(3*g + 2) +: 64];
-    assign out_o[64*(2*g)     +: 64] = x ^ y ^ z;
-    assign out_o[64*(2*g + 1) +: 64] = ((x & y) | (x & z) | (y & z)) << 1;
-  end
-  for (genvar r = 0; r < N - 3*G; r++) begin : g_pass
-    assign out_o[64*(2*G + r) +: 64] = in_i[64*(3*G + r) +: 64];
-  end
-endmodule
-
-// Unsigned 8x8 multiply left as a carry-save pair (product = sum_o +
-// carry_o mod 2^16): eight AND rows, reduced 8 -> 6 -> 4 -> 3 -> 2.
-module mul8x8_cs (
-    input  logic [7:0]  a_i,
-    input  logic [7:0]  b_i,
-    output logic [15:0] sum_o,
-    output logic [15:0] carry_o
-);
-  logic [15:0] row [8];
-  for (genvar k = 0; k < 8; k++) begin : g_row
-    assign row[k] = b_i[k] ? (16'(a_i) << k) : 16'b0;
-  end
-  function automatic logic [31:0] fa3(logic [15:0] x, logic [15:0] y, logic [15:0] z);
-    fa3 = {x ^ y ^ z, ((x & y) | (x & z) | (y & z)) << 1};
-  endfunction
-  logic [15:0] s1a, c1a, s1b, c1b, s2a, c2a, s3, c3;
-  assign {s1a, c1a} = fa3(row[0], row[1], row[2]);   // 8 -> 6: s1a c1a s1b c1b r6 r7
-  assign {s1b, c1b} = fa3(row[3], row[4], row[5]);
-  logic [15:0] s2b, c2b;
-  assign {s2a, c2a} = fa3(s1a, c1a, s1b);            // 6 -> 4: s2a c2a s2b c2b
-  assign {s2b, c2b} = fa3(c1b, row[6], row[7]);
-  assign {s3, c3}   = fa3(s2a, c2a, s2b);            // 4 -> 3: s3 c3 c2b
-  assign {sum_o, carry_o} = fa3(s3, c3, c2b);        // 3 -> 2
 endmodule
