@@ -52,7 +52,9 @@ static void conv1_patches(const int8_t *x, uint32_t *p, int from, int to) {
 #include "kws_accel_model.h"
 
 #define DOORBELL (*(volatile uint32_t *)0x0000FFBCu)
+#ifndef PATCH_LEAD
 #define PATCH_LEAD 8                    // input rows laid out before the accelerator starts
+#endif
 static uint32_t ALIGN8 pooled_w[NCH / 4], ALIGN8 logits_w[4];   // 12 logits and 4 unused
 
 #define A(p) ((uint32_t)(p))

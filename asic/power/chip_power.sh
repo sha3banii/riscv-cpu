@@ -3,15 +3,17 @@
 # netlist and extracted wires:   [CYCLES=82600] chip_power.sh <run dir>    (STA=path to OpenSTA)
 # As sim.sh and power.sh: one inference (CYCLES, a little over its length), 50 windows of 100 cycles traced, SRAM
 # accesses counted. No delays, so no glitches. Needs sim.sh accel's program.
+# IDLE=1: instead of an inference, two ways of having nothing to do (sim_idle.cpp): the core stopped by the
+# firmware, and spinning in a loop. Prints mW at 10ns per cycle; needs no program.
 set -euo pipefail
-here="$(cd "$(dirname "$0")" && pwd)"; cd "$here/../.."; run=$1; o=build/power; w=$o/chip; mkdir -p $w
+here="$(cd "$(dirname "$0")" && pwd)"; cd "$here/../.."; run=$1; o=build/power; w=$o/chip; [ -z "${IDLE:-}" ] || w=$o/chip_idle; mkdir -p $w
 L=$o/sky130_fd_sc_hd__tt_025C_1v80.lib; top=user_project_wrapper
 nl=$(ls $run/*-openroad-fillinsertion/$top.nl.v | tail -1); spef=$(ls $run/*-openroad-rcx/nom/$top.nom.spef | tail -1)
 python3 - $nl $w/sim.v <<'P'
 import re, sys      # without fill, taps and diodes: nothing to simulate
 s = open(sys.argv[1]).read()
-s = re.sub(r'^\s*sky130_\w+__(?:fill|tap|decap|diode|tapvpwrvgnd|fakediode)\w*\s+(?:\\\S+|\w+)\s*\([^;]*\)\s*;', '', s, flags=re.M)
-s = re.sub(r'^\s*sky130_ef_\w+\s+(?:\\\S+|\w+)\s*\([^;]*\)\s*;', '', s, flags=re.M)
+drop = re.compile(r'\s*sky130_(?:ef_\w+|\w+?__(?:fill|tap|decap|diode|tapvpwrvgnd|fakediode)\w*)\s')
+s = ''.join(x for x in re.split(r'(?<=;)', s) if not drop.match(x))
 open(sys.argv[2], 'w').write(s)
 P
 cells=$(grep -oE '^ *sky130_fd_sc_hd__\w+' $w/sim.v | sort -u | tr -d ' ' | grep -v dlclkp | tr '\n' ' ')
@@ -28,11 +30,8 @@ endmodule
 V
 printf '`verilator_config\ntracing_off -file "*/cells.v"\ntracing_off -file "*/gates.v"\ntracing_off -file "*/sram_count.v"\n' > $w/t.vlt
 verilator --cc --exe --build -j ${JOBS:-2} --trace --trace-underscore -O3 -MAKEFLAGS "OPT_FAST=-O1 OPT_SLOW=-O0" -Wno-fatal -Wno-lint -Wno-style --top-module riscv_soc \
-    --Mdir $w/obj $w/t.vlt $w/shim.v $w/sim.v $w/cells.v $w/gates.v "$here/sram_count.v" "$here/sim_gates.cpp" > $w/ver.log 2>&1 || { grep -A3 -i error $w/ver.log | head -20; exit 2; }
-pc=$(riscv64-unknown-elf-nm $o/accel/kws.elf | awk '$3=="infer_entry"{print $1}')
-$w/obj/Vriscv_soc $o/accel/i.hex $o/accel/d.hex "$pc" ${CYCLES:-82600} $o/chip.vcd 50 100 | tee $o/chip.txt
-sed -i '1,30s/\$timescale.*/$timescale 1ns $end/' $o/chip.vcd
-cat > $w/p.tcl <<T
+    --Mdir $w/obj $w/t.vlt $w/shim.v $w/sim.v $w/cells.v $w/gates.v "$here/sram_count.v" "$here/$([ -n "${IDLE:-}" ] && echo sim_idle || echo sim_gates).cpp" > $w/ver.log 2>&1 || { grep -A3 -i error $w/ver.log | head -20; exit 2; }
+tcl() { cat <<T
 read_liberty $L
 read_liberty $o/CF_SRAM_1024x32_tt_180V_25C.lib
 read_verilog $nl
@@ -42,10 +41,23 @@ create_clock -name wb -period 40 [get_ports wb_clk_i]
 set_clock_groups -asynchronous -group core -group wb
 set_propagated_clock [all_clocks]
 read_spef $spef
-read_vcd -scope TOP/riscv_soc/u $o/chip.vcd
+read_vcd -scope TOP/riscv_soc/u $1
 report_activity_annotation
 report_power -digits 6
 T
+}
+if [ -n "${IDLE:-}" ]; then
+    for m in stop spin; do (
+        $w/obj/Vriscv_soc $m $w/$m.vcd 400 > $w/$m.txt
+        sed -i '1,30s/\$timescale.*/$timescale 1ns $end/' $w/$m.vcd
+        tcl $w/$m.vcd > $w/$m.tcl; "${STA:-sta}" -no_splash -exit $w/$m.tcl > $w/power_$m.txt 2>&1; rm $w/$m.vcd ) & done; wait
+    for m in stop spin; do cat $w/$m.txt; sed -n '/^Group/,/^Total/p' $w/power_$m.txt; done
+    exit
+fi
+pc=$(riscv64-unknown-elf-nm $o/accel/kws.elf | awk '$3=="infer_entry"{print $1}')
+$w/obj/Vriscv_soc $o/accel/i.hex $o/accel/d.hex "$pc" ${CYCLES:-82600} $o/chip.vcd 50 100 | tee $o/chip.txt
+sed -i '1,30s/\$timescale.*/$timescale 1ns $end/' $o/chip.vcd
+tcl $o/chip.vcd > $w/p.tcl
 "${STA:-sta}" -no_splash -exit $w/p.tcl > $o/power_chip.txt 2>&1
 grep -A2 Annotated $o/power_chip.txt
 python3 asic/power/energy.py chip

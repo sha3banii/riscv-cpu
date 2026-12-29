@@ -9,7 +9,7 @@
 // the core does not use (the core always wins, so it never waits). It makes up
 // to two accesses per cycle, if they are to different pairs of banks (8KB each):
 //   port A  descriptors, inputs and weights: what the multipliers wait for;
-//   port B  results and parameters. If both want the same pair, B goes first.
+//   port B  results, parameters and (roll) inputs. If both want the same pair, B goes first.
 //
 // Two operations, both bit-exact with TFLite's INT8 reference kernels:
 //   MATMUL     out[p][c] = rq(bias[c] + sum_k in[p][k] * w[c][k])
@@ -17,14 +17,16 @@
 //              whose input patches have been laid out in rows (im2col).
 //              8 rows p at a time: each holds its inputs in the operand
 //              buffer, and every beat of 8 weights goes to all 8 rows:
-//              64 MACs per cycle.
+//              64 MACs per cycle. With 64 pixels and 64 channels or more ("roll") the weights go
+//              round without a pause: row r changes pixel when channel group r
+//              comes by, and its next inputs replace the old ones on port B during their last use.
 //   DEPTHWISE  out[p][c] = rq(bias[c] + sum_t (in[p+t][c] + 128) * w[t][c])
 //              Depthwise convolution (stride 1) and average pooling. The
-//              weights sit in the buffer and the inputs stream. Rows compute
-//              a block of output pixels, 4 high and 2 wide: row 4*d + r pixel
-//              (ox + d, oy + r), lane l channel l. So an input beat (8
-//              channels) serves up to 8 output pixels, each with its own
-//              weight: up to 64 MACs per cycle, 48 for a 3 x 3 kernel.
+//              weights sit in the buffer and the inputs stream, two output columns at a
+//              time, down the whole map. Row 4*d + j adds up column ox + d of an output row; the
+//              up to 4 output rows an input row belongs to are each in their own slot j, taken in turn. So an
+//              input beat (8 channels) serves up to 8 output pixels, each with its own
+//              weight: 48 MACs per cycle for a 3 x 3 kernel.
 //
 // Start: the core stores {16'hACCE, descriptor address} to DOORBELL; end: the
 // accelerator writes 0 there. The store is observed, not decoded, so it also
@@ -52,7 +54,7 @@
 // Fastest with the weights, the inputs and the outputs of a layer in different pairs of
 // banks, and its parameters not with its weights; the results never depend on it.
 //
-// Depthwise shapes must be consistent: the last output pixel's kernel ends at
+// Depthwise: at most 4 kernel rows, or at most 4 output rows (pooling to one). Shapes must be consistent: the last output pixel's kernel ends at
 // (or, padded, one past) the last input column and row.
 /* verilator lint_off GENUNNAMED */
 // NN_FAST_SIM (simulation of whole programs; Icarus Verilog can't do without) and NN_FPGA (DSP blocks, carry chains, distributed RAM;
@@ -126,12 +128,13 @@ module nn_accel #(
     logic       desc;    // descriptor beat idx
     logic       bufw;    // operand buffer: beat idx of row sel (all: depthwise)
     logic       mac;     // operand beat: multiply with buffer beat idx
-    logic       first;   // start from the bias
+    logic [3:0] fv;      // start from the bias: depthwise by slot, matmul all
     logic       last;    // the accumulators are complete after this one
-    logic [2:0] nr;      // last active row (with last). Depthwise: {2 columns, output rows - 1}
-    logic [2:0] sel;     // operand buffer row, or the channel's parameter set (mac)
+    logic       nd;      // depthwise: two columns
+    logic       rb, pk;  // depthwise: first beat of an input row; and of a padded column pair
+    logic [2:0] sel;     // operand buffer row, the channel's parameter set (mac), or the oldest slot (depthwise)
     logic [3:0] idx;
-    logic [7:0] rv;      // rows that use this beat (depthwise)
+    logic [7:0] rv;      // rows that use this beat
   } tag_t;
 
   logic        req_v;
@@ -144,6 +147,10 @@ module nn_accel #(
   // Port B's request register. B goes first, so a write is in the memory before any read
   // that was requested after it.
   logic        reqb_v, reqb_we, reqb_t1;   // t1: a parameter beat is on memb_rdata_d_i
+  logic        reqb_buf;                   // operand beat (roll): buffer row sel, beat idx
+  logic [2:0]  reqb_idx;
+  logic        bt1_v, bt2_v;               // bt2: it is on memb_rdata_i
+  logic [2:0]  bt1_row, bt2_row, bt1_idx, bt2_idx;
   logic [1:0]  reqb_half;
   logic [15:3] reqb_addr;
   logic [63:0] reqb_wdata;
@@ -178,60 +185,62 @@ module nn_accel #(
   logic [7:0]  ncg;                     // channel group
   logic [2:0]  ch;                      // channel within the group (matmul)
   logic [15:0] px_left;
-  logic [2:0]  nr;                      // pixels in this group - 1 (depthwise: output rows)
+  logic [2:0]  nr;                      // pixels in this group - 1
+  logic [7:0]  act;                     // matmul: rows with a pixel
 
-  // Depthwise position: output pixels (ox..ox+1, oy..oy+nr), tap (kx, ky) as
-  // seen from pixel (ox, oy) (pixel (ox+d, oy+r) sees (kx-d, ky-r)), and the input pixel (ix, iy) under it.
-  // Addresses only ever step forward: tap, start of the kernel row, start of
-  // the pixel, start of the output row.
+  // Matmul without pauses (roll): while the last channel before row g's change of
+  // pixel is computed, port B reads the row's next inputs over the old ones, each beat after
+  // its last use. The first channel waits for each if it must.
+  logic        roll, px_more;           // px_more: pixels not started
+  logic        ld_busy, ld_want, ld_ok, take_ld;
+  logic [2:0]  ld_row;
+  logic [3:0]  ld_k, ld_got;            // beats requested, granted
+  logic [7:0]  g_nxt;                   // the next channel group
+  logic        g_turn;                  // a row changes pixel then
+  assign px_more = px_left != 16'd1;
+  assign g_nxt   = (ncg == c_ncgm1) ? 8'd0 : ncg + 8'd1;
+  assign g_turn  = g_nxt[7:3] == 5'd0;
+  // Beat ld_k may go once its last use has left the request register.
+  assign ld_want = ld_busy && ld_k <= kl && (ch == 3'd7 ? ld_k + 4'd1 < k : ld_k < kl || k != 4'd0 || !req_v);
+  assign ld_ok   = !ld_busy || ch != 3'd0 || ld_got > k;
+
+  // Depthwise position: output columns ox and ox+1; input pixel (ix, iy); tap column kx as seen
+  // from column ox (ox+1 sees kx-1). Addresses only ever step forward: tap,
+  // start of the input row, start of the column pair.
   logic [7:0]  ox_left;                 // output columns after ox
-  logic [7:0]  kx, ky, ix, iy, ix0, iy0;
-  logic [15:0] a_tap, a_krow, a_px, a_line, a_grp;
-  logic [3:0]  w_tap, w_krow;           // weight beat (modulo 16)
-  logic        pad_l, pad_t;            // first column / row of a padded map
-
-  // Values worked out a cycle or more before their use, to keep comparisons
-  // and additions out of the same cycle. The depthwise ones describe the next
-  // group of output rows. They settle in time: only the last group has fewer
-  // than 4 rows, so every group before another one takes at least 4 reads.
-  logic [7:0]  oy_nxt;                  // output rows from the next group on - 1
-  logic [1:0]  nr_nxt;
-  logic        grp_last, grp_last_nxt;  // no more output rows after this group
-  logic [15:0] a_line_nxt, a_line_d;
-  logic        mm_q;                    // S_MM_BUF, a cycle later: nr is this group's
-  logic        px_le8;                  // last pixel group (matmul)
-  logic [7:0]  ky_hi [4];               // last ky that output row oy + r uses
+  logic [7:0]  kx, ix, iy, ix0;
+  logic [15:0] a_tap, a_krow, a_px, a_grp;
+  logic        pad_l;                   // first column of a padded map
+  // Output rows in progress, in slots taken in turn.
+  logic [3:0]  da, fs;                  // in use; started with this input row
+  logic [1:0]  ns, cs;                  // next slot to start; the oldest one
+  logic [7:0]  ol, tc;                  // output rows not started; input rows until the oldest one is complete
+  logic        rb, pb, fl;              // first beat of an input row, of a pair; one past the input's last row (padding)
+  logic        comp, row_end, pair_end, pinit, two;
   logic [7:0]  kx_hi1;                  // last kx that output column ox + 1 uses
   logic        nd, ox_last;             // a second column; no more columns after these
-  assign nd      = ox_left != 8'd0;
-  assign ox_last = ox_left[7:1] == 7'd0;
-  logic        dw_first, dw_next;       // a group of output rows starts
-  assign dw_first = state == S_DW_W && take_rd && k == kl;
-  assign dw_next  = state == S_DW_MAC && take_rd && kx_end && ky_end && ox_last && !grp_last;
+  logic        kx_end;
+  assign nd       = ox_left != 8'd0;
+  assign ox_last  = ox_left[7:1] == 7'd0;
+  assign kx_end   = kx == kx_hi1 || ix == c_wm1;     // likewise with one column
+  assign row_end  = kx_end || fl;
+  assign comp     = tc == 8'd0;
+  assign pair_end = row_end && comp && ol == 8'd0 && da == 4'b1 << cs;
+  assign two      = c_pad && c_nym1 != 8'd0;         // output rows 0 and 1 start with the first input row
+  assign pinit    = take_rd && (state == S_DW_W ? k == kl : state == S_DW_MAC && pair_end && !ox_last);
+
+  logic        mm_q;                    // S_MM_BUF, a cycle later: nr is this group's
+  logic        px_le8;                  // last pixel group (matmul)
   always_ff @(posedge cclk) begin
-    if (state == S_START || state == S_DW_GAP) oy_nxt <= c_nym1;
-    else if (dw_first || dw_next) oy_nxt <= oy_nxt - 8'd4;
-    nr_nxt       <= (oy_nxt >= 8'd3) ? 2'd3 : oy_nxt[1:0];
-    grp_last_nxt <= oy_nxt <= 8'd3;
-    a_line_nxt   <= a_line_d;
     mm_q         <= state == S_MM_BUF;
     px_le8       <= px_left <= 16'd8;
     kx_hi1       <= c_kwm1 + 8'd1;
     kl           <= c_dw ? c_km1 : {1'b0, c_km1[3:1]};
-    for (int r = 0; r < 4; r++) ky_hi[r] <= c_khm1 + 8'(r);
-    if (!c_dw) nr <= (px_left >= 16'd8) ? 3'd7 : 3'(px_left[2:0] - 3'd1);
-    else if (dw_first || dw_next) begin
-      nr       <= {1'b0, nr_nxt};
-      grp_last <= grp_last_nxt;
-    end
+    roll         <= !c_dw && c_ncgm1 >= 8'd7 && c_npx[15:6] != 10'd0;
+    nr           <= roll ? 3'd0 : (px_left >= 16'd8) ? 3'd7 : 3'(px_left[2:0] - 3'd1);
   end
 
   logic [15:0] a_tap_x, a_krow_y, a_px_x;
-  // Next group of output rows: 4 input rows on, or 3 from a padded first row.
-  logic [15:0] line3, line_s, line_c;
-  assign line3 = pad_t ? 16'd0 : c_irow;
-  nn_csa #(.N(4), .W(16)) u_line_csa (.in_i({a_line, c_irow, c_irow << 1, line3}), .s_o(line_s), .c_o(line_c));
-  nn_add #(.W(16)) u_line (.a_i(line_s), .b_i(line_c), .cin_i(1'b0), .sum_o(a_line_d));
   nn_add #(.W(16)) u_tap  (.a_i(a_tap),  .b_i(c_ipitch), .cin_i(1'b0), .sum_o(a_tap_x));
   nn_add #(.W(16)) u_krow (.a_i(a_krow), .b_i(c_irow),   .cin_i(1'b0), .sum_o(a_krow_y));
   nn_add #(.W(16)) u_px   (.a_i(a_px),   .b_i(pad_l ? c_ipitch : c_ipitch << 1), .cin_i(1'b0), .sum_o(a_px_x));
@@ -247,62 +256,58 @@ module nn_accel #(
   logic [15:3] gen_addr;
   tag_t        gen_tag;
   logic        take_wr, take_rd, dn_wr;
-  logic        kx_end, ky_end, px_end;
-  assign kx_end = kx == kx_hi1 || ix == c_wm1;     // likewise with one column
-  assign ky_end = ky == ky_hi[3] || iy == c_hm1;   // with fewer than 4 rows, the input ends first
-  assign px_end = ox_last && grp_last;
-
   always_comb begin
     gen_v       = 1'b0;
     gen_addr    = sptr;
     gen_tag     = '0;
     gen_tag.idx = k;
     gen_tag.sel = ch;
-    gen_tag.nr  = c_dw ? {nd, nr[1:0]} : nr;
+    gen_tag.rv  = act;
     case (state)
       S_DESC:   begin gen_v = 1'b1; gen_addr = dptr; gen_tag.desc = 1'b1; end
       S_MM_BUF: begin gen_v = mm_q; gen_addr = iptr; gen_tag.bufw = 1'b1; gen_tag.sel = row; end
       S_MAC: begin
         gen_tag.mac   = 1'b1;
-        gen_tag.first = k == 0;
+        gen_tag.fv    = {4{k == 0}};
         gen_tag.last  = k == kl;
-        gen_v = (!gen_tag.last || last_ok) && (!gen_tag.first || par_ok);
+        gen_v = (!gen_tag.last || last_ok) && (k != 0 || par_ok) && ld_ok;
       end
       S_DW_W:   begin gen_v = 1'b1; gen_tag.bufw = 1'b1; end
       S_DW_MAC: begin
         gen_addr      = a_tap[15:3];
         gen_tag.mac   = 1'b1;
-        gen_tag.idx   = w_tap;
-        gen_tag.first = a_tap == a_px;
-        gen_tag.last  = kx_end && ky_end;
-        for (int r = 0; r < 4; r++) begin
-          gen_tag.rv[r]     = 3'(r) <= nr && ky >= 8'(r) && ky <= ky_hi[r];
-          gen_tag.rv[4 + r] = gen_tag.rv[r] && nd && kx != 8'd0;
-          gen_tag.rv[r]     = gen_tag.rv[r] && kx != kx_hi1;
-        end
+        gen_tag.idx   = kx[3:0];
+        gen_tag.sel   = {1'b0, cs};
+        gen_tag.fv    = rb ? fs : 4'b0;
+        gen_tag.last  = row_end && comp;
+        gen_tag.nd    = nd;
+        gen_tag.rb    = rb;
+        gen_tag.pk    = pb && c_pad;
+        gen_tag.rv    = {da & {4{nd && kx != 8'd0 && !fl}}, da & {4{kx != kx_hi1 && !fl}}};
         gen_v = (!gen_tag.last || last_ok) && par_ok;
       end
       default: ;
     endcase
   end
   assign take_rd  = slot_free && gen_v;
-  assign take_wr  = slotb_free && oready[wptr];
+  assign take_ld  = slotb_free && ld_want;
+  assign take_wr  = slotb_free && !ld_want && oready[wptr];
   assign dn_wr    = slotb_free && state == S_DONE;   // nothing else is pending then
-  assign take_par = slotb_free && !oready[wptr] && par_want;
+  assign take_par = slotb_free && !ld_want && !oready[wptr] && par_want;
 
   // ---- Parameters ------------------------------------------------------
   // Read on port B, ahead of their use. Matmul: up to 3 channels ahead, so a set is never written
   // while the results of the channel 8 before still need it: the first beat of
   // a channel is issued at most 3 channels after the last one not requantized. After the last
   // channel it starts over for the next group of pixels. Depthwise: a
-  // group's 8 sets while its weights are read.
+  // group's 8 sets, once the group before is requantized.
   logic [15:3] pptr;
   logic [2:0]  pch;
   logic [7:0]  pcg;
   logic [3:0]  p_out, p_have;           // requested, arrived; matmul: and not yet used
   logic        par_want, par_ok, take_par, par_use;
   assign par_use  = state == S_MAC && take_rd && k == 4'd0;
-  assign par_want = c_dw ? (state == S_DW_W || state == S_DW_MAC) && !p_out[3]
+  assign par_want = c_dw ? (state == S_DW_W || state == S_DW_MAC) && !p_out[3] && dwp == 3'd0
                          : (state == S_MM_BUF || state == S_MAC) && p_out < 4'd3;
   assign par_ok   = c_dw ? p_have[3] : p_have != 4'd0;
   always_ff @(posedge cclk) begin
@@ -338,12 +343,16 @@ module nn_accel #(
       req_v   <= 1'b0;
       reqb_v  <= 1'b0;
       reqb_t1 <= 1'b0;
+      bt1_v   <= 1'b0;
+      bt2_v   <= 1'b0;
       t1      <= '0;
       t2      <= '0;
     end else begin
       if (slot_free)  req_v  <= take_rd;
-      if (slotb_free) reqb_v <= take_wr || dn_wr || take_par;
-      reqb_t1 <= gntb && !reqb_we;
+      if (slotb_free) reqb_v <= take_wr || dn_wr || take_par || take_ld;
+      reqb_t1 <= gntb && !reqb_we && !reqb_buf;
+      bt1_v   <= gntb && reqb_buf;
+      bt2_v   <= bt1_v;
       t1 <= mem_re_o ? req_tag : '0;
       t2 <= t1;
     end
@@ -352,19 +361,32 @@ module nn_accel #(
       req_tag  <= gen_tag;
     end
     reqb_s1 <= reqb_sel;
+    {bt1_row, bt1_idx} <= {reqb_sel, reqb_idx};
+    {bt2_row, bt2_idx} <= {bt1_row, bt1_idx};
     if (slotb_free) begin
-      reqb_we   <= !take_par;
+      reqb_we   <= !take_par && !take_ld;
+      reqb_buf  <= take_ld;
+      reqb_idx  <= ld_k[2:0];
       reqb_half <= dn_wr ? {DOORBELL[2], !DOORBELL[2]} : 2'b11;
-      reqb_addr <= dn_wr ? DOORBELL[15:3] : take_par ? pptr : waddr[15:3];
-      reqb_sel  <= pch;
+      reqb_addr <= dn_wr ? DOORBELL[15:3] : take_ld ? iptr : take_par ? pptr : waddr[15:3];
+      reqb_sel  <= take_ld ? ld_row : pch;
     end
-    if (slotb_free && !take_par) reqb_wdata <= dn_wr ? 64'b0 : obuf[wptr];
+    if (slotb_free && !take_par && !take_ld) reqb_wdata <= dn_wr ? 64'b0 : obuf[wptr];
   end
 
   always_ff @(posedge cclk) begin
     if (!rst_ni) begin
-      state <= S_IDLE;
+      state   <= S_IDLE;
+      ld_busy <= 1'b0;
     end else begin
+      if (take_ld) begin
+        ld_k <= ld_k + 4'd1;
+        iptr <= iptr + 13'd1;
+      end
+      if (gntb && reqb_buf) begin
+        ld_got <= ld_got + 4'd1;
+        if (ld_got == kl) ld_busy <= 1'b0;
+      end
       case (state)
         S_IDLE: if (go) begin
           dptr  <= snp_d[15:3];
@@ -386,6 +408,9 @@ module nn_accel #(
           sptr    <= c_stream;
           px_left <= c_npx;
           a_grp   <= {c_in, 3'b0};
+          act     <= 8'b0;
+          ns      <= 2'd0;
+          cs      <= 2'd0;
           state   <= c_dw ? S_DW_W : S_MM_BUF;
         end
 
@@ -394,7 +419,8 @@ module nn_accel #(
           iptr <= iptr + 13'd1;
           k    <= (k == kl) ? 4'd0 : k + 4'd1;
           if (k == kl) begin
-            row <= row + 3'd1;
+            row      <= row + 3'd1;
+            act[row] <= 1'b1;
             if (row == nr) begin
               row   <= 3'd0;
               sptr  <= c_stream;
@@ -407,10 +433,23 @@ module nn_accel #(
           k    <= (k == kl) ? 4'd0 : k + 4'd1;
           if (k == kl) begin
             ch    <= ch + 3'd1;
+            if (roll && ch == 3'd6 && g_turn && px_more) begin
+              ld_busy <= 1'b1;
+              ld_row  <= g_nxt[2:0];
+              ld_k    <= 4'd0;
+              ld_got  <= 4'd0;
+            end
             if (ch == 3'd7) begin
-              ncg <= ncg + 8'd1;
-              if (ncg == c_ncgm1) begin
-                ncg     <= 8'd0;
+              ncg <= g_nxt;
+              if (ncg == c_ncgm1) sptr <= c_stream;
+              if (roll) begin
+                if (g_turn) begin
+                  act[g_nxt[2:0]] <= px_more;
+                  if (px_more) px_left <= px_left - 16'd1;
+                  else if (act == 8'b1 << g_nxt[2:0]) state <= S_DRAIN;
+                end
+              end else if (ncg == c_ncgm1) begin
+                act     <= 8'b0;
                 px_left <= px_left - 16'd8;
                 state   <= px_le8 ? S_DRAIN : S_MM_BUF;
               end
@@ -423,72 +462,58 @@ module nn_accel #(
           sptr <= sptr + 13'd1;
           k    <= (k == kl) ? 4'd0 : k + 4'd1;
           if (k == kl) state <= S_DW_MAC;
-          // First pixels of the group.
-          ox_left <= c_nxm1; pad_l <= c_pad; pad_t <= c_pad;
-          kx <= {7'b0, c_pad}; ky <= {7'b0, c_pad};
-          ix <= 8'd0; iy <= 8'd0; ix0 <= 8'd0; iy0 <= 8'd0;
-          a_tap <= a_grp; a_krow <= a_grp; a_px <= a_grp; a_line <= a_grp;
-          w_tap  <= c_pad ? 4'(c_kwm1 + 8'd2) : 4'd0;
-          w_krow <= c_pad ? 4'(c_kwm1 + 8'd2) : 4'd0;
+          // First columns of the group.
+          ox_left <= c_nxm1; pad_l <= c_pad;
+          ix0 <= 8'd0; ix <= 8'd0;
+          a_tap <= a_grp; a_krow <= a_grp; a_px <= a_grp;
+          kx <= {7'b0, c_pad};
         end
         S_DW_MAC: if (take_rd) begin
-          if (!kx_end) begin
+          rb <= row_end;
+          pb <= 1'b0;
+          if (!row_end) begin
             kx    <= kx + 8'd1;
             ix    <= ix + 8'd1;
             a_tap <= a_tap_x;
-            w_tap <= w_tap + 4'd1;
-          end else if (!ky_end) begin
+          end else begin
+            if (comp) begin
+              cs     <= cs + 2'd1;
+              da[cs] <= 1'b0;
+            end else tc <= tc - 8'd1;
+            fs <= 4'b0;
+            if (ol != 8'd0) begin
+              ol     <= ol - 8'd1;
+              ns     <= ns + 2'd1;
+              da[ns] <= 1'b1;
+              fs[ns] <= 1'b1;
+            end
+            if (iy == c_hm1) fl <= 1'b1;
+            iy     <= iy + 8'd1;
             kx     <= {7'b0, pad_l};
             ix     <= ix0;
-            ky     <= ky + 8'd1;
-            iy     <= iy + 8'd1;
             a_tap  <= a_krow_y;
             a_krow <= a_krow_y;
-            w_tap  <= w_krow + 4'(c_kwm1 + 8'd1);
-            w_krow <= w_krow + 4'(c_kwm1 + 8'd1);
-          end else begin
-            if (!ox_last) begin
+            if (pair_end && !ox_last) begin
               // Next 2 columns. From a padded first column the input window
               // moves 1 column: it started at column 0, not -1.
               ox_left <= ox_left - 8'd2;
               pad_l  <= 1'b0;
               kx     <= 8'd0;
-              ky     <= {7'b0, pad_t};
               ix0    <= ix0 + (pad_l ? 8'd1 : 8'd2);
               ix     <= ix0 + (pad_l ? 8'd1 : 8'd2);
-              iy     <= iy0;
               a_px   <= a_px_x;
               a_krow <= a_px_x;
               a_tap  <= a_px_x;
-              w_tap  <= pad_t ? 4'(c_kwm1 + 8'd1) : 4'd0;
-              w_krow <= pad_t ? 4'(c_kwm1 + 8'd1) : 4'd0;
-            end else if (!px_end) begin
-              // Next 4 output rows, first column. From a padded first row the
-              // input window moves 3 rows: it started at row 0, not -1.
-              ox_left <= c_nxm1;
-              pad_l  <= c_pad;
-              pad_t  <= 1'b0;
-              kx     <= {7'b0, c_pad};
-              ky     <= 8'd0;
-              ix0    <= 8'd0;
-              ix     <= 8'd0;
-              iy0    <= iy0 + (pad_t ? 8'd3 : 8'd4);
-              iy     <= iy0 + (pad_t ? 8'd3 : 8'd4);
-              a_line <= a_line_nxt;
-              a_px   <= a_line_nxt;
-              a_krow <= a_line_nxt;
-              a_tap  <= a_line_nxt;
-              w_tap  <= {3'b0, c_pad};
-              w_krow <= {3'b0, c_pad};
-            end else begin
+            end else if (pair_end) begin
               ncg   <= ncg + 8'd1;
               a_grp <= a_grp + 16'd8;
               state <= (ncg == c_ncgm1) ? S_DRAIN : S_DW_GAP;
             end
           end
         end
-        // The parameter registers are in use until the group is finished.
-        S_DW_GAP: if (results_done) begin
+        // The next group's weights may follow at once (they come after these
+        // beats on port A too), its parameters once this group is requantized.
+        S_DW_GAP: begin
           if (c_rewind) sptr <= c_stream;
           state <= S_DW_W;
         end
@@ -500,6 +525,17 @@ module nn_accel #(
         S_DONE: if (slotb_free) state <= S_IDLE;
         default: state <= S_IDLE;
       endcase
+      if (pinit) begin                       // a column pair starts, at input row 0
+        rb <= 1'b1;
+        pb <= 1'b1;
+        fl <= 1'b0;
+        iy <= 8'd0;
+        tc <= c_khm1 - 8'(c_pad);
+        ol <= c_nym1 - 8'(two);
+        ns <= ns + (two ? 2'd2 : 2'd1);
+        da <= 4'b1 << ns | (two ? 4'b1 << (ns + 2'd1) : 4'b0);
+        fs <= 4'b1 << ns | (two ? 4'b1 << (ns + 2'd1) : 4'b0);
+      end
     end
   end
   // Busy until the final write to the doorbell has reached the memory.
@@ -552,31 +588,43 @@ module nn_accel #(
   logic [7:0][7:0][8:0]   memq;          // the memory beat's bytes, 9 bits signed; a copy per row
   logic [7:0][8:0]        memq_d;
   logic [63:0]            mem_q;          // the memory beat a cycle later, for the latches
-  nn_reg #(.W(64)) u_memq (.clk_i(clk_i), .en_i(t2.bufw), .d_i(mem_rdata_i), .q_o(mem_q));
+  logic                   bw_v;           // a beat for the buffer, from port A or (roll) B
+  logic [2:0]             bw_row;
+  logic [3:0]             bw_idx;
+  logic [63:0]            bw_d;
+  assign bw_v   = t2.bufw || bt2_v;
+  assign bw_row = bt2_v ? bt2_row : t2.sel;
+  assign bw_idx = bt2_v ? {1'b0, bt2_idx} : t2.idx;
+  assign bw_d   = bt2_v ? memb_rdata_i : mem_rdata_i;
+  nn_reg #(.W(64)) u_memq (.clk_i(clk_i), .en_i(bw_v), .d_i(bw_d), .q_o(mem_q));
   for (genvar l = 0; l < 8; l++) begin : g_mqd
     assign memq_d[l] = {!dw_m[l] && mem_rdata_i[8*l + 7], dw_m[l] ^ mem_rdata_i[8*l + 7], mem_rdata_i[8*l +: 7]};
   end
   for (genvar p = 0; p < 4; p++) begin : g_bufw
     logic [3:0] wdx;
-    assign wdx = {dw_b[p] ? t2.idx[3] : t2.sel[2], t2.idx[2:0]};
+    assign wdx = {dw_b[p] ? bw_idx[3] : bw_row[2], bw_idx[2:0]};
 `ifdef NN_FPGA                               // distributed RAM, read by rows p and p + 4
     logic [63:0] ram [16];
-    always_ff @(posedge clk_i) if (t2.bufw && (dw_b[p] || t2.sel[1:0] == 2'(p))) ram[wdx] <= mem_rdata_i;
+    always_ff @(posedge clk_i) if (bw_v && (dw_b[p] || bw_row[1:0] == 2'(p))) ram[wdx] <= bw_d;
 `else
     for (genvar w = 0; w < 16; w++) begin : g_beat
-      nn_lat #(.W(64)) u_r (.clk_i(clk_i), .d_i(mem_rdata_i), .dq_i(mem_q), .q_o(obm[p][w]),
-                            .en_i(t2.bufw && (dw_b[p] || t2.sel[1:0] == 2'(p)) && wdx == 4'(w)));
+      nn_lat #(.W(64)) u_r (.clk_i(clk_i), .d_i(bw_d), .dq_i(mem_q), .q_o(obm[p][w]),
+                            .en_i(bw_v && (dw_b[p] || bw_row[1:0] == 2'(p)) && wdx == 4'(w)));
     end
 `endif
   end
   for (genvar r = 0; r < 8; r++) begin : g_buf
-    // off: r%4 kernel rows and r/4 columns (depthwise), or the upper 8 beats.
-    logic [3:0] rdx, off;
+    // Matmul: row r's 8 beats. Depthwise: a row's weight is the tap column (one less for
+    // the second column) plus the start of its slot's kernel row, which moves on with every input row;
+    // 0 where its kernel does not reach.
+    logic [3:0] rdx, off, offk;
+    logic       slot0;
+    assign slot0 = t1.pk && t1.sel[1:0] == 2'(r % 4);   // padded: starts at kernel row 1
+    assign offk  = t1.fv[r % 4] ? 4'(r / 4) : off;
     always_ff @(posedge cclk)
-      off <= dw_b[r] ? 4'((r % 4) * (32'(c_kwm1[3:0]) + 1) + r / 4) : 4'(8 * (r / 4));
+      if (!dw_b[r])   off <= 4'(8 * (r / 4));
+      else if (t1.rb) off <= (t1.fv[r % 4] && !slot0) ? offk : offk - 4'(c_kwm1[3:0] + 4'd1);
     assign rdx = t2.idx - off;
-    // Depthwise: a row's pixel is r%4 further down and r/4 further right, so
-    // its weight is as far up and left; 0 where its kernel does not reach.
     logic [63:0] beat;
 `ifdef NN_FPGA
     assign beat = g_bufw[r % 4].ram[rdx];
@@ -621,10 +669,13 @@ module nn_accel #(
   end
 
   typedef struct packed {
-    logic       mac, first, last;
-    logic [2:0] nr, sel;
+    logic       mac;
+    logic [3:0] fv;
+    logic       last, nd;
+    logic [2:0] sel;
+    logic [7:0] rv;
   } mtag_t;
-  /* verilator lint_off UNUSEDSIGNAL */   // m1's first: the copies below
+  /* verilator lint_off UNUSEDSIGNAL */   // m1's fv: the copies below
   mtag_t m0;             // bufq, memq valid
   mtag_t m1;             // prod valid
   /* verilator lint_on UNUSEDSIGNAL */
@@ -635,32 +686,34 @@ module nn_accel #(
       m0      <= '0;
       m1      <= '0;
     end else begin
-      m0      <= {t2.mac, t2.first, t2.last, t2.nr, t2.sel};
+      m0      <= {t2.mac, t2.fv, t2.last, t2.nd, t2.sel, t2.rv};
       m1      <= m0;
     end
   end
 
   // Lane 0's bias: its channel's (matmul). Selected a cycle early, once for all rows.
   logic [23:0] bias0;
-  nn_reg #(.W(24)) u_bias0 (.clk_i(clk_i), .en_i(m0.mac && m0.first), .d_i(c_dw ? p_bias[0] : p_bias[m0.sel]), .q_o(bias0));
+  nn_reg #(.W(24)) u_bias0 (.clk_i(clk_i), .en_i(m0.mac && m0.fv != 4'b0), .d_i(c_dw ? p_bias[0] : p_bias[m0.sel]), .q_o(bias0));
   // Copies of "start from the bias", per row: 7..1 the lanes, and
   // three for lane 0, by bit.
   logic [7:0][9:0] m1_f;
   for (genvar r = 0; r < 8; r++) begin : g_first
     for (genvar i = 0; i < 10; i++) begin : g_i
-      nn_keep #(.W(1), .COPY(100 + 10*r + i)) u_f (.clk_i(cclk), .en_i(1'b1), .d_i(m0.first), .q_o(m1_f[r][i]));
+      nn_keep #(.W(1), .COPY(100 + 10*r + i)) u_f (.clk_i(cclk), .en_i(1'b1), .d_i(m0.fv[r % 4]), .q_o(m1_f[r][i]));
     end
   end
   logic [7:0][23:0][8:0] heap;             // lane 0's terms by bit; not in g_acc: Yosys can't read it there
   for (genvar r = 0; r < 8; r++) begin : g_acc
+    logic m1_done;                         // depthwise: only the oldest slot is complete
+    assign m1_done = m1_last && (!dw_a[r] || m1.sel[1:0] == 2'(r % 4));
     // One gate per row, and more for lanes 1..7 (depthwise only).
     nn_reg #(.W(136)) u_prod (.clk_i(clk_i), .en_i(m0.mac),  .d_i(prod_d[r]),   .q_o(prod[r]));
     nn_reg #(.W(24)) u_acc0  (.clk_i(clk_i), .en_i(m1.mac),  .d_i(acc_d[r][0]), .q_o(acc[r][0]));
-    nn_lat #(.W(24)) u_hold0 (.clk_i(clk_i), .en_i(m1_last), .d_i(acc_d[r][0]), .dq_i(acc[r][0]), .q_o(hold[r][0]));
+    nn_lat #(.W(24)) u_hold0 (.clk_i(clk_i), .en_i(m1_done), .d_i(acc_d[r][0]), .dq_i(acc[r][0]), .q_o(hold[r][0]));
     nn_reg #(.W(72)) u_acc1  (.clk_i(clk_i), .en_i(m1.mac && dw_a[r]),  .d_i(acc_d[r][3:1]), .q_o(acc[r][3:1]));
     nn_reg #(.W(96)) u_acc4  (.clk_i(clk_i), .en_i(m1.mac && dw_a[r]),  .d_i(acc_d[r][7:4]), .q_o(acc[r][7:4]));
-    nn_lat #(.W(72)) u_hold1 (.clk_i(clk_i), .en_i(m1_last && dw_a[r]), .d_i(acc_d[r][3:1]), .dq_i(acc[r][3:1]), .q_o(hold[r][3:1]));
-    nn_lat #(.W(96)) u_hold4 (.clk_i(clk_i), .en_i(m1_last && dw_a[r]), .d_i(acc_d[r][7:4]), .dq_i(acc[r][7:4]), .q_o(hold[r][7:4]));
+    nn_lat #(.W(72)) u_hold1 (.clk_i(clk_i), .en_i(m1_done && dw_a[r]), .d_i(acc_d[r][3:1]), .dq_i(acc[r][3:1]), .q_o(hold[r][3:1]));
+    nn_lat #(.W(96)) u_hold4 (.clk_i(clk_i), .en_i(m1_done && dw_a[r]), .d_i(acc_d[r][7:4]), .dq_i(acc[r][7:4]), .q_o(hold[r][7:4]));
     // Lane 0 also adds the row's other seven products (matmul). Their sign bits
     // are inverted and a constant corrects for all eight: no sign extension.
 `ifdef NN_FAST_SIM
@@ -699,40 +752,46 @@ module nn_accel #(
   // 0 and 1 can go ahead while the row's previous beat is still waiting to be written. The next one
   // (rq_first; depthwise: any) waits until that beat has left for memory.
   logic       rq_on, rq_go, rq_first, rq_l;
-  logic [2:0] rq_r, rq_nr, rq_sel;
-  logic [4:0] rq_rem;                      // steps still in hold
+  logic [2:0] rq_r, rq_sel;
+  logic [7:0] rq_act;                      // matmul: rows with a pixel
+  logic [1:0] rq_rem;                      // matmul: steps still in hold
+  // Depthwise: every slot has its own rows of hold, so sets queue there: dwp issued and not
+  // requantized, rq_n of them in hold, each with one or two columns. They come and go in slot order.
+  logic [2:0] dwp, rq_n;
+  logic [3:0] rq_nd;
+  logic       rq_dend;                     // a depthwise set's last step
+  assign rq_dend = dw_q && rq_go && rq_l && (rq_r[2] || !rq_nd[rq_r[1:0]]);
   logic [7:0] rpar, wpar;
   logic [3:0] rq_v;                        // units in use
   assign rq_first = dw_q ? !rq_l : rq_sel == 3'd2;
-  assign rq_on    = rq_rem != 0;
+  assign rq_on    = dw_q ? rq_n != 0 : rq_rem != 0;
   assign rq_go    = rq_on && !(rq_first && (dw_q ? opend[rq_r] : rq_r[2] ? opend[7:4] != 0 : opend[3:0] != 0));
   for (genvar u = 0; u < 4; u++) begin : g_rqv
-    assign rq_v[u] = dw_q || {rq_r[2], 2'(u)} <= rq_nr;
+    assign rq_v[u] = dw_q || rq_act[{rq_r[2], 2'(u)}];
   end
 
   // When the next set's last read may be issued. The set lands in hold 6 cycles
-  // or more later, so: once at most 5 steps are left that cannot be held up,
-  // those of rows whose output beats are free.
+  // or more later, so: once the steps left cannot be held up, their output beats being
+  // free. (Matmul. Depthwise: once the slot's last set is requantized.)
   logic [1:0] fly;                         // sets on their way to hold
   logic rows_free;
   always_comb begin
     rows_free = 1'b1;
     for (int r = 0; r < 8; r++)
-      if (opend[r] && 3'(r) <= rq_nr && (dw_q ? 3'(r) > rq_r || (3'(r) == rq_r && rq_first)
-                                              : rq_first && 3'(r) >= rq_r))
+      if (opend[r] && rq_act[r] && rq_first && 3'(r) >= rq_r)
         rows_free = 1'b0;
   end
   // From a cycle earlier; once true it stays true until the next set lands.
   logic set_ok;
-  always_ff @(posedge cclk) set_ok <= rst_ni && !m1_last && (!rq_on || (rq_rem <= 5'd5 && rows_free));
+  always_ff @(posedge cclk) set_ok <= rst_ni && !m1_last && (!rq_on || rows_free);
   // Matmul with 4 beats of weights or more: sets are at least 4 cycles apart and
   // take 2 steps. After one that cannot be held up (not channel 2, see above) the next follows without waiting for it to land.
   logic follow;
   always_ff @(posedge cclk)
     if (!rst_ni || state == S_START) follow <= 1'b0;
     else if (take_rd && gen_tag.last) follow <= !c_dw && c_km1[3:1] >= 3'd3 && ch != 3'd2;
-  assign last_ok      = (fly == 2'd0 && set_ok) || follow;
-  assign results_done = fly == 2'd0 && !rq_on && opend == 0;
+  assign last_ok      = c_dw ? !dwp[2] : (fly == 2'd0 && set_ok) || follow;
+  assign results_done = fly == 2'd0 && dwp == 3'd0 && !rq_on && opend == 0;
 
   logic [3:0]       q_v, q_par;            // finished bytes
   logic [3:0][2:0]  q_word, q_lane;
@@ -766,22 +825,29 @@ module nn_accel #(
 
   always_ff @(posedge cclk) begin
     if (!rst_ni) begin
-      rq_rem <= 5'd0;
+      rq_rem <= 2'd0;
       fly    <= 2'd0;
+      dwp    <= 3'd0;
+      rq_n   <= 3'd0;
     end else begin
-      if (m1_last)    rq_rem <= dw_q ? 5'({1'b0, m1.nr[1:0], 1'b0} + 4'd2) << m1.nr[2] : 5'(m1.nr[2]) + 5'd1;
-      else if (rq_go) rq_rem <= rq_rem - 5'd1;
-      fly <= fly + 2'(take_rd && gen_tag.last) - 2'(m1_last);
+      if (dw_q)         rq_rem <= 2'd0;
+      else if (m1_last) rq_rem <= (m1.rv[7:4] != 4'b0) ? 2'd2 : 2'd1;
+      else if (rq_go)   rq_rem <= rq_rem - 2'd1;
+      fly  <= fly + 2'(!c_dw && take_rd && gen_tag.last) - 2'(!dw_q && m1_last);
+      dwp  <= dwp + 3'(c_dw && take_rd && gen_tag.last) - 3'(rq_dend);
+      rq_n <= rq_n + 3'(dw_q && m1_last) - 3'(rq_dend);
     end
-    if (m1_last) begin
+    if (m1_last) rq_nd[m1.sel[1:0]] <= m1.nd;
+    if (state == S_START || (m1_last && !dw_q)) begin
       rq_r   <= 3'd0;
       rq_l   <= 1'b0;
-      rq_nr  <= m1.nr;
+      rq_act <= m1.rv;
       rq_sel <= m1.sel;
     end else if (rq_go) begin
       rq_l <= !rq_l;
-      if (!dw_q)     rq_r <= rq_r + 3'd4;
-      else if (rq_l) rq_r <= (rq_r[1:0] == rq_nr[1:0]) ? 3'd4 : rq_r + 3'd1;
+      if (!dw_q)        rq_r <= rq_r + 3'd4;
+      else if (rq_dend) rq_r <= {1'b0, rq_r[1:0] + 2'd1};
+      else if (rq_l)    rq_r <= {1'b1, rq_r[1:0]};
     end
     if (state == S_START) rpar <= 8'b0;
     else if (rq_go && (dw_q ? rq_l : rq_sel == 3'd7))
@@ -812,31 +878,31 @@ module nn_accel #(
 
   // ---- Output beats and their addresses --------------------------------
   // The writer runs behind the sequencer, so it keeps its own counters.
-  // Order: a group's rows (depthwise: one column, then the other); then
-  // matmul: channel groups, pixel groups; depthwise: column pairs, groups of 4
-  // output rows, channel groups.
+  // Order: matmul: a group's rows, channel groups, pixel groups. Roll: likewise, but the rows
+  // from the oldest pixel on, which is a pixel further with each of the first channel groups after the first
+  // round. Depthwise: the slot's one or two columns, output rows, column pairs, channel groups.
   logic [15:0] wg, wl, wch;                // starts of the enclosing loops
-  logic [15:0] w_left;                     // rows left, this group's included
+  logic [15:0] w_left;                     // rows left, this group's included (roll: and the newest pixel started)
   logic [7:0]  w_cnt;                      // channel group or column pair
-  logic        w_vend, w_col2, w_gend, w_cend;
-  logic [15:0] w_pitch, w_step, w_line;    // row to row, group to group, line to line
+  logic [7:0]  wact, w_nxt;                // roll: rows with a pixel; next channel group
+  logic        w_r1;                       // roll: after the first round
+  logic        w_vend, w_cend;
+  logic [15:0] w_step, w_line;             // group to group, line to line
   logic [15:0] waddr_p, wg_s, wl_d, wl_nxt;
-  nn_add #(.W(16)) u_waddr (.a_i(w_col2 ? wg : waddr), .b_i(w_col2 ? c_opitch : w_pitch), .cin_i(1'b0), .sum_o(waddr_p));
+  nn_add #(.W(16)) u_waddr (.a_i(waddr), .b_i(c_opitch), .cin_i(1'b0), .sum_o(waddr_p));
   nn_add #(.W(16)) u_wg    (.a_i(wg), .b_i(w_step), .cin_i(1'b0), .sum_o(wg_s));
   nn_add #(.W(16)) u_wl    (.a_i(wl), .b_i(w_line), .cin_i(1'b0), .sum_o(wl_d));
-  always_ff @(posedge cclk) begin
-    w_pitch <= c_dw ? c_npx : c_opitch;
-    w_step  <= c_dw ? c_opitch << 1 : 16'd8;
-    w_line  <= c_dw ? c_npx << 2 : c_opitch << 3;
-    wl_nxt  <= wl_d;                       // used only after a group of 4 writes or more
+  always_ff @(posedge cclk) begin          // all used only cycles after they change
+    w_step  <= c_dw ? c_npx : (w_r1 && w_cnt < 8'd7) ? c_opitch + 16'd8 : 16'd8;
+    w_line  <= c_dw ? c_opitch << 1 : (roll && !w_r1) ? c_opitch : c_opitch << 3;
+    wl_nxt  <= wl_d;
   end
-  // End of a column of rows (depthwise: up to 4), of the group; a pair has one
-  // column if it is the last of an odd number.
-  assign w_vend  = c_dw ? wptr[1:0] == 2'd3 || 16'(wptr[1:0]) == w_left - 16'd1
-                        : wptr == 3'd7      || 16'(wptr) == w_left - 16'd1;
-  assign w_cend  = w_cnt == (c_dw ? {1'b0, c_nxm1[7:1]} : c_ncgm1);
-  assign w_col2  = c_dw && w_vend && !wptr[2] && !(w_cend && !c_nxm1[0]);
-  assign w_gend  = w_vend && !w_col2;
+  assign w_cend = w_cnt == (c_dw ? {1'b0, c_nxm1[7:1]} : c_ncgm1);
+  assign w_nxt  = w_cend ? 8'd0 : w_cnt + 8'd1;
+  // The last beat of the slot or group.
+  assign w_vend = c_dw ? wptr[2] || (w_cend && !c_nxm1[0])
+                : roll ? wptr == (w_cnt < 8'd7 ? w_cnt[2:0] : 3'd7) || !wact[wptr + 3'd1]
+                       : wptr == 3'd7 || 16'(wptr) == w_left - 16'd1;
   always_ff @(posedge cclk) begin
     if (!rst_ni || state == S_START) begin
       opend  <= 8'b0;
@@ -845,10 +911,12 @@ module nn_accel #(
       wptr   <= 3'd0;
       waddr  <= {c_out, 3'b0};
       wg     <= {c_out, 3'b0};             // this group of rows
-      wl     <= {c_out, 3'b0};             // this line of groups
+      wl     <= {c_out, 3'b0};             // this line of groups, or column pair
       wch    <= {c_out, 3'b0};             // this channel group (depthwise)
       w_left <= c_dw ? 16'(c_nym1) + 16'd1 : c_npx;
       w_cnt  <= 8'd0;
+      wact   <= 8'b1;
+      w_r1   <= 1'b0;
     end else begin
       if (rq_go && rq_first) begin
         if (dw_q) opend[rq_r] <= 1'b1;
@@ -860,29 +928,40 @@ module nn_accel #(
         opend[wptr]  <= 1'b0;
         oready[wptr] <= 1'b0;
         wpar[wptr]   <= !wpar[wptr];
-        if (!w_gend) begin
-          wptr  <= w_col2 ? 3'd4 : wptr + 3'd1;
+        if (!w_vend) begin
+          wptr  <= c_dw ? {1'b1, wptr[1:0]} : wptr + 3'd1;
           waddr <= waddr_p;
+        end else if (c_dw) begin
+          wptr <= {1'b0, wptr[1:0] + 2'd1};
+          if (w_left != 16'd1) begin
+            w_left <= w_left - 16'd1;
+            wg     <= wg_s;
+            waddr  <= wg_s;
+          end else begin
+            w_left <= 16'(c_nym1) + 16'd1;
+            w_cnt  <= w_nxt;
+            if (w_cend) wch <= wch + 16'd8;
+            wl     <= w_cend ? wch + 16'd8 : wl_nxt;
+            wg     <= w_cend ? wch + 16'd8 : wl_nxt;
+            waddr  <= w_cend ? wch + 16'd8 : wl_nxt;
+          end
         end else begin
-          wptr <= 3'd0;
+          w_cnt <= w_nxt;
+          wptr  <= (roll && (w_r1 || w_cend) && w_nxt < 8'd7) ? w_nxt[2:0] + 3'd1 : 3'd0;
           if (!w_cend) begin
-            w_cnt <= w_cnt + 8'd1;
             wg    <= wg_s;
             waddr <= wg_s;
           end else begin
-            w_cnt <= 8'd0;
-            if (c_dw && w_left <= 16'd4) begin
-              w_left <= 16'(c_nym1) + 16'd1;
-              wch    <= wch + 16'd8;
-              wl     <= wch + 16'd8;
-              wg     <= wch + 16'd8;
-              waddr  <= wch + 16'd8;
-            end else begin
-              w_left <= w_left - (c_dw ? 16'd4 : 16'd8);
-              wl     <= wl_nxt;
-              wg     <= wl_nxt;
-              waddr  <= wl_nxt;
-            end
+            w_r1  <= roll;
+            wl    <= wl_nxt;
+            wg    <= wl_nxt;
+            waddr <= wl_nxt;
+          end
+          if (!roll) begin
+            if (w_cend) w_left <= w_left - 16'd8;
+          end else if (w_nxt[7:3] == 5'd0) begin
+            wact[w_nxt[2:0]] <= w_left != 16'd1;
+            if (w_left != 16'd1) w_left <= w_left - 16'd1;
           end
         end
       end
@@ -893,7 +972,9 @@ module nn_accel #(
   always @(posedge clk_i) if (rst_ni) begin
     if (state == S_START && (c_km1 == 0 || (!c_dw && !c_km1[0]) || c_npx == 0))
       $error("nn_accel: descriptor with K < 2, K odd (matmul) or no pixels");
-    if (m1_last && !(rq_rem == 0 || (rq_rem == 5'd1 && rq_go)))
+    if (state == S_START && c_dw && c_khm1 > 8'd3 && c_nym1 > 8'd3)
+      $error("nn_accel: depthwise with more than 4 kernel rows and more than 4 output rows");
+    if (m1_last && (dw_q ? rq_n == 3'd4 : !(rq_rem == 0 || (rq_rem == 2'd1 && rq_go))))
       $error("nn_accel: accumulators overwritten before requantization");
     for (int u = 0; u < 4; u++) if (q_v[u] && oready[q_word[u]] && (q_lane[u] > 3'd1 || q_par[u] == wpar[q_word[u]]))
       $error("nn_accel: output beat overwritten before it was written");

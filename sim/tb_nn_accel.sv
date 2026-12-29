@@ -98,7 +98,8 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
                           : int'(32'h40000000 | ($urandom & 32'h3FFFFFFF));
   endfunction
 
-  int errors = 0, nops = 0, ntie = 0, prev_out, prev_len;
+  bit big;                               // at most one such operation per test
+  int errors = 0, nroll = 0, nops = 0, ntie = 0, prev_out, prev_len;
 
   // Write one random operation: its descriptor at d, data, and, on the model's
   // image, its result (the image before that is what goes into the memory, so
@@ -113,6 +114,10 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
     ipitch = 0; irow = 0; w = 1; h = 1; nx = 1; ny = 1; kw = 1; kh = 1;
     if (!dw) begin
       k = 2*rnd(1, 8); npx = rnd(1, 20);
+      if (rnd(0, 5) == 0 && !big) begin      // large enough for "roll"
+        big = 1; ncg = rnd(8, 10); oc = 8*ncg; npx = rnd(64, 81); nroll++;
+        if (rnd(0, 1) == 1) k = 2*rnd(1, 3);   // short rows: the next inputs arrive only just in time
+      end
       in = (prev_len >= npx*k*4 && rnd(0, 1) == 1) ? prev_out : alloc(npx*k*4);
     end else begin
       if (rnd(0, 3) == 0) begin        // pooling-like: whole map, constant weights
@@ -219,7 +224,7 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
     for (int t = 0; t < NTESTS && errors < 10; t++) begin
       logic [31:0] start_img [16384];
       for (int i = 0; i < 16384; i++) img[i] = $urandom;
-      brk = 256; prev_len = 0; nd = rnd(1, 4); d = 8*rnd(0, 8);
+      brk = 256; prev_len = 0; big = 0; nd = rnd(1, 4); d = 8*rnd(0, 8);
       start_img = img;
       res_a.delete(); res_v.delete();
       // Build ops one at a time; results go into the model image as they are
@@ -273,7 +278,7 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
       end
       if (brk > CORE_LO) begin errors++; $display("TB: test %0d used too much memory", t); end
     end
-    $display("%0d operations, %0d core loads checked, %0d rounding ties", nops, cload, ntie);
+    $display("%0d operations (%0d roll), %0d core loads checked, %0d rounding ties", nops, nroll, cload, ntie);
     if (errors == 0) $display("ALL TESTS PASSED"); else $display("%0d ERROR(S)", errors);
     $finish;
   end

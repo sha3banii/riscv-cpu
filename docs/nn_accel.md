@@ -5,13 +5,79 @@ memory's port: RTL, simulation, and sky130 layouts of the accelerator alone and
 of the whole user area with it (80KB SRAM), first with core `c9`, then with a
 faster core that sleeps while the accelerator works (**`j3`**).
 
-**The RTL has moved on since the last layout:** the same 64 multipliers now take 26% fewer cycles
-("Using the multipliers better", next section). No layout of that version yet.
+**The RTL has moved on since the last layout:** the same 64 multipliers now take 36% fewer cycles
+(the next two sections). No layout of that version yet.
 
 **The laid-out version has 64 multipliers and a 64-bit memory connection** (2026-12-27), and since
 2026-12-28 a complete layout (**`y3`**, below): 3 times faster than `j3` on slightly less
 area, with 38% less energy per inference. "Result" and the later layout and power sections are about
 the 16-multiplier version.
+
+## Fewer pauses, and depthwise by sliding (2026-12-29; no layout yet)
+
+Two changes to when the same multipliers get their data. Kept because speed per area went up and energy per
+inference did not.
+
+- **Matmul without pauses ("roll", 64 pixels and 64 channels or more).** All 8 rows used to stop for 64 cycles to load
+  their next pixels after every 512. Now the weights go round and round, and row r changes pixel when channel
+  group r comes by. Its next inputs are read on port B over the old ones, each beat after its last use, so
+  no second buffer is needed. The cost is some idle rows at the start and end of a layer.
+- **Depthwise slides down the map.** Two output columns at a time, with the up to 4 output rows that an input row
+  belongs to in progress together. An input is read 1.8 times instead of 2.7. The accumulators and result
+  registers are the ones there already. The next group's weights are read without waiting for the last results.
+
+| Mean of 60 inputs | `y3` | 2026-12-28 | **Now** | Now against 12-28 |
+|---|---|---|---|---|
+| Cycles per inference | 82,564 | 60,855 | **53,134** | **1.15x faster** |
+| Outputs wrong | 0 of 720 | 0 of 720 | **0 of 720** | |
+| Multipliers at work, whole inference | 50% | 67% | **77%** | |
+| Chip logic, synthesized (`soc_sta.sh`) | 0.834mm² | 0.927mm² | 0.930mm² | +0.3% |
+| Slowest path in the slow corner before layout | 10.69ns | 10.81ns | 10.30ns, in the core | no worse |
+| Energy per inference before layout, typical, 1.80V | 62.1µJ | 57.7µJ | **55.5µJ** | 4% less |
+
+Synthesis moves by a few percent from run to run, so the 10.30ns is not a gain to count on.
+
+| Multipliers at work | 2026-12-28 | Now |
+|---|---|---|
+| Pointwise layers | 87% | 94% |
+| First convolution | 69% | 74% |
+| Depthwise layers | 29% | 43% |
+
+What is left (first input, 54,073 cycles): depthwise 5,000 cycles, where the four requantizers are now the limit
+(2,000 cycles per layer at the least, of 2,205); the core on its own 3,200; the first convolution 1,800, mostly the core using the memory;
+the pointwise layers 1,900; pooling and the last layer 1,200.
+
+- **Given up:** depthwise with more than 4 kernel rows *and* more than 4 output rows. Pooling a whole map to one row still
+  works. The simulation reports an error for the other shapes.
+- Descriptors and programs are the same as on 2026-12-28.
+- **Tests:** 6,009 random operations against the model, 426 of them long enough for the new mode; the clock-gated, FPGA,
+  fast-simulation and `NN_SLOW_CHECK` variants; keyword spotting on the synthesized gates and over Wishbone. Five deliberate faults
+  in the new logic are all caught. One, leaving out the wait for freshly read inputs, was at first missed; the test now
+  makes more of the short rows where it matters. The whole Caravel chip was not simulated again.
+
+## Idle power (2026-12-29)
+
+`IDLE=1 asic/power/chip_power.sh <run dir>`, on `y3`'s final netlist and extracted wires (typical, 1.80V, 25C), user area only:
+
+| Doing nothing, at 100MHz | Clock tree | Flip-flops | SRAM | Total |
+|---|---|---|---|---|
+| Core stopped by the firmware (`run` = 0) | 18.9mW | 11.5mW | 0.6mW | **31.0mW** |
+| Core in an endless loop | 13.4mW | 3.6mW | 16.0mW | **33.0mW** |
+| Clock stopped: leakage | | | | **0.001mW** |
+
+**Stopping the core does not stop its clock.** It is even held in reset with the accelerator's clock gates open. So 310pJ go into every idle
+cycle, about a quarter of a busy one. Listening all the time, 50 inferences per second (86µJ each, `y3`'s layout energy scaled by the estimates above):
+
+| Core clock | Busy | Inferences | Idle | Total |
+|---|---|---|---|---|
+| 125MHz | 2% | 4.3mW | 37.9mW | **42mW** |
+| 10MHz | 27% | 4.3mW | 2.3mW | **6.6mW** |
+| 5MHz | 53% | 4.3mW | 0.7mW | **5.0mW** |
+| any, clock stopped while idle (needs a clock gate at the root) | | 4.3mW | about 0 | **4.3mW** |
+
+So for this use the idle clock matters far more than anything left in the accelerator. A slow clock needs no change to the
+design if Caravel can supply it (not checked); a clock gate would allow a fast answer and a low average. Neither is done. Caravel's own circuits and the pads are not
+included, and leakage grows with temperature.
 
 ## Using the multipliers better (2026-12-28, after `y3`; no layout yet)
 

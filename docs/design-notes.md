@@ -4687,3 +4687,22 @@ spotting simulated on the whole Caravel chip, and more work out of the 64 multip
   multipliers needs two INT8 multiplications per DSP block, or a larger board (`fpga/README.md`).
 - **Caravel's simulation now also runs without Docker** (`NATIVE=1`, `docs/caravel_soc.md`).
 - `vivado_synth.tcl` had been broken since the accelerator was merged (quotes, missing files). Repaired, not run: no Vivado here.
+
+## 2026-12-29 — Why the multipliers are not always busy, and idle power
+
+The user asked why the accelerator does not use its hardware 100% of the time. Answer: the array fits the pointwise layers
+(78% of the multiplications); depthwise layers need 9 multiplications per result, not 64, so there reading inputs and
+finishing results are the limit. Full use is not the goal, speed per area and energy are. Two losses were still worth removing:
+
+- **Rows change pixel in turn instead of together**, so the weights never pause. First thought to need a second 512-byte buffer
+  (about 3% of logic and SRAM area); reading the new inputs over the old ones during their last use needs none.
+- **Depthwise slides down the map** and keeps the output rows in progress, instead of computing separate blocks of 4 x 2.
+- Together 1.15x faster for 0.3% more logic and 4% less energy per inference (before layout). `docs/nn_accel.md`.
+- **Rejected:** starting the core's input preparation later (0.1% faster, a third of the safety margin).
+
+**Idle power was the bigger finding.** With the core stopped, the user area still draws 31mW at 100MHz, because nothing
+stops the clock. Listening at 50 inferences per second at 125MHz, about 90% of the energy would go into waiting. Open, for the user to decide:
+a clock gate at the root of the core's clock, or a slow clock from Caravel (to be checked).
+
+**Two scripts were wrong or slow:** `asic/power/sim.sh` kept using an old simulator after a new synthesis (now rebuilt;
+the figures published before were checked against their cycle counts and are of the right netlists).

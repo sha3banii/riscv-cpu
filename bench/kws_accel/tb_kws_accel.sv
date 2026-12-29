@@ -60,7 +60,7 @@ module tb_kws_accel #(
       else u = (`ACC.state == 5 || `ACC.state == 7) ? 7 : `ACC.state == 8 ? 8 : 9;
       use_n[op][u] <= use_n[op][u] + 1;
       if (`ACC.mem_re_o && `ACC.req_tag.mac)
-        op_macs[op] <= op_macs[op] + 8*(`ACC.c_dw ? 64'($countones(`ACC.req_tag.rv)) : 64'(`ACC.req_tag.nr) + 1);
+        op_macs[op] <= op_macs[op] + 8*64'($countones(`ACC.req_tag.rv));
     end
     // The core lays out conv1's later patches while the accelerator works on the earlier ones: every
     // word must be written before it is read (buf_b, by address: when the core last wrote it).
@@ -98,7 +98,7 @@ module tb_kws_accel #(
         busy <= busy + 1;
         if (`ACC.gnt) port <= port + 1;
         if (`ACC.core_req_i && `ACC.req_v) blocked <= blocked + 1;
-        if (`ACC.mem_re_o && `ACC.req_tag.mac) macs <= macs + 8*(`ACC.c_dw ? 64'($countones(`ACC.req_tag.rv)) : 64'(`ACC.req_tag.nr) + 1);
+        if (`ACC.mem_re_o && `ACC.req_tag.mac) macs <= macs + 8*64'($countones(`ACC.req_tag.rv));
       end
     end
   end
