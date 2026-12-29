@@ -139,6 +139,10 @@ module core_pipelined #(
   logic [3:0]  pd_id;      // predecode: {branch, any static prediction, ret, jal}
   logic        bp_hit, bp_hit_id, bp_dis_id;
   logic [31:0] bp_target;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [31:0] bp_pc_ahead;
+  logic        bp_ahead, pc_we;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic        predict_redirect_id, predict_redirect_id_d;
   logic        flush, flush_d, flush_d2;
   logic [31:0] pc_redirect_target_d;
@@ -164,6 +168,9 @@ module core_pipelined #(
       .rs_hz_id_i             (rs_hz_id),
       .pd_id_i                (pd_id),
       .bp_hit_i               (bp_hit),
+      .bp_pc_ahead_o          (bp_pc_ahead),
+      .bp_ahead_o             (bp_ahead),
+      .pc_we_o                (pc_we),
       .bp_target_i            (bp_target),
       .bp_hit_id_i            (bp_hit_id),
       .bp_dis_id_i            (bp_dis_id),
@@ -229,7 +236,7 @@ module core_pipelined #(
   logic [31:0] mul_result_mem; // its product (a WB value with LOAD_FMT_WB)
   logic        ld_res_mem;
 
-  cp_decode #(.LOAD_FMT_WB(LOAD_FMT_WB), .M_EXT(M_EXT), .WFI_EN(ACCEL)) u_decode (
+  cp_decode #(.PC_W(PC_W), .FAST_ADDERS(FAST_ADDERS), .LOAD_FMT_WB(LOAD_FMT_WB), .M_EXT(M_EXT), .WFI_EN(ACCEL)) u_decode (
       .clk_i                  (clk_i),
       .rst_ni                 (rst_ni),
       .instr_id_i             (instr_id),
@@ -329,14 +336,17 @@ module core_pipelined #(
         .clk_i      (clk_i),
         .rst_ni     (rst_ni),
         .stall_i    (stall),
-        .pc_i       (pc[PC_W-1:0]),
+        .pc_ahead_i (bp_pc_ahead[PC_W-1:0]),
+        .ahead_i    (bp_ahead),
+        .pc_we_i    (pc_we),
         .hit_o      (bp_hit),
         .target_o   (target),
         .hit_id_o   (bp_hit_id),
         .dis_id_o   (bp_dis_id),
         .branch_ex_i(branch_ex),
         .jal_ex_i   (jal_ex),
-        .taken_ex_i (branch_ex && (mispredict_ex ^ predict_taken_ex)),
+        .mispredict_ex_i(mispredict_ex),
+        .predict_ex_i(predict_taken_ex),
         .back_ex_i  (imm_ex[31]),
         .pc_ex_i    (pc_ex[PC_W-1:0]),
         .target_ex_i(pc_plus_imm_ex[PC_W-1:0])

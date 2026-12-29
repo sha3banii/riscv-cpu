@@ -62,6 +62,9 @@ module cp_fetch #(
     output logic [NBANKS-1:0] bank_base_o,
     output logic [NBANKS-1:0] bank_bp_o,
     output logic        bank_use_o,
+    output logic [31:0] bp_pc_ahead_o,   // cp_bpred: the next PC, if bp_ahead_o; pc_we_o: it moves
+    output logic        bp_ahead_o,
+    output logic        pc_we_o,
     output logic [31:0] pc_id_o,         // IF/ID: the PC of instr_id
     output logic        predict_redirect_id_o
 );
@@ -72,7 +75,6 @@ module cp_fetch #(
   logic        predict_redirect_raw;
 
   // pc's next state exactly (synchronous reset, then write enable).
-  // The predictor's hit settles last, so it only picks between two finished addresses.
   assign pc_d_o = (bp_hit_i && bank_use_o) ? PC_MASK & bp_target_i : pc_base;
 
   d_ff #(.WIDTH(32)) u_pc (
@@ -119,7 +121,16 @@ module cp_fetch #(
   assign predict_redirect_id_o = predict_redirect_raw && !stall_i;
   assign pc_we   = flush_d_i || !stall_i;
   logic [31:0] pc_inc;
-  assign pc_inc  = pc + 32'd4;
+  logic        pc_inc_unused_cout;
+  ks_adder #(.W(PC_W), .FAST(FAST_ADDERS)) u_inc (.a_i(pc[PC_W-1:0]), .b_i(PC_W'(4)), .cin_i(1'b0),
+      .sum_o(pc_inc[PC_W-1:0]), .cout_o(pc_inc_unused_cout));
+  if (PC_W < 32) begin : g_inc_hi
+    assign pc_inc[31:PC_W] = '0;
+  end
+  // The predictor's next lookup: right (bp_ahead_o) unless a prediction, here or in ID, moves the PC.
+  assign bp_pc_ahead_o = flush_d_i ? PC_MASK & pc_redirect_target_d_i : pc_inc;
+  assign bp_ahead_o    = flush_d_i || !(predict_redirect_raw || bp_hit_i);
+  assign pc_we_o       = pc_we;
   // The bank is decoded for both outcomes of the predictor's lookup, which
   // settles last; as a decoder on pc_d it was the slowest path.
   assign pc_base = !rst_ni ? 32'b0 : !pc_we ? pc : PC_MASK & (flush_d_i ? pc_redirect_target_d_i :

@@ -45,6 +45,8 @@
 //
 // Design history and measurements: docs/design-notes.md (stages 3c-3s).
 module cp_decode #(
+    parameter int PC_W        = 32,    // see cp_fetch.sv
+    parameter bit FAST_ADDERS = 1'b1,  // see core_pipelined.sv
     parameter bit LOAD_FMT_WB = 1'b0,  // see core_pipelined.sv
     parameter bit M_EXT       = 1'b1,  // see core_pipelined.sv
     parameter bit WFI_EN      = 1'b0   // WFI sleeps while acc_busy_i (else it is a no-op)
@@ -187,7 +189,12 @@ module cp_decode #(
   assign mul_hi_id       = instr_id_i[13:12] != 2'b00;   // MULH*
 
   logic [31:0] pc_plus_4_id;
-  assign pc_plus_4_id = pc_id_i + 32'd4;
+  logic        pc4_unused_cout;
+  ks_adder #(.W(PC_W), .FAST(FAST_ADDERS)) u_pc4 (.a_i(pc_id_i[PC_W-1:0]), .b_i(PC_W'(4)), .cin_i(1'b0),
+      .sum_o(pc_plus_4_id[PC_W-1:0]), .cout_o(pc4_unused_cout));
+  if (PC_W < 32) begin : g_pc4_hi
+    assign pc_plus_4_id[31:PC_W] = '0;
+  end
 
   // Static branch prediction: backward (negative offset) predicts taken.
   logic predict_taken_id;
@@ -344,10 +351,8 @@ module cp_decode #(
 
   // The instruction that was in ID when EX's flush fired is now in EX:
   // mask its control fields for that one cycle (it cannot flush itself).
-  always_ff @(posedge clk_i) begin
-    if (!rst_ni) ex_killed <= 1'b0;
-    else         ex_killed <= flush_i;
-  end
+  // A copy of cp_execute's flush_d, kept apart: that one is on the way to the instruction memory's address.
+  keep_reg #(.W(1), .COPY(70)) u_killed (.clk_i(clk_i), .en_i(1'b1), .d_i(rst_ni && flush_i), .q_o(ex_killed));
 
   assign reg_we_ex = reg_we_ex_q && !ex_killed;
   assign mem_read_ex = mem_read_ex_q && !ex_killed;
