@@ -3,6 +3,52 @@
 #   CLOCK_TREE_EXTRA   file of "<clock pin> <ns>": registers that want their clock later
 #   CLOCK_TREE_PARAMS  "name value ..." for clock_tree.py
 #   CLOCK_TREE_LIB     liberty file with the delay tables
+#
+# A clock switch in front of everything (a gate that drives other gates: soc_clkgate in riscv_soc.sv):
+# the tree starts at its output. The few registers before it stay on the port's net, and
+# those that feed logic behind it get their clock as late as that logic (clock_before_switch).
+proc clock_buffer {name master in x y} {
+    set b [ord::get_db_block]
+    set i [odb::dbInst_create $b [[ord::get_db] findMaster sky130_fd_sc_hd__$master] $name]
+    $i setOrient R0; $i setLocation [expr {int($x)}] [expr {int($y)}]; $i setPlacementStatus PLACED; $i setSourceType TIMING
+    set o [odb::dbNet_create $b "${name}_n"]; $o setSigType CLOCK
+    [$i findITerm A] connect $in; [$i findITerm X] connect $o
+    return $o
+}
+proc clock_before_switch {port switch last} {
+    set b [ord::get_db_block]; set um [$b getDefUnits]
+    set bb [[lindex [$port getBTerms] 0] getBBox]
+    set x0 [expr {([$bb xMin] + [$bb xMax]) / 2.0}]; set y0 [expr {([$bb yMin] + [$bb yMax]) / 2.0}]
+    set box [$switch getBBox]; set x1 [$box xMin]; set y1 [$box yMin]
+    set loads {}; foreach it [$port getITerms] { if { ![$it isOutputSignal] } { lappend loads $it } }
+    # port to switch
+    set n [expr {int(ceil((abs($x1 - $x0) + abs($y1 - $y0)) / $um / 550.0))}]; set net $port
+    for {set k 0} {$k < $n} {incr k} { set t [expr {($k + 0.1) / $n}]
+        set net [clock_buffer clkport_$k clkbuf_16 $net [expr {$x0 + $t * ($x1 - $x0)}] [expr {$y0 + $t * ($y1 - $y0)}]] }
+    if { $n } { foreach it $loads { $it disconnect; $it connect $net } }
+    # registers read behind the switch
+    set late {}
+    foreach it $loads {
+        set i [$it getInst]; if { $i eq $switch || [$i findITerm Q] eq "NULL" } { continue }
+        set q [[$i findITerm Q] getNet]
+        if { $q eq "NULL" || [regexp {clk_on|clk_tail} [$q getName]] } { continue }
+        lappend late $it
+    }
+    puts "\[INFO\] before the switch: [llength $loads] clock pins, $n buffers from the port, [llength $late] registers get a late clock"
+    if { ![llength $late] } { error "clock switch: found no registers that feed the logic behind it" }
+    estimate_parasitics -placement
+    set v {}; foreach o $last { lappend v [get_property [get_pins $o] arrival_max_rise] }
+    set goal [lindex [lsort -real $v] [expr {[llength $v] / 2}]]
+    for {set k 0} {$k < 60} {incr k} {
+        set net [clock_buffer clklate_$k clkbuf_4 $net $x1 $y1]
+        foreach it $late { $it disconnect; $it connect $net }
+        estimate_parasitics -placement
+        set at [get_property [get_pins clklate_$k/X] arrival_max_rise]
+        if { $at >= $goal - 0.1 } { break }
+    }
+    puts "\[INFO\] their clock after [expr {$k + 1}] buffers: [format %.2f $at]ns, the tree's median [format %.2f $goal]ns"
+}
+
 proc clock_tree_build {netname} {
     set b [ord::get_db_block]; set um [$b getDefUnits]; set db [ord::get_db]
     set work [expr {[info exists ::env(STEP_DIR)] ? $::env(STEP_DIR) : "/tmp"}]
@@ -30,11 +76,18 @@ proc clock_tree_build {netname} {
             odb::dbNet_destroy $out; odb::dbInst_destroy $i; incr dropped; set again 1
         }
     }
+    # A switch in front of everything?
+    set port $root; set switch NULL
+    foreach it [$port getITerms] {
+        set i [$it getInst]; if { [$it isOutputSignal] || ![apply $isgate $i] } { continue }
+        set o [[$i findITerm GCLK] getNet]
+        foreach l [$o getITerms] { if { ![$l isOutputSignal] && [apply $isgate [$l getInst]] } { set switch $i; set root $o; break } }
+    }
     # The registers and gates of this clock.
     set f [open $work/clock_tree.in w]
     if { [info exists ::env(CLOCK_TREE_PARAMS)] } { foreach {n v} $::env(CLOCK_TREE_PARAMS) { puts $f "param $n $v" } }
-    set bt [lindex [$root getBTerms] 0]; set bb [$bt getBBox]
-    puts $f "root $netname [expr {([$bb xMin] + [$bb xMax]) / 2.0 / $um}] [expr {([$bb yMin] + [$bb yMax]) / 2.0 / $um}]"
+    if { $switch eq "NULL" } { set bb [[lindex [$root getBTerms] 0] getBBox] } else { set bb [$switch getBBox] }
+    puts $f "root [$root getName] [expr {([$bb xMin] + [$bb xMax]) / 2.0 / $um}] [expr {([$bb yMin] + [$bb yMax]) / 2.0 / $um}]"
     set todo [list $root]; set nets {}; set gates {}
     while { [llength $todo] } {
         set n [lindex $todo 0]; set todo [lrange $todo 1 end]; lappend nets $n
@@ -58,7 +111,7 @@ proc clock_tree_build {netname} {
     puts [exec python3 -I [file dirname $::clock_tree_script]/clock_tree.py $work/clock_tree.in $lib $work/clock_tree.out]
     # Build it: the old gates' enables go to their copies.
     foreach i $gates { dict set enable [$i getName] [[$i findITerm GATE] getNet] }
-    foreach n $nets { foreach it [$n getITerms] { $it disconnect } }
+    foreach n $nets { foreach it [$n getITerms] { if { $n ne $root || ![$it isOutputSignal] } { $it disconnect } } }
     set f [open $work/clock_tree.out]; set made 0
     while { [gets $f l] >= 0 } {
         lassign [split $l] what a1 a2 a3 a4 a5 a6
@@ -100,5 +153,10 @@ for l in open(o):
     if f\[0\] == 'node' and f\[1\] in c: f\[2\] = c\[f\[1\]\]
     r.append(' '.join(f))
 open(o, 'w').write(chr(10).join(r) + chr(10))" $work/clock_tree.out $work/clock_tree.swaps
+    }
+    if { $switch ne "NULL" } {
+        set outs {}
+        foreach n $last { lappend outs "clktree_$n/[[[$drives($n) getFirstOutput] getMTerm] getName]" }
+        clock_before_switch $port $switch $outs
     }
 }
