@@ -4733,3 +4733,9 @@ accelerator's, all within 0.2ns of each other: a faster clock would need another
 buffer's outputs (they feed 64 multipliers every cycle).
 
 **Yosys** takes minutes over one large generate loop: `nn_heap` has a module per layer for that reason only.
+
+**Accesses across a word boundary are now reported** (asked for by the user, after the question whether the five failing arch-tests
+are worth fixing). They are not: only the optional `Zicclsm` tests need it, compilers do not produce such accesses, and it would cost
+a second memory access and a stall on the core's memory path. But the core went on silently with a wrong result, where RISC-V
+expects an exception. Now it sets STATUS bit 3 until the next run (two flip-flops and a compare in the core, one and a synchronizer in the
+bus side), and simulation stops with an error unless `+ALLOW_CROSSING` is given (the tests that do it on purpose).

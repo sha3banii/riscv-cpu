@@ -5,6 +5,7 @@
 // on, off, and on its way off. Checks every word read against a model, the
 // program's result and its cycle count (the same every time), and that after 40 core cycles with nothing
 // to do (also after the program's halt word) the clock has stopped and stays so until the next access or start.
+// At the end STATUS bit 3, accesses across a word boundary (needs +ALLOW_CROSSING).
 // WB_PERIOD, CORE_PERIOD: the two unrelated clocks. Build and run: sim/run_soc_clock.sh
 module tb_soc_clock #(
     parameter real WB_PERIOD   = 25.0,
@@ -104,6 +105,23 @@ module tb_soc_clock #(
         bus(0, 32'h2_0000, 0, q); if (q !== n0) begin errors++; $display("FAIL word 0"); end
       end
     end
+    // STATUS bit 3: each access that crosses a word, just before the halt word; not the legal ones; and
+    // gone in the next run. The access goes in two instructions before the halt word's store.
+    for (int m = 0; m < 10; m++) begin
+      static logic [31:0] acc [10] = '{
+          32'h0010_2383, 32'h0020_2383, 32'h0030_2383, 32'h0030_1383, 32'h0030_5383,   // lw @1,2,3; lh, lhu @3
+          32'h0070_2123, 32'h0070_11a3,                                                // sw @2, sh @3
+          32'h0010_1383, 32'h0030_0383, 32'h0040_2383};                                // lh @1, lb @3, lw @4: legal
+      bus(1, 32'h1_0000 + 4*8, acc[m], q); bus(1, 32'h1_0000 + 4*7, 32'hc001_c337, q);
+      bus(1, 32'h1_0000 + 4*9, 32'h0de3_0313, q); bus(1, 32'h1_0000 + 4*10, 32'hfe62_ac23, q); bus(1, 32'h1_0000 + 4*11, 32'h0000_006f, q);
+      running = 1; bus(1, 0, 1, q);
+      do bus(0, 4, 0, st); while (!st[1]);
+      bus(1, 0, 0, q); running = 0;
+      bus(0, 4, 0, q);
+      if (q !== (m < 7 ? 32'hA : 32'h2)) begin errors++; $display("FAIL status %h after access %0d", q, m); end
+      if (m < 7 || m == 9) begin bus(0, 32'h2_0000, 0, q); if (q !== n0) begin errors++; $display("FAIL word 0 changed by access %0d", m); end end
+    end
+    for (int i = 0; i < NP; i++) bus(1, 32'h1_0000 + 4*i, PROG[i], q);
     total = 0; on = 0;
     repeat (60) @(posedge core_clk); total = 0; on = 0;
     repeat (5000) @(posedge core_clk);

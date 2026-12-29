@@ -48,7 +48,7 @@ for elf in $(find "$elfs_dir" -iname "*.elf" | sort); do
   [ -n "$halt_pc" ] || halt_pc=$("$objdump" -d "$elf" | awk '$2=="0000006f" && $3=="j" { a=$1; sub(":","",a); if (a==$4) last=a } END { print last }')
   "$sail" --config "$work/sail.json" --stop-at-pc "0x$halt_pc" --inst-limit 2000000 \
       --trace-instr --trace-gpr --trace-mem --trace-output "$work/$name.sail.txt" "$elf" > /dev/null 2>&1 || true
-  "$work/obj/Vtb_cosim_core" +IMEM_HEX="$work/$name.imem.hex" +DMEM_HEX="$work/$name.dmem.hex" \
+  "$work/obj/Vtb_cosim_core" +ALLOW_CROSSING +IMEM_HEX="$work/$name.imem.hex" +DMEM_HEX="$work/$name.dmem.hex" \
       +REG_TRACE="$work/$name.core_reg.txt" +STORE_TRACE="$work/$name.core_store.txt" > /dev/null
   if out=$(python3 "$here/compare_traces.py" "$work/$name.sail.txt" "$work/$name.core_reg.txt" "$work/$name.core_store.txt"); then
     echo "MATCH    $name  ($(echo "$out" | tr '\n' ' '))" | tee -a "$work/summary.txt"; match=$((match+1))

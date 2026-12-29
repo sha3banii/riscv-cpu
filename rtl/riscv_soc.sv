@@ -17,7 +17,9 @@
 //   0x0_0000  CTRL    rw  bit 0 run: 0 holds the core in reset (memory
 //                         access allowed), 1 releases it.
 //   0x0_0004  STATUS  r   bit 0 run, bit 1 done (halt word stored), bit 2
-//                         fail (the halt word was 0xBAADC0DE); done and fail
+//                         fail (the halt word was 0xBAADC0DE), bit 3 misaligned
+//                         (a load or store crossed a word boundary, which the
+//                         core does not perform: its results are wrong). They
 //                         stay set until the next run starts.
 //   0x0_0008  CYCLES  r   core cycles from run to done, low word
 //   0x0_000C  CYCLES  r   high word (read once done or stopped: the counter
@@ -61,6 +63,7 @@ module riscv_soc #(
   assign is_dmem = wbs_adr_i[17:16] == 2'b10;
 
   logic run;                 // CTRL.run
+  logic mis_w;
   logic done_w, fail_w;      // synchronized from the core domain
   // The core side has seen run, and cleared the last run's done and fail in the same cycle. A cycle later
   // than their synchronizers, so STATUS never shows the last run's flags after a start.
@@ -105,7 +108,7 @@ module riscv_soc #(
             end else begin
               case (wbs_adr_i[4:2])
                 3'd0:    wbs_dat_o <= {31'b0, run};
-                3'd1:    wbs_dat_o <= {29'b0, fail_w && flags_ok, done_w && flags_ok, run};
+                3'd1:    wbs_dat_o <= {28'b0, mis_w && flags_ok, fail_w && flags_ok, done_w && flags_ok, run};
                 3'd2:    wbs_dat_o <= cycles_c[31:0];
                 3'd3:    wbs_dat_o <= cycles_c[63:32];
                 default: wbs_dat_o <= 32'b0;
@@ -128,7 +131,7 @@ module riscv_soc #(
   logic clk_free, clk_c;     // core_clk_i, and behind the clock switch
   assign clk_free = core_clk_i;
   logic run_c, ld_req_c, ld_ack_t, rst_c;
-  logic done_c, fail_c, run_d1;
+  logic done_c, fail_c, mis_c, run_d1;
   // The core domain's own reset: Caravel's wb_rst_i, synchronized. Without
   // it the handshake flops could power up mismatched and perform a
   // spurious access before the firmware does anything.
@@ -139,6 +142,7 @@ module riscv_soc #(
   sync2 u_s_strt (.clk_i(wb_clk_i),   .d_i(run_d1),   .q_o(started_w));
   sync2 u_s_done (.clk_i(wb_clk_i),   .d_i(done_c),   .q_o(done_w));
   sync2 u_s_fail (.clk_i(wb_clk_i),   .d_i(fail_c),   .q_o(fail_w));
+  sync2 u_s_mis  (.clk_i(wb_clk_i),   .d_i(mis_c),    .q_o(mis_w));
 
   // ======================= clock switch ==============================
   // On from a cycle after a reason to run until 16 cycles after the last one: time for the core and
@@ -199,14 +203,16 @@ module riscv_soc #(
 
   // Done/fail: the core's halt flags, held until the next run starts (the
   // core's own clear when the firmware stops it to read results).
-  logic halt, halt_fail;
+  logic halt, halt_fail, misalign;
   always_ff @(posedge clk_c) begin
     if (rst_c || run_start) begin
       done_c <= 1'b0;
       fail_c <= 1'b0;
+      mis_c  <= 1'b0;
     end else begin
       if (halt)      done_c <= 1'b1;
       if (halt_fail) fail_c <= 1'b1;
+      if (misalign)  mis_c  <= 1'b1;
     end
   end
 
@@ -243,7 +249,8 @@ module riscv_soc #(
       .ld_data_i  (ld_data_q),
       .ld_rdata_o (ld_rdata),
       .halt_o     (halt),
-      .halt_fail_o(halt_fail)
+      .halt_fail_o(halt_fail),
+      .misalign_o (misalign)
   );
 
   // Debug: the logic analyzer samples these asynchronously.

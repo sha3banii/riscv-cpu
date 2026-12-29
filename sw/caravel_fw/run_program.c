@@ -4,7 +4,8 @@
 // The program image comes from prog_image.h (gen_image.py).
 //
 // Our Wishbone map (offsets from 0x3000_0000, see rtl/riscv_soc.sv):
-//   word 0 CTRL (bit 0 run), word 1 STATUS (bit 1 done, bit 2 fail),
+//   word 0 CTRL (bit 0 run), word 1 STATUS (bit 1 done, bit 2 fail,
+//          bit 3 a load or store crossed a word boundary),
 //   words 2-3 CYCLES; 0x1_0000 instruction memory, 0x2_0000 data memory.
 // USER_writeWord/USER_readWord take a *word* offset.
 #include <firmware_apis.h>
@@ -54,7 +55,9 @@ void main() {
     // 3. Stop the core (memory is accessible only then; done, fail and the
     //    cycle count are kept), then report.
     USER_writeWord(0, CTRL);
-    print(USER_readWord(STATUS) & 4 ? "program FAILED" : "program done");
+    int st = USER_readWord(STATUS);
+    print(st & 4 ? "program FAILED" : "program done");
+    if (st & 8) print(", MISALIGNED ACCESS (results wrong)");
     print(", cycles ");
     print_hex(USER_readWord(CYC_HI)); print(" "); print_hex(USER_readWord(CYC_LO));
     print("\nresult words:");

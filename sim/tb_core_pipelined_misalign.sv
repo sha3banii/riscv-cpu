@@ -36,6 +36,8 @@ module tb_core_pipelined_misalign #(
   always #5 clk = ~clk;
   /* verilator lint_on BLKSEQ */
 
+  initial #1 DUT.allow_crossing = 1'b1;    // on purpose here (see core_pipelined)
+
   int errors;
   task automatic check(string label, int r, logic [31:0] got, logic [31:0] expected);
     if (got !== expected) begin

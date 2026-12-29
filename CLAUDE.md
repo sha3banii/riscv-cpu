@@ -54,8 +54,8 @@ Decisions that change scope or direction still go to me first.
   (RISC-V's own spec permits this — Load/Store Address Misaligned
   exceptions exist precisely so an implementation can trap instead,
   same choice PicoRV32/SERV make). This core has no trap infrastructure
-  yet, so the crossing case is simply not performed rather than
-  trapped. Within-a-word misalignment is still fully supported. **39/44
+  yet, so the crossing case is not performed rather than trapped; it
+  sets STATUS bit 3, and stops a simulation (2026-12-29). Within-a-word misalignment is still fully supported. **39/44
   is the actual, current bar for this gate** — not 44/44, and not a
   number expected to change without a scope decision (e.g. implementing
   the multi-cycle crossing-case split discussed and deferred on

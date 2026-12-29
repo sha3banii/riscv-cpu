@@ -38,7 +38,7 @@ for elf in "${ELFS[@]}"; do
   dmem_hex="$SWEEP_DIR/$name.dmem.hex"
   python3 ../riscv-arch-test-config/elf_to_hex.py "$elf" "$imem_hex" "$dmem_hex" >/dev/null
   rm -f "$imem_hex.bin" "$dmem_hex.bin"
-  line=$("$BIN" +IMEM_HEX="$imem_hex" +DMEM_HEX="$dmem_hex" +TEST_NAME="$name" 2>/dev/null | grep "^RESULT ")
+  line=$("$BIN" +IMEM_HEX="$imem_hex" +DMEM_HEX="$dmem_hex" +TEST_NAME="$name" +ALLOW_CROSSING 2>/dev/null | grep "^RESULT ")
   echo "$line" | tee -a "$RESULTS_FILE"
 done
 

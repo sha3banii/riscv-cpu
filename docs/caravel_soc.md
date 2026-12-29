@@ -65,7 +65,7 @@ drop onto every strip they cross.
 | Offset | Name | Access | Meaning |
 |---|---|---|---|
 | `0x0_0000` | CTRL | rw | bit 0 `run`: 0 holds the core in reset (loading allowed), 1 releases it |
-| `0x0_0004` | STATUS | r | bit 0 run, bit 1 done, bit 2 fail (done/fail held until the next run starts) |
+| `0x0_0004` | STATUS | r | bit 0 run, bit 1 done, bit 2 fail, bit 3 misaligned: a load or store crossed a word boundary, which the core does not perform (all but run held until the next run starts) |
 | `0x0_0008` / `0x0_000C` | CYCLES | r | core cycles from run to done (frozen at done; kept when stopped) |
 | `0x1_0000`–`0x1_3FFF` | IMEM | rw | instruction memory (16KB, repeating through `0x1_FFFF`); only while `run` = 0 |
 | `0x2_0000`–`0x2_FFFF` | DMEM | rw | data memory (64KB); only while `run` = 0 |

@@ -107,7 +107,10 @@ module core_pipelined #(
     // tohost. Sticky until reset. For the chip wrapper (done flag, cycle
     // counter); timing-neutral: the compare runs on registered copies.
     output logic        halt_o,
-    output logic        halt_fail_o
+    output logic        halt_fail_o,
+    // Set, until reset, once a load or store has crossed a word boundary. The core does not
+    // perform these (the load reads 0, the store does nothing) and has no exceptions.
+    output logic        misalign_o
 );
 
   localparam int IAW = 10 + ((IMEM_BANKS > 1) ? $clog2(IMEM_BANKS) : 0);
@@ -677,6 +680,24 @@ module core_pipelined #(
 
   assign retired_o = reg_we_wb;
   assign pc_o      = pc;
+
+  // Misaligned accesses that cross a word (see the misalign_o port), as deep as the halt detector, so
+  // the flag of an access before the halt word is never later than halt_o.
+  logic mis_q;
+  always_ff @(posedge clk_i) begin
+    mis_q <= rst_ni && (mem_read_ex || mem_write_ex) &&
+             ((mem_size_ex == 2'b10 && agu_sum_ex[1:0] != 2'd0) || (mem_size_ex == 2'b01 && agu_sum_ex[1:0] == 2'd3));
+    if (!rst_ni)    misalign_o <= 1'b0;
+    else if (mis_q) misalign_o <= 1'b1;
+  end
+`ifndef SYNTHESIS
+  // A program that does it is wrong: stop. +ALLOW_CROSSING for the tests that do it on purpose.
+  logic allow_crossing;
+  initial allow_crossing = $test$plusargs("ALLOW_CROSSING") != 0;
+  always @(posedge clk_i)
+    if (rst_ni && mis_q && !allow_crossing)
+      $error("core_pipelined: load or store across a word boundary, a few instructions before PC %h", pc);
+`endif
 
   // Halt detector (see the halt_o port): the EX store is registered, then
   // compared, then the flags set -- two cycles after the store leaves EX.
