@@ -376,3 +376,9 @@ Idle power:     **0.15mW** at 100MHz with the clock stopped, was 0.21mW. It now 
 Clock:          the core's paths are no longer among the slowest; the accelerator's remaining ones are at 10.0-10.2ns (100C, 1.60V, ideal wires). Real figures only after layout.
 Divide:         37 cycles, was 36. CoreMark/MHz 2.45, unchanged (407,603 cycles).
 Correctness:    riscv-arch-test 47 of 52 in the default and the chip's configuration (as before); 80 random programs with the same writes as the previous core, 30 more as FPGA; 32 with sleep, 8 of them with the real clock gates; accelerator against its model on 7 random sequences, also as FPGA, clock-gated and two-cycle-path variants; the clock switch at five pairs of clocks; keyword spotting on the synthesized gates, 0 wrong.
+
+## Update: branch prediction looked up a cycle ahead — 2026-12-29
+Before layout. The predictor's lookup was the slowest path of the first layout attempt.
+Keyword spotting: **53,153 cycles per inference** (mean of 60 inputs, 0 of 720 outputs wrong), was 53,134.
+CoreMark/MHz:   **2.44** (409,105 cycles), was 2.45.
+Correctness:    riscv-arch-test 47 of 52 in both configurations (as before); 60 random programs with the same writes as the previous core, 20 of them as FPGA; 8 with sleep and the real clock gates; keyword spotting over Wishbone, 0 wrong.

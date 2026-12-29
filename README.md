@@ -58,7 +58,7 @@ More detail: [layout flow](docs/handoff_layout_flow.md),
 
 | | |
 |---|---|
-| Cycles per inference | **53,134** |
+| Cycles per inference | **53,153** |
 | Multipliers at work | **77%** |
 | Area, before layout | 0.93mm² logic + 1.90mm² SRAM |
 | Clock speed, energy, idle power | pending the finished layout |
