@@ -63,7 +63,7 @@ More detail: [layout flow](docs/handoff_layout_flow.md),
 | Area, before layout | 0.93mm² logic + 1.90mm² SRAM |
 | Clock speed, energy, idle power | pending the finished layout |
 
-**Core:** 2.45 CoreMark/MHz (RV32IM, -O2). For comparison, VexRiscv publishes
+**Core:** 2.44 CoreMark/MHz (RV32IM, -O2). For comparison, VexRiscv publishes
 2.30 to 2.57 for its full RV32IM versions. Compilers and settings may differ.
 
 **FPGA:** 72MHz after routing, or 0.74ms per inference, using 84 of 90 DSP blocks.

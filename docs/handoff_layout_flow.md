@@ -176,6 +176,9 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
     over 1.5ns slew left (the last ones went with item 21). `clock_plan.sh` now plans on the global route too.
     The next design put a tenth of its logic above the upper row again (9.6m of wire, and the router stuck on
     removing overflow) although there was room beside the middle: `FP_OBSTRUCTIONS` now keeps that area free of cells.
+    That left 2.6m more than the placement needs: some 850 wires of the outer SRAM row through the 45um gaps of the inner one, and
+    2mm detours, clock nets among them (the SRAMs' clock arrived 1.6ns before the registers'). `accel` therefore has
+    no outer row now: two rows, and four SRAMs at the ends of the middle.
 
 18. **Bound the antenna repair before routing.** 25 iterations at a 50% margin inserted 26,000 diodes,
     then hung rerouting a few nets. 4 at 10% (`config_accel.json`) insert 8,200 and leave 13 pins or fewer to the
