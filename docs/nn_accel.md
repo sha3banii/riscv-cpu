@@ -90,7 +90,13 @@ design if Caravel can supply it (not checked).
 What is left is the side on Caravel's bus clock (at 25MHz here) and the 11 flip-flops before the gate. If wires add as much as they did in
 `y3` (1.5 times), listening at 125MHz takes about 4.6mW instead of 42mW. The firmware must stop the core
 (`run` = 0) between inferences; a program left spinning saves nothing. In whole-Caravel simulation `soc_smoke`
-passes with the gate; keyword spotting is still running.
+passes with the gate. Keyword spotting hung there, because of the simulation, not the design:
+
+- With padding, the sliding depthwise reads a row past its input, with weight 0. That memory may never have been written. The gates
+  make 0 x unknown 0; Icarus Verilog's `*` makes it unknown, and the program then never ended. The
+  `NN_FAST_SIM` multiplier now gives 0. With 40 random power-up states of all registers and memories (Verilator, whole user
+  design) every run had 0 outputs wrong in the same 58,945 cycles.
+- The whole-Caravel run with this multiplier has not finished yet.
 
 Caravel's own circuits and the pads are not in any of these figures, and leakage grows with temperature.
 

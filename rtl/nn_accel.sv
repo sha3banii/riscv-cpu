@@ -1438,7 +1438,11 @@ module nn_mul9x8 (
     input  logic [7:0]  b_i,
     output logic [16:0] p_o
 );
-`ifdef NN_BEHAV    // whole programs: the structure below slows Verilator down
+`ifdef NN_FAST_SIM // whole programs: the structure below slows Verilator down
+  // 0 times an unknown value is 0, as in the gates (depthwise reads a row past its input, with
+  // weight 0); in Icarus Verilog `*` alone makes it unknown.
+  assign p_o = (b_i == 8'd0) ? 17'd0 : 17'($signed(a_i) * $signed(b_i));
+`elsif NN_BEHAV
   assign p_o = 17'($signed(a_i) * $signed(b_i));
 `else
   logic [16:0][8:0] pp;

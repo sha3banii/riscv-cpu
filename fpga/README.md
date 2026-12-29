@@ -7,8 +7,10 @@ Not tried on a board: the goal was that it fits and meets timing.
 
 ## Result (2026-12-28)
 
-**These are of the accelerator as of 2026-12-28.** The faster one of 2026-12-29 takes 53,134 cycles, but its first placement reached only
-62.8MHz (the core's path below, with longer wires); others are being tried.
+**These are of the accelerator as of 2026-12-28.** The faster one of 2026-12-29 takes 53,134 cycles, but **does not meet
+75MHz**: three placements, fully routed, reach 62.8, 70.6 and 72.1MHz (seeds 1, 3, 4). The paths are over 80% wires. At
+72MHz it would still be faster per inference than before: 0.74ms against 0.81ms. 16,868 LUTs before sharing, 6,869 flip-flops, the same DSP blocks and
+block RAM.
 
 Yosys 0.72 and openXC7's nextpnr, placed and routed for the XC7A35T:
 
