@@ -8,6 +8,8 @@
 #   bufat <cell>/<pin> <master> <x> <y> <orient>   new buffer there, driving all loads of the pin
 #   split <cell>/<pin> <master> <x> <y> <orient> <near> <cell>/<pin> ...
 #                                     new buffer there, beside the load <near>, for only these loads
+#   guide <cell>/<pin> <x0> <y0> <x1> <y1> ...   the net of this output only within these boxes (nm;
+#                                     straighten.sh writes them, around macros)
 # Every cell must land on free sites: this checks, nothing is legalised afterwards.
 source [file join [file dirname $::env(ROUTED_EDITS_SCRIPT)] layout_edits_lib.tcl]
 set edit_prefix eco
@@ -106,6 +108,24 @@ proc eco_split {pin master x y orient near args} {
     lappend ::eco_corridor [list $net [edit_find $near] $b] [list $new [edit_find $near] $b]
     puts "\[INFO\] EDIT: buffer $master for [llength $args] of the loads of $pin"
 }
+# guides over the changed cells, on the grid of the existing ones (6.9um)
+set eco_tech [ord::get_db_tech]
+proc eco_box {net x0 y0 x1 y1} {
+    set g 6900
+    set r [odb::Rect r [expr {$x0/$g*$g}] [expr {$y0/$g*$g}] [expr {($x1/$g+1)*$g}] [expr {($y1/$g+1)*$g}]]
+    foreach l {li1 met1 met2 met3} { set t [$::eco_tech findLayer $l]; odb::dbGuide_create $net $t $t $r }
+}
+proc eco_guide {pin args} {
+    set inst [edit_find [string range $pin 0 [string last / $pin]-1]]
+    set net [[edit_term $inst [string range $pin [string last / $pin]+1 end]] getNet]
+    eco_dirty $net
+    foreach g [$net getGuides] { odb::dbGuide_destroy $g }
+    foreach {x0 y0 x1 y1} $args {
+        set r [odb::Rect r $x0 $y0 $x1 $y1]
+        foreach l {met1 met2 met3 met4} { set t [$::eco_tech findLayer $l]; odb::dbGuide_create $net $t $t $r }
+    }
+    foreach it [$net getITerms] { set r [$it getBBox]; eco_box $net [$r xMin] [$r yMin] [$r xMax] [$r yMax] }
+}
 set eco_corridor {}
 set edit_f [open $::env(ROUTED_EDITS)]
 foreach edit_l [split [read $edit_f] "\n"] {
@@ -114,13 +134,6 @@ foreach edit_l [split [read $edit_f] "\n"] {
 }
 close $edit_f
 
-# guides over the changed cells, on the grid of the existing ones (6.9um)
-set eco_tech [ord::get_db_tech]
-proc eco_box {net x0 y0 x1 y1} {
-    set g 6900
-    set r [odb::Rect r [expr {$x0/$g*$g}] [expr {$y0/$g*$g}] [expr {($x1/$g+1)*$g}] [expr {($y1/$g+1)*$g}]]
-    foreach l {li1 met1 met2 met3} { set t [$::eco_tech findLayer $l]; odb::dbGuide_create $net $t $t $r }
-}
 # also after a round of antenna repair, which writes new guides for the nets it changes
 proc eco_cover {} {
     foreach {name insts} [array get ::eco_net] {
