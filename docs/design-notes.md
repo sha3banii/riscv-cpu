@@ -4772,3 +4772,24 @@ Older figures were not redone; compare them only with 83.5µJ.
 
 They are in the RTL only. A chip with them needs a new layout, the user's decision. For networks beyond keyword spotting the limit is now
 loading weights: 48KB of data memory, and a core that must stop while the host writes.
+
+## 2026-12-30 — Loading weights while computing: estimated, not worth it on its own
+
+Asked for by the user. An estimate on paper, for networks whose weights don't fit on the chip. Overlapping can save at most the shorter of the two times,
+so it gains the most when loading and computing take equally long. MLPerf Tiny's networks, counted from their model files; computing at 125MHz (typical, 1.80V, 25C)
+with 80% of the multipliers (43% in depthwise layers), anomaly detection as measured; time per input in ms:
+
+| | Load | Compute | Today, one after the other | **Overlapped** | Faster loading, not overlapped | Both |
+|---|---|---|---|---|---|---|
+| Image classification (80KB) | 3.51 | 1.95 | 5.46 | 3.51 (1.56x) | 2.95 (1.85x) | 1.95 (2.8x) |
+| Visual wake words (230KB) | 10.06 | 1.28 | 11.34 | 10.06 (1.13x) | 4.15 (2.7x) | 2.88 (3.9x) |
+| Anomaly detection (8 inputs per load) | 1.60 | 0.04 | 1.64 | 1.60 (1.03x) | 0.50 (3.3x) | 0.46 (3.6x) |
+| Keyword spotting | fits | 0.43 | 0.43 | 0.43 | 0.43 | 0.43 |
+
+- **"Today" is 7 bus clocks per word** (measured, 40MHz, ideal master: 23MB/s): every write waits for a handshake to the core's clock and back. "Faster loading"
+  is 2 clocks per word, with a small FIFO between the clocks; simpler than overlapping, which needs loads while running and two sets of weights in memory.
+- **The source of the weights is slower than either.** If Caravel's core reads them from a flash with one data line at 40MHz, 5MB/s at best, loading takes
+  16, 46 and 7ms. Then neither change matters (overlapping: 1.12x, 1.03x, 1.01x). How fast it really is has not been measured.
+- Left out: visual wake words needs 54KB for one layer's input and output, more than the 48KB, so it would have to be split further.
+
+So neither before it is known where the weights come from. A direct path from pins to the data memory would be the change that counts.
