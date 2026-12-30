@@ -79,8 +79,9 @@ src="$here/$test"
 PATH="$HOME/tools/riscv32-gcc/bin:$PATH"
 
 # 1. Our design as one plain-Verilog file (the ASIC flow's file list).
-design=(); [ -f "$src/$test.S" ] || design=(-DWITH_ACCEL -DNN_FAST_SIM)
-config=config.json; [ ${#design[@]} = 0 ] || config=config_accel.json
+# NN_FAST_SIM: Icarus can't elaborate nn_heap's constant function, and is very slow on the prefix adders.
+design=(-DNN_FAST_SIM); config=config.json
+[ -f "$src/$test.S" ] || { design+=(-DWITH_ACCEL); config=config_accel.json; }
 files=$(cd "$repo" && python3 -c "
 import json; c=json.load(open('asic/caravel_wrapper/$config'))
 fs=[v.replace('dir::../../','') for v in c['VERILOG_FILES'] if 'blackbox' not in v]
