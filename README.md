@@ -60,7 +60,7 @@ More detail: [layout flow](docs/handoff_layout_flow.md),
 |---|---|
 | Cycles per inference | **53,153** |
 | Multipliers at work | **77%** |
-| Energy per inference | **83.5µJ** (typical, 1.80V, 25C) |
+| Energy per inference | **99.2µJ** (typical, 1.80V, 25C) |
 | Clock speed, typical | 125MHz (1.80V, 25C), 0.43ms per inference |
 | Clock speed, slowest corner | 72MHz (1.60V, -40C), 0.74ms per inference |
 | Idle power, clock stopped | 0.55mW (typical, 100MHz supplied) |

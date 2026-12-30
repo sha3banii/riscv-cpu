@@ -5,7 +5,7 @@ memory's port: RTL, simulation, and sky130 layouts of the accelerator alone and
 of the whole user area with it (80KB SRAM), first with core `c9`, then with a
 faster core that sleeps while the accelerator works (**`j3`**).
 
-**The final layout is the next section** (`r11`, 2026-12-30): 64 multipliers, 53,153 cycles and 83.5µJ per
+**The final layout is the next section** (`r11`, 2026-12-30): 64 multipliers, 53,153 cycles and 99.2µJ per
 inference. The sections after it are the steps on the way, newest first. "Result" and the later layout and
 power sections are about the 16-multiplier version.
 
@@ -24,13 +24,18 @@ clock uncertainty, OpenSTA 3.2, `asic/flow/signoff_sta.sh`).
 | Logic area (without fill and taps) | 1.12mm² | **1.19mm²** | 6% more |
 | SRAMs | 1.90mm² | **1.90mm²** | |
 | **Speed per area**, logic and SRAMs, same clock | 1 | **1.52** | |
-| **Energy per inference**, typical, 1.80V | 96µJ | **83.5µJ** | 13% less |
+| Energy per inference, typical, 1.80V, glitches left out | 96µJ | 83.5µJ | 13% less |
+| **The same with glitches** | not measured | **99.2µJ** | |
 | Time per inference at -40C, 1.60V | 1.15ms | **0.74ms** | |
-| Power while computing at 71.5MHz | 80mW | 110mW | |
+| Power while computing at 71.5MHz | 80mW without glitches | 131mW (110mW without) | |
 | Idle power, core stopped, 100MHz supplied | 31.0mW | **0.55mW** | |
 
 - The energy is of one simulated inference, 54,185 cycles with its start and end. Data path logic 42%, SRAMs 27%,
-  registers 18%, clock 14%.
+  registers 18%, clock 14%, without glitches.
+- **Glitches add 19%** (15.8µJ, nearly all in the data path logic, then 51% of the total). Gates switch 1.49 times as often as with no
+  delays. `asic/power/glitch_sim.cpp` replays the 4,950 recorded cycles with every gate's and wire's delay from the layout. Checks:
+  each of 102,774 nets ends every cycle at the recorded value, and the same tool without delays gives 155.4mW where the
+  usual method gives 155.9mW. A pulse shorter than the gate's own delay is dropped, and one that survives counts as a full swing.
 - **The logic grew,** although it was estimated smaller than the version before it: 0.89mm² synthesized, 1.19mm² with the clock tree,
   buffers and diodes. Layout also takes back part of the energy estimate (52.7µJ).
 - The edits after the first routing are `asic/caravel_wrapper/routed_edits_accel_1.txt` to `_6.txt`
@@ -46,7 +51,7 @@ clock uncertainty, OpenSTA 3.2, `asic/flow/signoff_sta.sh`).
 | SRAM supply contacts on the real GDS | 5,040 checked, 0 findings (1,104 with planted errors) |
 | KLayout, device layers | 0 violations |
 | Magic, all rules | 132 `nwell.5a`, all inside the vendor's SRAMs, 0 outside |
-| Supply drop, four supply points on the ring, 185mW | 32mV on each rail |
+| Supply drop, four supply points on the ring, 185mW | 32mV on each rail; in proportion, 40mV at the 229mW that 125MHz takes with glitches |
 | ChipFoundry's precheck, run locally, nothing submitted | all 15 required checks pass, its own LVS included; its optional Magic DRC was skipped (Magic run separately, above) |
 | Keyword spotting in the whole Caravel chip (RTL) | 0 wrong, 58,967 cycles for one input, as on the design alone |
 

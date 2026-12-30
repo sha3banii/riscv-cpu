@@ -2,7 +2,7 @@
 # Power of the laid-out user area running keyword spotting, from its final
 # netlist and extracted wires:   [CYCLES=82600] chip_power.sh <run dir>    (STA=path to OpenSTA)
 # As sim.sh and power.sh: one inference (CYCLES, a little over its length), 50 windows of 100 cycles traced, SRAM
-# accesses counted. No delays, so no glitches. Needs sim.sh accel's program.
+# accesses counted. Printed twice: without delays, then with them, so with glitches (the figure to quote). Needs sim.sh accel's program.
 # IDLE=1: instead of an inference, two ways of having nothing to do (sim_idle.cpp): the core stopped by the
 # firmware, and spinning in a loop. Prints mW at 10ns per cycle; needs no program.
 set -euo pipefail
@@ -61,3 +61,12 @@ tcl $o/chip.vcd > $w/p.tcl
 "${STA:-sta}" -no_splash -exit $w/p.tcl > $o/power_chip.txt 2>&1
 grep -A2 Annotated $o/power_chip.txt
 python3 asic/power/energy.py chip
+# The same with every gate's and wire's delay, so with glitches (glitch_sim.cpp).
+sed '/^read_vcd/,$d' $w/p.tcl > $w/sdf.tcl; echo "write_sdf -digits 4 -no_timestamp $w/chip.sdf" >> $w/sdf.tcl
+"${STA:-sta}" -no_splash -exit $w/sdf.tcl > $w/sdf.log 2>&1
+python3 asic/power/glitch_prep.py $w/sim.v $w/chip.sdf $L $o/chip.vcd TOP/riscv_soc/u $w/chip.prep
+g++ -O3 -std=c++17 -pthread -o $w/glitch_sim asic/power/glitch_sim.cpp
+$w/glitch_sim $w/chip.prep $o/chip.vcd 100 $w/chip
+sed '/^read_vcd/,$d' $w/p.tcl > $w/g.tcl; printf 'read_saif -scope user_project_wrapper %s\nreport_activity_annotation\nreport_power -digits 6\n' $w/chip.saif >> $w/g.tcl
+"${STA:-sta}" -no_splash -exit $w/g.tcl > $o/power_chip_glitch.txt 2>&1; cp $o/chip.txt $o/chip_glitch.txt
+python3 asic/power/energy.py chip_glitch

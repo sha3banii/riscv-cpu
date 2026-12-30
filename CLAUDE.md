@@ -83,6 +83,6 @@ docs/design-notes.md, 2026-10-15.
 ## Open and Decided
 - Open, my decision: whether and when to submit to ChipFoundry.
 - Workload: MLPerf Tiny (decided 2026-10-04). Keyword spotting is done;
-  anomaly detection has not been started.
+  anomaly detection runs, but on the core alone (docs/comparison.md).
 - Not planned unless decided: BF16, softmax in hardware, attention,
   RadioML as a demo.
