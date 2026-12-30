@@ -397,8 +397,8 @@ Notes:          docs/nn_accel.md ("Final layout"); docs/handoff_layout_flow.md i
 
 ## Update: partial sums in the accelerator — 2026-12-30
 In the RTL after `r11`, not in a layout. Rows of more than 64 inputs run on the accelerator (docs/nn_accel.md, "Partial sums").
-Keyword spotting: 53,153 cycles per inference (mean of 60 inputs, 0 of 720 outputs wrong), unchanged. Energy before layout, typical, 1.80V, without glitches: not measured yet, was 52.7µJ.
+Keyword spotting: 53,153 cycles per inference (mean of 60 inputs, 0 of 720 outputs wrong), unchanged. Energy before layout, typical, 1.80V, without glitches: 53.0µJ (+0.5%), was 52.7µJ.
 Anomaly detection: **5,000 cycles per input** (8 at a time, all outputs equal to TensorFlow Lite's), was 1,502,000 on the core. Loading weights over a 40MHz bus: 1.6ms per input.
 Area:           accelerator 0.673mm² synthesized, was 0.665mm² (+1.2%).
 Clock:          10.61ns before layout at 1.60V, 100C, was 10.58ns.
-Correctness:    5,289 operations, all right (the script's full run of 4,800 tests was still going when this was written); variants with clock gates, FPGA and slow-path check; 7 planted faults caught.
+Correctness:    12,114 operations in 4,800 tests, all right; variants with clock gates, FPGA and slow-path check; 7 planted faults caught.

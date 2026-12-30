@@ -22,7 +22,7 @@ full 3x3 convolutions with more than 7, large fully connected layers.
 | Keyword spotting, mean of 60 inputs | 53,153 | **53,153** |
 | Accelerator, synthesized | 0.665mm² | 0.673mm² (+1.2%) |
 | Slowest path before layout, 1.60V, 100C | 10.58ns | 10.61ns, the same path |
-| Keyword spotting's energy before layout | 52.7µJ | not measured yet |
+| Keyword spotting's energy before layout | 52.7µJ | 53.0µJ (+0.5%) |
 
 - **How:** the sums are 24 bits, 8 of them (one per row) in 3 beats of memory. Port B loads the next channel's 3 beats while this channel's 8
   weight beats run, and writes 3 finished ones: with 64 inputs per operation that fits beside the weights without a pause. The loaded sums go into the
@@ -30,7 +30,7 @@ full 3x3 convolutions with more than 7, large fully connected layers.
 - **What it costs in use:** each operation reloads its inputs (64 cycles for 8 pixels), 11% of the time with 64 output channels. Sums take 1.5KB for 8 pixels and 64
   channels. The mode without pauses ("roll") is off for such operations.
 - **Data layout:** each operation reads its inputs from consecutive memory, so data lies in blocks of 64 channels, one after the other (`bench/ad/ad_accel.py`).
-- **Tests** (`sim/run_nn_accel.sh`): random operations that load, save or do both, alone and in chains, at random core traffic: 5,289 operations, all right (the script's full run of 4,800 tests was still going when this was written);
+- **Tests** (`sim/run_nn_accel.sh`): random operations that load, save or do both, alone and in chains, at random core traffic: 12,114 operations in 4,800 tests, all right;
   also with the clock gates and latches of the chip, the FPGA variant and `NN_SLOW_CHECK`. Seven planted faults are all caught. Anomaly detection equals
   TensorFlow Lite's 5,120 output bytes on the whole user design.
 
