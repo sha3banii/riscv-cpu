@@ -1,119 +1,105 @@
-clkswap clktree_601 clkdlybuf4s50_1
-clkswap clktree_642 clkdlybuf4s50_1
-clkswap clktree_694 clkdlybuf4s50_1
-clock _80565_ clktree_1056
-clock u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.u_rdata/_69_ clktree_716
-clock u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.u_rdata/_72_ clktree_716
-place _28565_ and2_4 598920
-place _28683_ and2_0 554300
-place _28727_ nor2_4 684480
-place _28776_ a21o_1 628820
-place _28841_ or2_0 643080
-place _28896_ inv_8 741980
-place _29502_ mux2_4 773260
-place _29523_ mux2_4 765900
-place _29535_ mux2_4 767740
-place _29576_ mux2_4 768200
-place _29680_ mux2_4 770500
-place _29684_ mux2_4 766360
-place _29702_ mux2_4 805000
-place _29711_ mux2_4 781080
-place _29749_ mux2_4 803620
-place _42573_ inv_1 853300
-place _42576_ a31o_2 757620
-place _42985_ or2_0 1039600
-place _43017_ and2_4 1069040
-place _43024_ or2_1 1050640
-place _43498_ mux2_2 765900
-place _43557_ and2_4 1032700
-place _43560_ o21a_4 1025340
-place _43668_ nor2_1 955880
-place _43669_ or2_0 952200
-place _43827_ a21o_2 955880
-place _43852_ and2_2 999120
-place _44491_ o221a_1 676660
-place _51738_ xnor2_1 952660
-place _51934_ or2_0 981640
-place _54218_ nor2_4 848240
-place _54228_ nor2_2 856980
-place _54229_ xnor2_1 858360
-place _54232_ and2b_4 868480
-place _54532_ and2b_4 976580
-place _54896_ xor2_1 878140
-place _57117_ or2_0 1291680
-place _57125_ or2_0 1300880
-place _57132_ xnor2_1 1296280
-place _57134_ or2_0 1303180
-place _57142_ or2_0 1306860
-place _57150_ xnor2_2 1306860
-place _57152_ nor2_2 1311460
-place _57159_ a21oi_1 1284320
-place _58046_ xor2_2 1274200
-place _58047_ xnor2_2 1274660
-place _78364_ dfxtp_2 776480
-place _78367_ dfxtp_2 765900
-place _78368_ dfxtp_4 765440
-place _78506_ dfxtp_1 705180
-place _79940_ dfxtp_1 1072260
-place _80096_ dfxtp_2 997740
-place _80100_ dfxtp_2 946680
-place fanout1001 buf_6 603520
-place fanout2177 buf_6 753020
-place fanout2279 buf_12 740140
-place fanout4666 buf_6 577300
-place fanout7175 buf_4 943460
-place fanout7176 buf_8 952200
-place fanout7622 buf_12 1173460
-place fanout8135 buf_6 573160
-place hold101 buf_2 1646340
-place hold105 buf_2 1607700
-place hold3191 buf_1 714840
-place hold5 buf_2 640320
-place hold671 buf_6 1498220
-place hold714 buf_1 814660
-place hold91 buf_1 763600
-place hold95 buf_2 801780
-place max_cap1023 buf_12 2097600
-place max_cap1120 buf_16 1863000
-place max_cap2280 buf_12 727260
-place max_cap415 buf_16 1671180
-place max_cap416 buf_12 1232800
-place max_cap417 buf_12 805460
-place max_cap71 buf_16 2299080
-place rebuffer154 buf_1 852840
-place rebuffer333 buf_6 748420
-place rebuffer456 buf_1 1211180
-place rebuffer461 buf_2 776940
-place split276 buf_6 766820
-place u_soc.u_core.gen_dmem_sram.g_accel.u_accel_port.u_accel.g_mulr[0].g_mul[4].u_mul.u_heap.g_lv[1].g_col[6].g_add.g_fa[0].g_f.u_fa.u_fa fa_2 1236020
-place u_soc.u_core.gen_dmem_sram.g_accel.u_accel_port.u_accel.g_mulr[0].g_mul[4].u_mul.u_heap.g_lv[3].g_col[6].g_add.g_fa[0].g_f.u_fa.u_fa fa_2 1245680
-place u_soc.u_core.gen_dmem_sram.g_accel.u_accel_port.u_accel.g_rq[0].g_row[3].g_l.u_m.g_b[12].u_m mux4_4 1791240
-place u_soc.u_core.u_execute.g_fwd_dup.u_fwd_a_agu/_00_ a221o_1 690000
-place u_soc.u_core.u_imem.g_instr_sram.u_banks.g_ext.g_cs[1].u_buf.g_big.u_buf buf_16 1244760
-place wire1022 buf_12 2315640
-place wire1024 buf_16 1730520
-place wire1025 buf_16 1360680
-place wire1026 buf_12 988080
-place wire103 buf_16 1883700
-place wire112 buf_16 1873580
-place wire1459 buf_6 791660
-place wire4497 buf_12 1183580
-place wire4498 buf_12 1183120
-place wire4499 buf_12 1183120
-place wire661 buf_4 482540
-place wire662 buf_6 546480
-place wire663 buf_4 611800
-place wire664 buf_6 671140
-place wire667 buf_4 583740
-place wire668 buf_6 659180
-place wire669 buf_2 735540
-place wire760 buf_16 1681760
-place wire7657 buf_16 1193240
-place wire930 buf_12 1181280
-bufat _44549_/X buf_16 778780 380800 R0
-bufat _40972_/X buf_12 600300 775200 MX
-bufat _42826_/X buf_12 736460 851360 MX
-bufat _42835_/X buf_12 663780 772480 R0
-bufat _49569_/X buf_12 540040 413440 R0
-bufat rebuffer226/X buf_8 669760 911200 MX
-bufat wire1459/X buf_16 1202440 1498720 MX
+clock u_soc.u_core.g_fmt_wb.g_sel[0].u_hi/_2_ clktree_805
+place _22931_ inv_8 843180
+place _24591_ or2_2 1027640
+place _24861_ or2_4 1418640
+place _24885_ nand2_4 1370340
+place _26024_ or2_4 1501900
+place _26025_ nand2_8 1504200
+place _26056_ a21o_4 1439800
+place _26125_ o21ai_2 1427380
+place _26203_ o21ai_2 1482120
+place _26823_ or2_4 1392880
+place _27268_ or2_4 1406220
+place _27277_ or2_1 1461880
+place _27291_ o21ai_4 1464180
+place _28694_ nand2_2 1316980
+place _41602_ mux2_4 819720
+place _41604_ mux2_4 832600
+place _46589_ a22o_2 963700
+place _46959_ inv_2 1072260
+place _51731_ nor2_4 1463720
+place _56656_ and2_4 1452220
+place _73370_ dfxtp_1 1880480
+place _73975_ dfxtp_1 1864840
+place max_cap1604 buf_12 923680
+place max_cap1637 buf_12 859280
+place max_cap1640 buf_12 1731900
+place max_cap2120 buf_12 727260
+place rebuffer204 buf_12 686780
+place u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.genblk1.g_dec.g_cs[0].genblk1.u_cs/_1_ nand2_2 1070880
+place u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.genblk1.g_dec.g_cs[2].genblk1.u_cs/_1_ nand2_2 1218080
+place u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.genblk1.g_dec.g_cs[3].genblk1.u_cs/_1_ nand2_4 1208880
+place u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.genblk1.g_dec.g_cs[6].genblk1.u_cs/_1_ nand2_2 1217620
+place u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.genblk1.g_dec.g_cs[6].genblk1.u_cs/_2_ mux2_4 1226360
+place u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.genblk1.g_dec.g_cs[7].genblk1.u_cs/_1_ nand2_2 1217620
+place u_soc.u_core.u_execute.g_fwd_dup.u_fwd_a_agu/_00_ a221o_1 794880
+place u_soc.u_core.u_execute.g_fwd_dup.u_fwd_a_agu/_01_ a221o_2 789360
+place u_soc.u_ld.g_k[0].u_r.g_gated.u_cg.u_gate dlclkp_4 978420
+place wire1609 buf_12 1796300
+place wire1645 buf_12 1713040
+place wire2190 buf_12 1762720
+place wire2219 buf_12 1186800
+place wire2274 buf_12 2330360
+place wire2275 buf_12 2480780
+place wire2276 buf_12 2350140
+place wire2277 buf_12 1822980
+place wire2294 buf_12 2325300
+place wire2296 buf_12 2372220
+place wire2297 buf_12 1844600
+place wire2306 buf_12 2379120
+place wire2307 buf_12 1856560
+place wire2483 buf_12 1341360
+place wire2485 buf_12 1354240
+place wire2487 buf_12 1344580
+place wire2489 buf_12 1361140
+place wire2490 buf_12 1342740
+place wire553 buf_12 1883240
+place wire557 buf_12 792120
+place wire7082 buf_12 1381840
+place wire7162 buf_12 1302720
+place wire7172 buf_12 1268220
+place wire7187 buf_12 1148620
+place wire7189 buf_12 1139420
+bufat u_soc.u_core.u_execute.g_mul_copy.g_op[3].u_fwd/_09_/X buf_12 844100 560320 R0
+bufat _68911_/Q buf_8 776020 549440 R0
+bufat _46623_/X buf_12 791660 511360 R0
+bufat _40907_/X buf_12 950820 709920 MX
+bufat _46605_/X buf_12 762680 535840 MX
+bufat _62882_/X buf_12 800860 462400 R0
+bufat _62936_/X buf_12 998660 563040 MX
+bufat _76848_/Q buf_12 921380 723520 R0
+bufat _68788_/Q buf_12 792580 462400 R0
+bufat u_soc.u_core.u_execute.g_mul_copy.g_op[3].u_fwd/_15_/X buf_12 855600 514080 MX
+bufat u_soc.u_core.u_execute.g_mul_copy.g_op[0].u_fwd/_02_/X buf_12 815580 601120 MX
+bufat _46685_/X buf_12 826160 669120 R0
+bufat _63647_/X buf_12 816500 432480 MX
+bufat _41361_/X buf_12 881820 707200 R0
+bufat _63002_/X buf_12 1006480 500480 R0
+bufat u_soc.u_core.u_execute.g_mul_copy.g_op[3].u_fwd/_07_/X buf_12 810060 603840 R0
+bufat _63046_/X buf_12 998660 650080 MX
+bufat _68895_/Q buf_12 748880 476000 MX
+bufat u_soc.u_core.u_execute.g_mul_copy.g_op[3].u_fwd/_11_/X buf_12 856520 576640 R0
+bufat hold1891/X buf_12 916780 462400 R0
+bufat _64697_/X buf_12 983940 701760 R0
+bufat _68405_/Q buf_12 715300 628320 MX
+bufat u_soc.u_core.u_execute.g_mul_copy.g_op[1].u_fwd/_04_/X buf_12 753940 541280 MX
+bufat _24984_/Y buf_12 1452220 821440 R0
+bufat _41509_/X buf_12 1019360 671840 MX
+bufat u_soc.u_core.u_execute.g_mul_copy.g_op[0].u_fwd/_01_/X buf_12 813280 606560 MX
+bufat _34494_/Y buf_12 888260 728960 R0
+bufat _65012_/X buf_12 991300 489600 R0
+bufat _41517_/X buf_12 1023040 674560 R0
+bufat _68887_/Q buf_12 730480 516800 R0
+bufat _76994_/Q buf_12 742900 21760 R0
+bufat _63420_/Y buf_12 942080 429760 R0
+bufat _68880_/Q buf_12 763140 508640 MX
+bufat _41513_/X buf_12 1019820 639200 MX
+bufat _41561_/X buf_12 1117800 500480 R0
+bufat _41567_/X buf_12 1076860 682720 MX
+bufat _26052_/Y buf_12 1453140 922080 MX
+bufat u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.genblk1.g_dec.g_cs[6].genblk1.u_cs/_2_/X buf_12 1226360 1300160 R0
+bufat _22990_/X buf_12 793960 761600 R0
+bufat _22991_/X buf_12 757160 511360 R0
+bufat _76995_/Q buf_12 821100 29920 MX
+bufat u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.genblk1.g_dec.g_cs[6].genblk1.u_cs/_1_/Y buf_12 1213020 1278400 R0
+bufat rebuffer162/X buf_8 655040 554880 R0

@@ -1,0 +1,1 @@
+split max_cap8900/X buf_4 2156940 380800 R0 ANTENNA_11673 u_soc.u_core.u_imem.g_instr_sram.u_banks.g_bank[3].u_macro/DI[19]

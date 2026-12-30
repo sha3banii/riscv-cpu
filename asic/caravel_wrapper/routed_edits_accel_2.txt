@@ -1,58 +1,65 @@
-clock _78367_ clktree_716
-clock _80562_ clktree_1056
-place _28683_ and2_1 554300
-place _28727_ nor2_2 684480
-place _28776_ a21o_4 628820
-place _28841_ or2_1 643080
-place _29487_ mux2_4 755780
-place _29494_ mux2_4 778780
-place _29519_ mux2_4 758080
-place _29539_ mux2_4 761760
-place _42985_ or2_1 1039600
-place _43669_ or2_1 952200
-place _51934_ or2_1 981640
-place _54229_ xnor2_2 858360
-place _54321_ and3_1 843180
-place _57117_ or2_1 1291680
-place _57125_ or2_1 1300880
-place _57134_ or2_1 1303180
-place _57142_ or2_1 1306860
-place eco_buf1 clkbuf_16 778780
-place eco_buf7 clkbuf_16 1202440
-place edit_buf1 clkbuf_16 740140
-place edit_buf2 clkbuf_16 643080
-place edit_buf3 clkbuf_16 1036380
-place edit_buf4 clkbuf_16 1463720
-place fanout4666 buf_8 576840
-place fanout7119 buf_4 959560
-place fanout7128 buf_4 1006020
-place fanout7130 buf_2 1016600
-place fanout7131 buf_4 1019360
-place fanout7136 buf_6 1284320
-place fanout7217 buf_4 903900
-place fanout7222 buf_8 1293980
-place max_cap1120 buf_12 1863000
-place max_cap415 clkbuf_16 1671180
-place max_cap548 buf_12 1693260
-place max_cap549 clkbuf_16 1244760
-place max_cap550 buf_12 817420
-place max_cap71 buf_12 2299080
-place rebuffer468 buf_2 1314680
-place rebuffer48 buf_8 753020
-place u_soc.u_core.gen_dmem_sram.g_accel.u_accel_port.u_accel.g_rq[0].g_row[3].g_l.u_m.g_b[12].u_m mux4_2 1791240
-place u_soc.u_core.u_imem.g_instr_sram.g_cs[3].u_sel/_2_ mux2_4 781540
-place u_soc.u_core.u_imem.g_instr_sram.u_banks.g_ext.g_cs[1].u_buf.g_big.u_buf buf_12 1244760
-place wire1024 buf_12 1730520
-place wire1025 buf_12 1360680
-place wire103 clkbuf_16 1883700
-place wire1030 buf_12 1764100
-place wire1034 buf_12 791660
-place wire112 clkbuf_16 1873580
-place wire1229 buf_12 765900
-place wire1230 buf_12 765440
-place wire1459 buf_12 791660
-place wire1462 buf_12 894700
-place wire760 clkbuf_16 1681760
-place wire7657 clkbuf_16 1193240
-split eco_buf7/X clkbuf_16 1386900 1719040 R0 u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.g_mask_tree.g_byte[3].g_corner[0].u_c.g_big.u_buf u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.g_mask_tree.g_byte[3].g_corner[3].u_c.g_big.u_buf/A u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.g_mask_tree.g_byte[3].g_leaf[11].g_half[0].u_l.g_small.u_buf/A u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.g_mask_tree.g_byte[3].g_leaf[11].g_half[1].u_l.g_small.u_buf/A max_cap1120/A
-bufat u_soc.u_core.gen_dmem_sram.g_accel.u_accel_port.u_accel.g_rq[0].g_row[3].g_l.u_m.g_b[12].u_m/X buf_8 1785720 1515040 MX
+clock _69002_ clktree_701
+clock _77088_ clklate_25
+clock clktree_10 clktree_7
+clock clktree_1121 clktree_1075
+clock clktree_148 clktree_135
+clock clktree_157 clktree_135
+clock clktree_167 clktree_135
+clock clktree_176 clktree_135
+clock clktree_218 clktree_135
+clock clktree_26 clktree_7
+clock clktree_29 clktree_7
+clock clktree_526 clktree_432
+clock clktree_678 clktree_561
+clock clktree_76 clktree_7
+clock clktree_777 clktree_700
+clock clktree_789 clktree_700
+clock clktree_812 clktree_700
+clock clktree_935 clktree_831
+clock u_soc.u_core.g_fmt_wb.g_sel[1].u_hi/_2_ clktree_665
+clock u_soc.u_core.g_fmt_wb.g_sel[2].u_hi/_2_ clktree_805
+clock u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.u_rdata/_65_ clktree_502
+clock u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.u_rdata/_71_ clktree_502
+clock u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.u_rdata/_73_ clktree_502
+clock u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.u_rdata/_81_ clktree_502
+clock u_soc.u_core.u_execute.g_fwd_dup.u_fsel_a_agu/_5_ clktree_701
+clock u_soc.u_core.u_imem.g_instr_sram.u_banks.u_rdata/_85_ clktree_724
+clock u_soc.u_core.u_imem.g_instr_sram.u_banks.u_rdata/_93_ clktree_456
+clock u_soc.u_core.u_imem.g_instr_sram.u_banks.u_rdata/_95_ clktree_456
+place _23517_ or2_4 858820
+place _23548_ a21o_1 787060
+place _24057_ nand2_2 1298580
+place _24078_ a21o_4 1297200
+place _24591_ or2_4 1027640
+place _24598_ a21boi_2 1018900
+place _24861_ or2_1 1418640
+place _26203_ o21ai_4 1482120
+place _26220_ o21ai_2 1512480
+place _27092_ or2_4 1038220
+place _27116_ nand2_4 1030400
+place _27125_ inv_8 1028560
+place _41609_ mux2_4 942080
+place _42807_ nor2_4 779700
+place _42826_ and2_4 776940
+place _42851_ inv_2 779700
+place _42934_ and2_1 765900
+place _43000_ nor2_2 744280
+place _46921_ nor2_2 820640
+place _54803_ and2_4 1021200
+place _71861_ dfxtp_2 959100
+place _72299_ dfxtp_1 1267760
+place _72301_ dfxtp_1 1866680
+place _73941_ dfxtp_1 1870360
+place _76848_ dfxtp_1 929200
+place fanout7299 buf_4 1025800
+place fanout8304 buf_12 696440
+place hold2024 buf_6 811900
+place max_cap3007 buf_6 748420
+place rebuffer339 buf_2 1374020
+place u_soc.u_core.u_execute.g_fwd_dup.u_fwd_a_agu/_11_ a221o_2 742900
+place wire88 buf_12 1293980
+bufat eco_buf1/X buf_12 950000 541280 MX
+bufat wire1557/X buf_12 1834940 987360 MX
+bufat fanout8394/X buf_12 791660 408000 R0
+bufat max_cap3636/X buf_12 906660 573920 MX
+bufat fanout4368/X buf_12 940000 560320 R0

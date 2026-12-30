@@ -230,6 +230,33 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
     over the top metal and showed 0.06%. With four points on the edge ring and twice the measured power it is
     28mV on each rail (3.2% together).
 
+24. **Move whole clock gates, not only registers** (`MOVEPASS=1 routed_eco.sh`). With most registers behind clock gates, the
+    slow paths often start or end in one group. The search tries every register clock, and every gate with its registers, one
+    buffer further up. It also reads all slow paths of the report now (300), and never lets a swap push an edge over the slew limit.
+
+    | Final layout, 5% allowance | -40C, 1.60V | Hold, fast corner | Slew and load misses |
+    |---|---|---|---|
+    | Routed as usual | 14.81ns | +0.047ns | 387 / 37 |
+    | Round 1, 105 edits | 13.97ns | +0.047ns | 36 / 0 |
+    | Round 2, 65 edits | 13.84ns | +0.034ns | 9 / 0 |
+    | Rounds 3 and 4, 25 edits | 13.89ns | +0.023ns | 4 / 0 |
+    | Straightened wires (item 25), two cells moved onto their sites | **13.89ns** | **+0.024ns** | **0 / 0** |
+
+    More repair between global and detailed routing did not help: five variants were estimated at 15.1 to 20.6ns.
+
+25. **Straighten detoured wires** (`asic/flow/straighten.sh`). A new buffer inherits the route guides of the whole net it splits: one
+    needed 150um and got 2.7mm. Global routing makes detours too. 373 nets of the layout were at least 250um and 1.6 times longer
+    than needed. The script plans short ways for them as `guide` lines, for the same edits file.
+    - **Plan with the wires that are there.** The first version counted route guides and a hopeful number of tracks. It put more wire
+      than fits in 255 places, and routing stalled at 430 violations after four hours. With the real wires, and no place filled over 80%,
+      168 nets went from 213 to 97mm (planned) and routing took 25 minutes.
+    - It cleared the last slow edges. Clock speed and energy did not change.
+26. **When routing stalls, stop it.** Rounds that remove nothing took 35 minutes each. Antenna repair now ends after two rounds without
+    progress: a net it can't fix (400um of met1 straight on an SRAM pin) used up all memory. A buffer beside the pin fixed that net.
+27. **Hand-placed cells must be on the sites** (every 0.46um). Two were 0.10 and 0.22um off. Router, LVS and timing did not notice; KLayout's
+    device layers did, with 14 violations. `routed_edits.tcl` and `check_neighbours.py` check it now.
+28. **Supply drop with real supply points** (item 23) is `asic/flow/supply_drop.sh`: 32mV on each rail at 185mW.
+
 **Clock gates and `-balance_levels`:** with clock gates in the design, the CTS step
 could balance levels across them. It added 2,312 buffers and 51uJ per inference
 (18% on top of the chip's energy) and gained nothing. It is off by default in
