@@ -75,7 +75,42 @@ the whole user design in simulation, driven over Wishbone. Every output equals T
 
 - `r11`'s accelerator takes rows of at most 64 inputs. Saving and loading partial sums lifts that (docs/nn_accel.md).
 - **Loading is what limits it now.** The network's 270KB do not fit into 48KB, so its weights come in 9 pieces for every 8 inputs, 40 times as long as
-  the computing. A larger batch would share them further but needs memory for its data. Caravel's own core would load slower than the ideal master.
+  the computing. A larger batch would share them further but needs memory for its data. Caravel's own core loads 12 to 20 times slower than the ideal master (measured, docs/design-notes.md): 19ms per input at best.
+
+## The other three networks of MLPerf Tiny
+
+Cycles per inference and share of the multipliers at work. **Ours and NVDLA's leave out loading weights from outside**; the chips' are measured, with
+everything included. Ours: added up from measured layer shapes (`bench/nets/`), anomaly detection run whole.
+
+| | Multipliers | Image classification | Visual wake words | Anomaly detection |
+|---|---|---|---|---|
+| **Ours** (RTL after `r11`) | 64 | 693,000 (28%) | 274,000 (43%) | 5,000 (83%), 8 inputs at a time |
+| **Ours with a pixel pitch** (tried, not in the design) | 64 | 368,000 (53%) | 274,000 | 5,000 |
+| NVDLA small, estimated from simulated layers | 64 | **281,000 (70%)** | 376,000 (31%) | not run |
+| Andes AnDLA I370 (FPGA, 60MHz) | 64 | **232,000 (84%)** | **245,000 (48%)** | 51,000 (8%) |
+| Asygn ColibryNPU (300MHz) | 16 | 807,000 (97%) | 489,000 (96%) | 17,300 (96%) |
+| Arm Ethos-U55 in Renesas RA8P1 (500MHz) | 256 | 170,000 (29%) | 181,000 (16%) | 66,000 (2%) |
+| GreenWaves GAP9 (370MHz) | not compared | 228,000 | 416,000 | 65,000 |
+| Syntiant NDP120 (98MHz) | not compared | 502,000 | 402,000 | |
+
+Energy per inference, as published, against ours:
+
+| | Image classification | Visual wake words | Anomaly detection |
+|---|---|---|---|
+| GAP9 (22nm, 0.65V / 0.8V) | 27.7 / 40.4µJ | 40.8 / 58.4µJ | 5.3 / 7.3µJ |
+| NDP120 (40nm, 0.9V / 1.1V) | 102 / 139µJ | 72 / 97µJ | |
+| ColibryNPU (0.76V / 1.2V) | 49 / 108µJ | 22 / 50µJ | 1.3 / 2.7µJ |
+| ST STM32U385, no accelerator | 966µJ | 519µJ | 32µJ |
+| **Ours, 130nm, computing only, estimated** | 470 to 690µJ (with the pitch) | 280 to 510µJ | about 10µJ |
+| Ours scaled to 40nm / 22nm | 105 to 150 / 56 to 82µJ | 63 to 114 / 34 to 61µJ | 2 / 1µJ |
+
+- **Keyword spotting is where we lead** (53,153 cycles, against 84,000 for Andes and about 106,000 for NVDLA). On image classification, NVDLA and Andes are
+  ahead: 3x3 layers with few channels suit them, and we have no memory for sums inside the accelerator. NVDLA does this with 4 times the logic and 139KB of memory of its own.
+- **On a real board ours would be far slower on these three:** the weights don't fit and Caravel loads them at 1 to 2MB/s, 43ms for image classification
+  (docs/design-notes.md, 2026-12-30). The others hold them in their own or faster memory.
+- **Our energy is a range:** by multiplications (37.9pJ each) or by cycles (1.87nJ each), both from keyword spotting's layout figure at 1.80V, 25C, without reading the
+  weights from outside, which would cost about as much again or more.
+- NVDLA's figures use 1.485 cycles per output or 1.06 per 64 multiplications, whichever is more (1.56 per output in depthwise layers), from 7 simulated shapes with no wrong output.
 
 ## Chips built only for keyword spotting
 
@@ -98,5 +133,6 @@ Energy also follows the voltage squared: 1.8V against 0.8V is 5x on its own.
 
 - MLCommons result files: `tiny_results_v1.4` (Asygn, Andes, Renesas, ST), `v1.2`/`v1.3` (Syntiant, ST), `v1.0` (GAP9, with its energy hookup).
   Our older table (design-notes.md, 2026-10-04) has 4.09ms for Andes; its v1.4 result file says 713.6 per second, 1.40ms.
+- The other three networks: the same repositories (GAP9 `v1.0`, Syntiant and ST `v1.3`, the rest `v1.4`). Pad speed: tinytapeout.com/specs/gpio.
 - DeepScaleTool: arXiv 2102.10195, factors read from the tool on SourceForge. DeltaKWS: arXiv 2405.03905.
 - Process of NDP120: TechInsights. Of GAP9: EE Times. Ethos-U55's 256 multipliers: Renesas. ColibryNPU's 9.6 GOPS: Asygn.

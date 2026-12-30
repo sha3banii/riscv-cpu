@@ -81,7 +81,7 @@ PATH="$HOME/tools/riscv32-gcc/bin:$PATH"
 # 1. Our design as one plain-Verilog file (the ASIC flow's file list).
 # NN_FAST_SIM: Icarus can't elaborate nn_heap's constant function, and is very slow on the prefix adders.
 design=(-DNN_FAST_SIM); config=config.json
-[ -f "$src/$test.S" ] || { design+=(-DWITH_ACCEL); config=config_accel.json; }
+[ -f "$src/$test.S" ] || [ -f "$src/$test.c" ] || { design+=(-DWITH_ACCEL); config=config_accel.json; }
 files=$(cd "$repo" && python3 -c "
 import json; c=json.load(open('asic/caravel_wrapper/$config'))
 fs=[v.replace('dir::../../','') for v in c['VERILOG_FILES'] if 'blackbox' not in v]
@@ -95,6 +95,7 @@ cp "$repo/sim/models/CF_SRAM_1024x32.v" "$proj/verilog/rtl/"
 t="$proj/verilog/dv/cocotb/$test"
 mkdir -p "$t"
 cp "$src/$test.py" "$src/$test.yaml" "$t/"
+if [ -f "$src/$test.c" ]; then cp "$src/$test.c" "$t/"; else    # its own firmware
 cp "$repo/sw/caravel_fw/run_program.c" "$t/$test.c"
 tmp=$(mktemp -d)
 if [ -f "$src/$test.S" ]; then
@@ -107,6 +108,7 @@ mv "$tmp/imem.hex" "$tmp/p.imem.hex"; mv "$tmp/dmem.hex" "$tmp/p.dmem.hex"
 fi
 python3 "$repo/sw/caravel_fw/gen_image.py" "$tmp/p.imem.hex" "$tmp/p.dmem.hex" "$t/prog_image.h"
 rm -rf "$tmp"
+fi
 grep -q "from $test.$test import $test" "$proj/verilog/dv/cocotb/cocotb_tests.py" || \
   echo "from $test.$test import $test" >> "$proj/verilog/dv/cocotb/cocotb_tests.py"
 

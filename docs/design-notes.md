@@ -4773,23 +4773,50 @@ Older figures were not redone; compare them only with 83.5µJ.
 They are in the RTL only. A chip with them needs a new layout, the user's decision. For networks beyond keyword spotting the limit is now
 loading weights: 48KB of data memory, and a core that must stop while the host writes.
 
-## 2026-12-30 — Loading weights while computing: estimated, not worth it on its own
+## 2026-12-30 — Networks whose weights don't fit: measured, and what would help
 
-Asked for by the user. An estimate on paper, for networks whose weights don't fit on the chip. Overlapping can save at most the shorter of the two times,
-so it gains the most when loading and computing take equally long. MLPerf Tiny's networks, counted from their model files; computing at 125MHz (typical, 1.80V, 25C)
-with 80% of the multipliers (43% in depthwise layers), anomaly detection as measured; time per input in ms:
+Asked for by the user: would loading weights while computing pay off? **No. Caravel can't deliver weights fast enough for it to matter.** This replaces
+a first estimate on paper, which had assumed 5MB/s from the flash and 80% of the multipliers in use; both were wrong.
 
-| | Load | Compute | Today, one after the other | **Overlapped** | Faster loading, not overlapped | Both |
-|---|---|---|---|---|---|---|
-| Image classification (80KB) | 3.51 | 1.95 | 5.46 | 3.51 (1.56x) | 2.95 (1.85x) | 1.95 (2.8x) |
-| Visual wake words (230KB) | 10.06 | 1.28 | 11.34 | 10.06 (1.13x) | 4.15 (2.7x) | 2.88 (3.9x) |
-| Anomaly detection (8 inputs per load) | 1.60 | 0.04 | 1.64 | 1.60 (1.03x) | 0.50 (3.3x) | 0.46 (3.6x) |
-| Keyword spotting | fits | 0.43 | 0.43 | 0.43 | 0.43 | 0.43 |
+**Loading, measured in the simulation of the whole Caravel chip** (`bench/caravel/run_caravel_test.sh load`, 40MHz):
 
-- **"Today" is 7 bus clocks per word** (measured, 40MHz, ideal master: 23MB/s): every write waits for a handshake to the core's clock and back. "Faster loading"
-  is 2 clocks per word, with a small FIFO between the clocks; simpler than overlapping, which needs loads while running and two sets of weights in memory.
-- **The source of the weights is slower than either.** If Caravel's core reads them from a flash with one data line at 40MHz, 5MB/s at best, loading takes
-  16, 46 and 7ms. Then neither change matters (overlapping: 1.12x, 1.03x, 1.01x). How fast it really is has not been measured.
-- Left out: visual wake words needs 54KB for one layer's input and output, more than the 48KB, so it would have to be split further.
+| Caravel's core copies from its flash to our memory | |
+|---|---|
+| Firmware as today | 149 clocks a word, **1.07MB/s** |
+| Flash clock at its fastest (20MHz, one register write) | 85 clocks, **1.88MB/s** |
+| No flash read at all, only writes | 15 clocks, 10.7MB/s |
+| (our bus interface with an ideal master) | 7 clocks, 23MB/s |
 
-So neither before it is known where the weights come from. A direct path from pins to the data memory would be the change that counts.
+Caravel's flash controller has one data line in hardware, so 2.5MB/s is its ceiling. A faster bus interface of ours would change nothing.
+
+**Computing, from measured layer shapes** (`bench/nets/`, every output checked), at 125MHz (typical, 1.80V, 25C):
+
+| Time per input, ms | Load (best firmware) | Compute | Gain from overlapping them |
+|---|---|---|---|
+| Image classification (80KB) | 42.6 | 5.54 | 1.13x |
+| Visual wake words (230KB) | 122 | 2.19 | 1.02x |
+| Anomaly detection (8 inputs per load) | 19.4 | 0.04 | 1.00x |
+
+- **Image classification uses 28% of the multipliers.** Its 3x3 layers have few channels, so the partial sums cost more memory accesses than the weights. A
+  pitch between input pixels (3 kernel columns in one operation) takes it to **2.94ms, 53%**. Tried on a copy of the RTL: 4 lines, +0.05% area, the same
+  slowest path (10.66ns, was 10.61ns), 3 seeds of 200 random tests pass, a planted fault is caught. Not in the design; keyword spotting not rerun with it.
+- **What the totals assume:** the core picks every other pixel at 3 cycles a word (not measured); the network's additions run as a 2-tap depthwise
+  operation, which differs from TensorFlow Lite by 1 in up to 1.2% of the outputs. Exact additions on the core would cost several times more.
+- **Memory:** image classification needs up to 48KB for data beside its 80KB of weights, visual wake words 54KB beside 230KB. Neither runs as it is.
+
+**Ways to get the weights in:**
+
+| | Image classification | Visual wake words | Cost |
+|---|---|---|---|
+| Caravel's flash, best firmware | 48ms | 125ms | none |
+| Own flash reader, 4 data lines at 33MHz (16.5MB/s) | 10.4ms; 7.8ms with the pitch | 16.1ms | small logic, 6 pins; not designed |
+| That, and loading while computing | 5.5ms; 4.9ms | 13.9ms | also control and memory for two sets |
+| Everything on the chip | 5.5ms; 2.9ms | too big: about 8.5mm2 of SRAM, of 10.3mm2 | image classification: 80KB more, +2.4mm2 |
+
+33MHz is the output limit Tiny Tapeout publishes for the same pad cell (sky130_ef_io__gpiov2_pad).
+
+**Energy says the same.** Reading image classification's weights from the flash takes about 0.6 to 3.5mJ at Caravel's speed (4 to 25mA at 3.3V: range of
+published figures for Winbond's 128Mbit parts, the datasheet's table was not reachable), against 0.5 to 0.7mJ for computing. Weights have to be on the chip for good energy;
+
+**Conclusion:** the chip is a keyword-spotting chip, where the weights fit and none of this applies. Don't build overlapped loading or a faster bus interface. The pitch is
+worth having in any next layout. An own flash reader or more SRAM only if a larger network becomes a goal, which is the user's decision.

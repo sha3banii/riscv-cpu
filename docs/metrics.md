@@ -402,3 +402,7 @@ Anomaly detection: **5,000 cycles per input** (8 at a time, all outputs equal to
 Area:           accelerator 0.673mm² synthesized, was 0.665mm² (+1.2%).
 Clock:          10.61ns before layout at 1.60V, 100C, was 10.58ns.
 Correctness:    12,114 operations in 4,800 tests, all right; variants with clock gates, FPGA and slow-path check; 7 planted faults caught.
+
+## Update: the other MLPerf Tiny networks, and loading from Caravel's flash — 2026-12-30
+Simulated, RTL after `r11`. Computing only, at 125MHz (typical, 1.80V, 25C): image classification 692,704 cycles, 5.54ms; visual wake words 273,688 cycles, 2.19ms (added up from measured layers, `bench/nets/run.sh` and `nets.py`).
+Loading over the whole Caravel chip at 40MHz: 1.07MB/s with today's firmware, 1.88MB/s at best (`bench/caravel/run_caravel_test.sh load`).
