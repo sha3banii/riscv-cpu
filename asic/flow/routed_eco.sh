@@ -11,6 +11,8 @@
 #   MOVES="<register>=<clock buffer> ..." earlier clock for registers with time before them;
 #                 the buffer must be further up the register's own clock branch
 #   FORCE="<cell>=<master> ..."  exchanges to make whatever they do for setup
+#   MOVEPASS=1    searches such moves itself, also of whole clock gates with their registers
+#   HOLDMIN=0.03  hold margin (fast corner) that a change must leave, ns
 #   PERIOD=13.0   clock period to aim for
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"; run=$(realpath "$1"); edits=$(realpath "$2")

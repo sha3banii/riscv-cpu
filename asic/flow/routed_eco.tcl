@@ -31,7 +31,7 @@ set t0 [now]; foreach mv [expr {[info exists ::env(FORCE)]?$::env(FORCE):""}] { 
 }
 set tns [total_negative_slack -max]; set hold0 [worst_slack -min]
 puts "ECO start wns [worst_slack -max] tns $tns hold $hold0"
-set HM 0.03
+set HM [expr {[info exists ::env(HOLDMIN)]?$::env(HOLDMIN):0.03}]
 proc hold_through {cell} {
   set out [get_pins -of_objects $cell -filter "direction==output"]
   set p [lindex [find_timing_paths -path_delay min -through $out] 0]
@@ -64,6 +64,40 @@ proc clkpass {} {
     replace_cell $c $bm; set tns $bt; puts "KEEP clkswap [get_full_name $c] $bm - $m tns [format %.2f $bt] wns [format %.3f [worst_slack -max]] t [expr {[now]-$t0}]"; flush stdout
   }
 }
+# Earlier clock for whatever starts the slowest paths: the register itself, or if a clock
+# gate drives it, that gate with all its registers (nothing ever moves across a gate, so
+# the function stays). One buffer up; kept if the violations fall by 0.3ns in sum (each
+# move routes clock wires again, which this can't see) and hold stays over HM.
+proc driver {pin} { foreach q [get_pins -of_objects [get_nets -of_objects $pin]] { if {[get_property $q direction] eq "output"} {return $q} }; return "" }
+proc movepass {} {
+  global tns hold0 HM t0
+  array set tried {}; set floor [expr {min($hold0,$HM)}]; set more 1
+  while {$more} {
+    set more 0
+    set starts {} ;# names first: an edit makes the path objects invalid
+    foreach p [find_timing_paths -path_delay max -group_path_count 400 -unique_paths_to_endpoint -slack_max 0] {
+      set n [get_full_name [get_property $p startpoint]]; set r [string range $n 0 [string last / $n]-1]
+      if {[lsearch -exact $starts $r]<0} {lappend starts $r} }
+    foreach r $starts {
+      set c [get_pins -quiet [string map {\\ \\\\ \[ \\\[ \] \\\]} $r]/CLK]; if {$c eq ""} continue
+      set d [driver $c]; if {$d eq ""} continue
+      set i [get_cells -of_objects $d]
+      if {[regexp {__dlclkp} [get_property $i ref_name]]} { set r [get_full_name $i]; set c [get_pins [string map {\\ \\\\ \[ \\\[ \] \\\]} $r]/CLK]; set d [driver $c]; if {$d eq ""} continue; set i [get_cells -of_objects $d] }
+      if {[info exists tried($r)]} continue
+      set tried($r) 1; set more 1
+      if {![regexp {__(clk)?buf_} [get_property $i ref_name]]} continue
+      set a [get_pins [string map {\[ \\\[ \] \\\]} [get_full_name $i]]/A]; set u [driver $a]; if {$u eq ""} continue
+      set ui [get_cells -of_objects $u]; if {![regexp {__(clk)?buf_} [get_property $ui ref_name]]} continue
+      set on [get_nets -of_objects $c]; set nn [get_nets -of_objects $u]
+      disconnect_pin $on $c; connect_pin $nn $c
+      set t [total_negative_slack -max]; set h [worst_slack -min]
+      if {$t > $tns+0.3 && $h >= $floor} { set tns $t; if {$h<$hold0} {set hold0 $h}
+        puts "MOVE [string map {\\ {}} $r] [get_full_name $ui] tns [format %.2f $t] wns [format %.3f [worst_slack -max]] hold [format %.3f $h] t [expr {[clock seconds]-$t0}]"; flush stdout
+      } else { puts "no move $r tns [format %.2f $t] hold [format %.3f $h]"; disconnect_pin $nn $c; connect_pin $on $c }
+    }
+  }
+}
+if {[info exists ::env(MOVEPASS)]} { movepass; puts "movepass t [expr {[now]-$t0}]" }
 if {[info exists ::env(CLKPASS)]} { puts "delay cells [llength [get_cells clktree_*]]"; clkpass; puts "clkpass t [expr {[now]-$t0}]" }
 set round 0
 while {[now]-$t0 < $::env(SECS)} {
