@@ -382,3 +382,15 @@ Before layout. The predictor's lookup was the slowest path of the first layout a
 Keyword spotting: **53,153 cycles per inference** (mean of 60 inputs, 0 of 720 outputs wrong), was 53,134.
 CoreMark/MHz:   **2.44** (409,105 cycles), was 2.45.
 Correctness:    riscv-arch-test 47 of 52 in both configurations (as before); 60 random programs with the same writes as the previous core, 20 of them as FPGA; 8 with sleep and the real clock gates; keyword spotting over Wishbone, 0 wrong.
+
+## Milestone: final full-chip layout — 2026-12-30
+Layout:         asic/caravel_wrapper runs/r11: RV32IM core, 16KB instruction + 48KB data memory (16 x CF_SRAM_1024x32) and the 64-multiplier accelerator in Caravel's user area.
+Keyword spotting: **53,153 cycles per inference** (mean of 60 inputs, 0 of 720 outputs wrong), was 82,564 in the layout before (y3). 0.74ms at 72.0MHz, 0.43ms at 125MHz.
+CoreMark/MHz:   2.44 (409,105 cycles, -O2).
+Clock (ASIC):   125MHz typical (TT, 1.80V, 25C: the SRAM's limit). Slow corner at 1.60V: **72.0MHz at -40C, 83.5MHz at 100C** (y3: 71.7 and 82.2), with 5% on-chip variation.
+Energy:         **83.5µJ per inference** (typical, 1.80V, final wires and simulated activity), was 96µJ; 110mW at 71.5MHz. 0.063 TOPS/W for the whole chip on this network.
+Idle power:     **0.55mW** at 100MHz with the core stopped, was 31.0mW.
+Area:           logic 1.19mm² (was 1.12mm²), SRAMs 1.90mm². Speed per area at the same clock 1.52x of y3's.
+Correctness:    keyword spotting bit-exact on the final gates (3 power-up states; two altered netlists fail) and in a simulation of the whole Caravel chip (one input, 58,967 cycles); core and accelerator as in the two updates above.
+Signoff:        LVS (fast_lvs), route DRC, antenna 0; hold met (+0.024ns) and 0 slew/load violations at SS (-40C, 100C), TT, FF; KLayout device layers 0; Magic 132 reports, all inside the vendor's SRAMs; supply drop 32mV on each rail at 185mW. ChipFoundry's precheck, run locally: 15 of 15 required checks pass (its optional Magic DRC skipped; Magic run separately, above).
+Notes:          docs/nn_accel.md ("Final layout"); docs/handoff_layout_flow.md items 24-28; design-notes.md 2026-12-30.

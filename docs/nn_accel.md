@@ -5,15 +5,52 @@ memory's port: RTL, simulation, and sky130 layouts of the accelerator alone and
 of the whole user area with it (80KB SRAM), first with core `c9`, then with a
 faster core that sleeps while the accelerator works (**`j3`**).
 
-**The RTL has moved on since the last layout:** the same 64 multipliers now take 36% fewer cycles
-(the next two sections). No layout of that version yet.
+**The final layout is the next section** (`r11`, 2026-12-30): 64 multipliers, 53,153 cycles and 83.5µJ per
+inference. The sections after it are the steps on the way, newest first. "Result" and the later layout and
+power sections are about the 16-multiplier version.
 
-**The laid-out version has 64 multipliers and a 64-bit memory connection** (2026-12-27), and since
-2026-12-28 a complete layout (**`y3`**, below): 3 times faster than `j3` on slightly less
-area, with 38% less energy per inference. "Result" and the later layout and power sections are about
-the 16-multiplier version.
+## Final layout (`r11`, 2026-12-30)
 
-## Fewer pauses, and depthwise by sliding (2026-12-29; no layout yet)
+From the routed design with its extracted wires; the same rules for both layouts (5% variation allowance, 0.25ns
+clock uncertainty, OpenSTA 3.2, `asic/flow/signoff_sta.sh`).
+
+| | `y3` (2026-12-28) | **`r11`** | |
+|---|---|---|---|
+| Cycles per inference, mean of 60 inputs | 82,564 | **53,153** | 1.55x fewer |
+| Shortest cycle, slow, 1.60V, -40C | 13.95ns | **13.89ns (72.0MHz)** | |
+| Shortest cycle, slow, 1.60V, 100C | 12.16ns | **11.98ns (83.5MHz)** | |
+| Shortest cycle, typical, 1.80V, 25C | under 8.0ns | **under 8.0ns: 125MHz, the SRAM's limit** | |
+| Hold, worst of the four corners | +0.016ns | **+0.024ns** | |
+| Logic area (without fill and taps) | 1.12mm² | **1.19mm²** | 6% more |
+| SRAMs | 1.90mm² | **1.90mm²** | |
+| **Speed per area**, logic and SRAMs, same clock | 1 | **1.52** | |
+| **Energy per inference**, typical, 1.80V | 96µJ | **83.5µJ** | 13% less |
+| Time per inference at -40C, 1.60V | 1.15ms | **0.74ms** | |
+| Power while computing at 71.5MHz | 80mW | 110mW | |
+| Idle power, core stopped, 100MHz supplied | 31.0mW | **0.55mW** | |
+
+- The energy is of one simulated inference, 54,185 cycles with its start and end. Data path logic 42%, SRAMs 27%,
+  registers 18%, clock 14%.
+- **The logic grew,** although it was estimated smaller than the version before it: 0.89mm² synthesized, 1.19mm² with the clock tree,
+  buffers and diodes. Layout also takes back part of the energy estimate (52.7µJ).
+- The edits after the first routing are `asic/caravel_wrapper/routed_edits_accel_1.txt` to `_6.txt`
+  (`docs/handoff_layout_flow.md`, items 21 and 24 to 27).
+
+| Check | Result |
+|---|---|
+| Final netlist runs keyword spotting, 3 random power-up states, 4 inferences each | 0 wrong, 225,179 cycles as in RTL |
+| The same with one altered gate, twice | both fail, as they must |
+| Slew and load limits, 4 corners | 0 violations |
+| Routing, antennas | 0 violations |
+| Layout against netlist (`fast_lvs.py`) | match: 461,040 cells, 103,874 nets |
+| SRAM supply contacts on the real GDS | 5,040 checked, 0 findings (1,104 with planted errors) |
+| KLayout, device layers | 0 violations |
+| Magic, all rules | 132 `nwell.5a`, all inside the vendor's SRAMs, 0 outside |
+| Supply drop, four supply points on the ring, 185mW | 32mV on each rail |
+| ChipFoundry's precheck, run locally, nothing submitted | all 15 required checks pass, its own LVS included; its optional Magic DRC was skipped (Magic run separately, above) |
+| Keyword spotting in the whole Caravel chip (RTL) | 0 wrong, 58,967 cycles for one input, as on the design alone |
+
+## Fewer pauses, and depthwise by sliding (2026-12-29)
 
 Two changes to when the same multipliers get their data. Kept because speed per area went up and energy per
 inference did not.
@@ -100,7 +137,7 @@ passes with the gate. Keyword spotting hung there, because of the simulation, no
 
 Caravel's own circuits and the pads are not in any of these figures, and leakage grows with temperature.
 
-## Using the multipliers better (2026-12-28, after `y3`; no layout yet)
+## Using the multipliers better (2026-12-28, after `y3`)
 
 The 64 multipliers of `y3` do work in half of the cycles. Counted in simulation, 2,619,968
 multiplications in one inference are 40,937 cycles of all 64; it takes 82,564. Where the accelerator's
@@ -148,7 +185,7 @@ Cycles per inference after each step (mean of the same two inputs), nothing wron
   The core and the accelerator share one clock and neither waits for anything else, so this margin is
   the same on the chip.
 
-## Layout with 64 multipliers (`y3`, final)
+## Earlier layout with 64 multipliers (`y3`)
 
 Everything from the routed design with its extracted wires. Both layouts timed by the same rules:
 5% variation allowance, 0.25ns clock uncertainty, OpenSTA 3.2 (`asic/flow/signoff_sta.sh`).
@@ -172,7 +209,7 @@ Everything from the routed design with its extracted wires. Both layouts timed b
   start and end; 1,125pJ per cycle. Data path logic 39%, SRAMs 25%, registers 19%, clock 17%.
 - `j3` passes hold under the rules it was signed off with (no variation allowance, not at -40C).
 - 13.95ns at -40C needed three rounds of edits on the routed layout
-  (`docs/handoff_layout_flow.md`, item 21; the edits are `asic/caravel_wrapper/routed_edits_accel_*.txt`).
+  (`docs/handoff_layout_flow.md`, item 21; the edits are in commit 26fe420, `asic/caravel_wrapper/routed_edits_accel_*.txt`).
   The first routing gave 14.37ns.
 
 Checks on the final layout:

@@ -18,8 +18,8 @@ energy: keyword spotting from the MLPerf Tiny benchmark.
 - **System:** loaded, started and read over Caravel's Wishbone bus. The clock
   to the core, accelerator and memory stops when idle.
 
-**Status:** the design is complete and verified in simulation. The full chip
-layout is in progress. Nothing has been submitted for manufacturing.
+**Status:** the design, its verification and the full chip layout are complete.
+Nothing has been submitted for manufacturing.
 
 Claude (Anthropic's AI model) does the design, verification and layout. The
 project owner sets the goals and decides on scope.
@@ -60,8 +60,14 @@ More detail: [layout flow](docs/handoff_layout_flow.md),
 |---|---|
 | Cycles per inference | **53,153** |
 | Multipliers at work | **77%** |
-| Area, before layout | 0.93mm² logic + 1.90mm² SRAM |
-| Clock speed, energy, idle power | pending the finished layout |
+| Energy per inference | **83.5µJ** (typical, 1.80V, 25C) |
+| Clock speed, typical | 125MHz (1.80V, 25C), 0.43ms per inference |
+| Clock speed, slowest corner | 72MHz (1.60V, -40C), 0.74ms per inference |
+| Idle power, clock stopped | 0.55mW (typical, 100MHz supplied) |
+| Area | 1.19mm² logic + 1.90mm² SRAM |
+
+Clock, energy, power and area are of the finished layout with its extracted wires. The
+125MHz is the SRAM's own limit.
 
 **Core:** 2.44 CoreMark/MHz (RV32IM, -O2). For comparison, VexRiscv publishes
 2.30 to 2.57 for its full RV32IM versions. Compilers and settings may differ.

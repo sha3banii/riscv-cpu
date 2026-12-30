@@ -4745,3 +4745,13 @@ the predictor's lookup in the fetch cycle: tag compare, next PC, then up to 2mm 
 cycle earlier, with the address that follows unless fetch jumps, and its answer is a register. The price is that the first
 instruction after a predicted jump is not predicted at fetch: CoreMark 407,603 -> 409,105 cycles (2.45 -> 2.44/MHz), random programs +0.7%.
 The other half of the problem was the floorplan (docs/handoff_layout_flow.md, item 17).
+
+## 2026-12-30 — The final layout
+
+`r11` replaces `y3`. Figures and checks: docs/nn_accel.md, "Final layout"; how it was made: docs/handoff_layout_flow.md, items 24 to 28.
+
+- **What it brought:** 1.55x fewer cycles, 13% less energy per inference, idle power from 31.0 to 0.55mW. The clock is only 1% faster
+  than `y3`'s, and the logic is 6% larger, not smaller as estimated before layout. Speed per area is 1.52x.
+- **What limits the clock now:** the adders of the accelerator's multipliers, and the address path to the data memory, both real logic. A faster
+  slow corner needs another pipeline stage, not more layout work.
+- **Accepted as final** at 13.89ns: the best round of edits had 13.84ns, with slow edges left, so more rounds promised under 1%.

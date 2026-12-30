@@ -162,6 +162,8 @@ design alone. That run is marked FAIL in its own log: it had started with the ol
 result words after the first two (uninitialised memory). Its printed result was checked by hand; it was not run again.
 **Again on 2026-12-29 with the faster accelerator and the clock switch: PASS, one input, 0 outputs wrong, 58,945 cycles**, again as on our
 design alone (`docs/nn_accel.md`, "Idle power", on a hang in the simulation before that). `soc_smoke` passes too.
+**2026-12-30, on the design of the final layout (RTL): PASS, one input, 0 outputs wrong, 58,967 cycles**, as on our design alone;
+`soc_smoke` passes.
 RTL, no delays, with the accelerator's and the core's adders and multipliers in plain form (`NN_FAST_SIM`); the unit test
 compares both forms of the accelerator with the same model. Without that, Icarus Verilog evaluates the prefix trees path by path and one
 clock cycle takes minutes: the first run seemed to hang for two hours. It is the simulator, not a loop in the
