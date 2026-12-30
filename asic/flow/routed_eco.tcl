@@ -37,6 +37,11 @@ proc hold_through {cell} {
   set p [lindex [find_timing_paths -path_delay min -through $out] 0]
   if {$p eq "NULL" || $p eq ""} {return 9}; return [get_property $p slack]
 }
+# slowest edge at the outputs: no exchange may push it over the limit
+proc out_slew {cell} {
+  set s 0; foreach p [get_pins -of_objects $cell -filter "direction==output"] { foreach k {slew_max_rise slew_max_fall} { set v [get_property $p $k]; if {[string is double -strict $v] && $v>$s} {set s $v} } }
+  return $s
+}
 proc cands {m w} {
   global width
   if {[regexp {__(dlygate|dlymetal|clkdlybuf|buf_|clkbuf_)} $m]} { set l {buf_1 buf_2 buf_4 buf_6 buf_8 buf_12 buf_16 clkbuf_4 clkbuf_8}
@@ -83,11 +88,11 @@ while {[now]-$t0 < $::env(SECS)} {
     set cell [get_cells [string map {\\ \\\\ \[ \\\[ \] \\\]} $n]]
     if {$cell eq ""} { set cell [get_cells $n] }
     if {$cell eq ""} {puts "no cell $n"; continue}
-    set bt $tns; set bm ""
+    set bt $tns; set bm ""; set sl [expr {max(1.4,[out_slew $cell])}]
     foreach c [cands $m [expr {$w+$lf+$rf}]] {
       if {[catch {replace_cell $cell $c}]} continue
       set t [total_negative_slack -max]
-      if {$t > $bt + 0.02 && [worst_slack -min] >= $hold0-0.0005 && [hold_through $cell] >= $HM} { set bt $t; set bm $c }
+      if {$t > $bt + 0.02 && [worst_slack -min] >= $hold0-0.0005 && [hold_through $cell] >= $HM && [out_slew $cell] <= $sl} { set bt $t; set bm $c }
     }
     if {$bm eq ""} { replace_cell $cell $m; continue }
     replace_cell $cell $bm
@@ -102,7 +107,7 @@ while {[now]-$t0 < $::env(SECS)} {
   }
   if {$gain && $round%5==0} { array unset dead }
 }
-report_checks -path_delay max -fields {slew cap fanout}
+report_checks -path_delay max -fields {slew cap fanout} -group_path_count 300 -unique_paths_to_endpoint -slack_max 0
 puts LIMITS
 report_check_types -max_slew -max_cap -violators
 report_checks -path_delay min -fields {slew cap fanout}

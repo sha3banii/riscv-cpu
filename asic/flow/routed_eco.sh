@@ -35,7 +35,7 @@ docker run --rm -v "$w":/w "${OPENLANE_IMAGE:-ghcr.io/efabless/openlane2:2.3.10}
 ROOT=$root WORK=$w SDC=$root/asic/caravel_wrapper/user_project_wrapper.sdc SECS=${3:-600} PERIOD=${PERIOD:-13.0} CLKPASS=1 \
     "$STA" -exit "$root/asic/flow/routed_eco.tcl" > "$w/eco.log" 2>&1 || true
 grep -v '^Warning' "$w/eco.log" > "${edits%.txt}.log"
-grep '^ECO' "$w/eco.log"; grep -q '^ECO end' "$w/eco.log" || { tail -5 "$w/eco.log"; exit 1; }
+grep '^ECO' "$w/eco.log" || true; grep -q '^ECO end' "$w/eco.log" || { tail -5 "$w/eco.log"; exit 1; }
 python3 - "$w" "$edits" <<'P'
 import sys
 w, out = sys.argv[1:]; d = {}; short = lambda m: m.replace("sky130_fd_sc_hd__", "")
