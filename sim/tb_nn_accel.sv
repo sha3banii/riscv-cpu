@@ -99,7 +99,10 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
   endfunction
 
   bit big;                               // at most one such operation per test
-  int errors = 0, nroll = 0, nops = 0, ntie = 0, prev_out, prev_len;
+  int errors = 0, nroll = 0, nops = 0, ntie = 0, nps [4] = '{default: 0}, prev_out, prev_len;
+  int prev_ps, prev_pskey;               // sums saved by the operation before, and their shape
+  logic        fresh [16384];            // sums that no operation saved: the memory starts with them
+  logic [31:0] any [16384];              // bits that may be anything: saved sums of rows without a pixel
 
   // Write one random operation: its descriptor at d, data, and, on the model's
   // image, its result (the image before that is what goes into the memory, so
@@ -107,7 +110,9 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
   int res_a [$], res_v [$];
   task automatic make_op(int d, bit last);
     bit dw, single, rew, pad;
-    int k, ncg, oc, npx, yzp, in, st, pr, out, opitch, ipitch, irow, w, h, nx, ny, kw, kh, sz, p, e, m, b, acc, q, sp, orow;
+    int k, ncg, oc, npx, yzp, in, st, pr, out, opitch, ipitch, irow, w, h, nx, ny, kw, kh, sz, p, e, m, b, acc, q, sp, orow, ps, sa;
+    bit psl, pss;
+    psl = 0; pss = 0; ps = 0;
     dw = rnd(0, 1) == 1; single = rnd(0, 3) == 0; rew = 0; pad = 0;
     yzp = rnd(0, 2) == 0 ? -128 : rnd(-128, 127);
     ncg = rnd(1, dw ? 3 : 5); oc = 8*ncg;
@@ -135,16 +140,30 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
       ipitch = oc + 8*rnd(0, 2); irow = w*ipitch + 8*rnd(0, 2);
       in = (prev_len >= h*irow && rnd(0, 1) == 1) ? prev_out : alloc(h*irow);
     end
+    // Saved sums: load, save, both (often what the operation before saved).
+    if (!dw && k >= 4 && brk < 30000 && (rnd(0, 1) == 1 || (prev_pskey >= 0 && rnd(0, 3) != 0))) begin
+      if (prev_pskey >= 0 && rnd(0, 3) != 0) begin
+        psl = 1; pss = rnd(0, 1) == 1; ps = prev_ps;
+        npx = prev_pskey / 1000; ncg = prev_pskey % 1000; oc = 8*ncg;
+        in = alloc(npx*k*4);
+      end else begin
+        {psl, pss} = 2'(rnd(1, 3));
+        ps = alloc((npx + 7)/8*24*oc);
+        if (psl) for (int i = 0; i < (npx + 7)/8*6*oc; i++) fresh[ps/4 + i] = 1;
+      end
+    end
+    nps[{pss, psl}]++;
+    prev_pskey = pss ? npx*1000 + ncg : -1; prev_ps = ps;
     opitch = oc + 8*rnd(0, 2);
     st = alloc(dw ? (rew ? 1 : ncg)*k*8 : oc*k*4);
     pr = alloc(dw && rew ? 64 : oc*8);
     orow = nx*opitch + 8*rnd(0, 2);     // depthwise: output rows may have gaps
     out = alloc(dw ? ny*orow : npx*opitch);
-    img[d/4]   = {8'($urandom), 8'(yzp), 8'(ncg - 1), 4'(k - 1), rew, last, single, dw};
+    img[d/4]   = {6'($urandom), pss, psl, 8'(yzp), 8'(ncg - 1), 4'(k - 1), rew, last, single, dw};
     img[d/4+1] = {16'($urandom), 16'(in)};      // upper halves are ignored
     img[d/4+2] = {16'($urandom), 16'(st)};
     img[d/4+3] = {16'($urandom), 16'(out)};
-    img[d/4+4] = {16'(irow), 16'(ipitch)};
+    img[d/4+4] = {16'(irow), 16'(dw ? ipitch : ps)};
     img[d/4+5] = {16'(opitch), dw ? 16'(orow) : 16'(npx)};
     img[d/4+6] = {8'(ny - 1), 8'(nx - 1), 8'(h - 1), 8'(w - 1)};
     img[d/4+7] = {pad, 7'(kh - 1), 8'(kw - 1), 16'(pr)};
@@ -178,12 +197,21 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
       end
       sp = pr + (dw && rew ? c%8 : c)*8;
       b = int'(signed'(img[sp/4][23:0])); e = int'(img[sp/4][27:24]); m = int'(img[sp/4+1]);
-      acc += b;
+      sa = ps + (p/8)*24*oc + 24*c + 3*(p%8);
+      if (psl) acc += int'(signed'({8'(rb(sa + 2)), 8'(rb(sa + 1)), 8'(rb(sa))}));
+      else     acc += b;
+      acc = int'(signed'(24'(acc)));
+      if (pss) begin
+        for (int i = 0; i < 3; i++) begin res_a.push_back(sa + i); res_v.push_back(acc >>> (8*i)); end
+        if (p == npx - 1) for (int i = 3; i < 3*(8 - p%8); i++) for (int j = 0; j < oc; j++)
+          any[(sa + i - 24*(c - j)) >> 2][8*((sa + i) & 3) +: 8] = 8'hFF;
+        continue;
+      end
       q = requant(acc, m, e, single, yzp);
       if (!single && e != 0 && (srdhm(acc, m) & ((1 << e) - 1)) == (1 << (e-1))) ntie++;
       res_a.push_back(dw ? out + (p/nx)*orow + (p%nx)*opitch + c : out + p*opitch + c); res_v.push_back(q);
     end
-    prev_out = out; prev_len = dw ? ny*orow : npx*opitch;
+    prev_out = out; prev_len = dw ? ny*orow : pss ? 0 : npx*opitch;
     nops++;
   endtask
 
@@ -222,10 +250,12 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
     repeat (3) @(posedge clk);
     #1 rst_n = 1;
     for (int t = 0; t < NTESTS && errors < 10; t++) begin
-      logic [31:0] start_img [16384];
+      logic [31:0] start_img [16384], orig [16384];
       for (int i = 0; i < 16384; i++) img[i] = $urandom;
+      for (int i = 0; i < 16384; i++) begin any[i] = 0; fresh[i] = 0; end
+      prev_pskey = -1;
       brk = 256; prev_len = 0; big = 0; nd = rnd(1, 4); d = 8*rnd(0, 8);
-      start_img = img;
+      start_img = img; orig = img;
       res_a.delete(); res_v.delete();
       // Build ops one at a time; results go into the model image as they are
       // made, while start_img gets everything except the results.
@@ -236,7 +266,8 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
         for (int i = 0; i < res_a.size(); i++) wb(res_a[i], res_v[i]);
         // The memory starts with garbage where results belong.
         for (int i = 0; i < res_a.size(); i++)
-          start_img[res_a[i] >> 2][8*(res_a[i] & 3) +: 8] = 8'($urandom);
+          start_img[res_a[i] >> 2][8*(res_a[i] & 3) +: 8] =
+              fresh[res_a[i] >> 2] ? orig[res_a[i] >> 2][8*(res_a[i] & 3) +: 8] : 8'($urandom);
       end
       for (int i = 0; i < CORE_WORDS; i++) begin
         start_img[CORE_LO/4 + i] = $urandom; cshadow[i] = start_img[CORE_LO/4 + i];
@@ -271,7 +302,7 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
         model[16'hFFBC/4] = 32'b0;
         for (int i = 0; i < CORE_WORDS; i++) model[CORE_LO/4 + i] = cshadow[i];
         for (int i = 0; i < 16384; i++)
-          if (got[i] !== model[i]) begin
+          if ((got[i] & ~any[i]) !== (model[i] & ~any[i])) begin
             errors++;
             if (errors < 12) $display("FAIL test %0d word %h: %h, want %h", t, 4*i, got[i], model[i]);
           end
@@ -279,6 +310,7 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
       if (brk > CORE_LO) begin errors++; $display("TB: test %0d used too much memory", t); end
     end
     $display("%0d operations (%0d roll), %0d core loads checked, %0d rounding ties", nops, nroll, cload, ntie);
+    $display("saved sums: %0d loads, %0d saves, %0d both", nps[1], nps[2], nps[3]);
     if (errors == 0) $display("ALL TESTS PASSED"); else $display("%0d ERROR(S)", errors);
     $finish;
   end

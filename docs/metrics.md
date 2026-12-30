@@ -394,3 +394,11 @@ Area:           logic 1.19mm² (was 1.12mm²), SRAMs 1.90mm². Speed per area at
 Correctness:    keyword spotting bit-exact on the final gates (3 power-up states; two altered netlists fail) and in a simulation of the whole Caravel chip (one input, 58,967 cycles); core and accelerator as in the two updates above.
 Signoff:        LVS (fast_lvs), route DRC, antenna 0; hold met (+0.024ns) and 0 slew/load violations at SS (-40C, 100C), TT, FF; KLayout device layers 0; Magic 132 reports, all inside the vendor's SRAMs; supply drop 32mV on each rail at 185mW. ChipFoundry's precheck, run locally: 15 of 15 required checks pass (its optional Magic DRC skipped; Magic run separately, above).
 Notes:          docs/nn_accel.md ("Final layout"); docs/handoff_layout_flow.md items 24-28; design-notes.md 2026-12-30.
+
+## Update: partial sums in the accelerator — 2026-12-30
+In the RTL after `r11`, not in a layout. Rows of more than 64 inputs run on the accelerator (docs/nn_accel.md, "Partial sums").
+Keyword spotting: 53,153 cycles per inference (mean of 60 inputs, 0 of 720 outputs wrong), unchanged. Energy before layout, typical, 1.80V, without glitches: not measured yet, was 52.7µJ.
+Anomaly detection: **5,000 cycles per input** (8 at a time, all outputs equal to TensorFlow Lite's), was 1,502,000 on the core. Loading weights over a 40MHz bus: 1.6ms per input.
+Area:           accelerator 0.673mm² synthesized, was 0.665mm² (+1.2%).
+Clock:          10.61ns before layout at 1.60V, 100C, was 10.58ns.
+Correctness:    5,289 operations, all right (the script's full run of 4,800 tests was still going when this was written); variants with clock gates, FPGA and slow-path check; 7 planted faults caught.

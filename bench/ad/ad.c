@@ -2,6 +2,15 @@
 #include <stdint.h>
 struct step { uint32_t ni, no; const int32_t *p; const int8_t *x; int8_t *y; int32_t m; uint32_t s; int32_t zp; };
 #define DMEM 0x80000u
+#ifdef ACCEL     // the host has loaded a list of descriptors at 0xB400 (ad_accel.py)
+int main(void) {
+    volatile uint32_t *bell = (volatile uint32_t *)(DMEM + 0xFFBCu);
+    *bell = 0xACCEB400u;
+    while (*bell) asm volatile("wfi");
+    *(volatile uint32_t *)0xFFF8 = 0xC001C0DE;
+    for (;;) asm volatile("wfi");
+}
+#else
 // 8 products per pass, scheduled for this pipeline (as kws_bench.c's dot). n is a multiple of 8.
 static inline int32_t dot(const int8_t *a, const int8_t *b, int n, int32_t acc) {
     const int8_t *e = a + n;
@@ -32,3 +41,4 @@ int main(void) {
     *(volatile uint32_t *)0xFFF8 = 0xC001C0DE;
     for (;;) asm volatile("wfi");
 }
+#endif

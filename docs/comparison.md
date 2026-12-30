@@ -36,25 +36,46 @@ reference network's operation count. Theirs include their system's overheads, su
 - **Scaling is rough:** the factors come from Intel's processes at their usual voltages, not from sky130 at 1.8V, and the
   SRAM scales less than logic. The original paper (Stillmaker and Baas) was not reachable to cross-check.
 
+## Against NVIDIA's open accelerator with as many multipliers (NVDLA `nv_small`)
+
+Built here from NVIDIA's RTL, on the same sky130 library with the same recipe (`asic/power/synth.sh`), so no scaling between processes. Before
+layout. One of its own convolution tests gives NVIDIA's published checksum, and the layers below give the right outputs.
+
+| | Ours | NVDLA small |
+|---|---|---|
+| Multipliers | 64 | 64 |
+| Logic, without memories | **0.665mm²** | **3.10mm²**, 2.70mm² without its pooling unit (normalization unit left out of both) |
+| Memory of its own | 0.5KB, in the logic above | 139KB, most of it a 128KB buffer |
+| Pointwise layer, 25x5x64 to 64 (8,000 cycles at full use) | 94% in use | 12,843 cycles alone, 12,326 queued: 65% |
+| Depthwise layer, 3x3x64 (1,125 cycles at full use) | 2,205 cycles | about 11,300: 8 operations of 1,415 |
+| Its own test, 3x3, 128 to 32 channels | not run | 94% in use |
+| **Keyword spotting** | **53,153 cycles** | about 106,000 (sum of layers) |
+
+- **Why it is slower on this network:** it finishes one output value per cycle (its specification), and in practice 0.7. Keyword spotting has many
+  outputs per multiplication. It also has no depthwise mode: 8 channels go through as an ordinary convolution, 1 of 8 weights not zero.
+- **It is a more general design:** larger kernels, look-up tables, its own memory traffic. That is part of its size.
+- **Estimated:** the first convolution counts as limited by the output stage; pooling is left out; the memory delivers 8 bytes per cycle.
+- **Energy: only a lower bound.** 93% of what the gates show is registers and clock, because Yosys does not add the clock gates that NVDLA's flow
+  gets from its synthesis tool. Leaving **all** of that out, its logic takes 16µJ per inference and its buffer 45µJ (at our SRAM's energy per
+  bit): **about 60µJ, against 52.7µJ for our whole chip** at the same stage, core included.
+- **Speed is not compared:** NVDLA is written for a synthesis tool that moves registers, which ours does not.
+
 ## A second MLPerf Tiny network: anomaly detection
 
-`bench/ad/run.sh` runs the reference network (`ad01_int8.tflite`: ten fully connected layers, 264,192 multiplications) on the
-whole user design in simulation, driven over Wishbone. All 1,280 output bytes of two inputs equal TensorFlow Lite's. **The accelerator does not
-help with it; the core does the work:**
+The reference network (`ad01_int8.tflite`): ten fully connected layers, 264,192 multiplications, 128 or 640 inputs per output. `bench/ad/run.sh` runs it on
+the whole user design in simulation, driven over Wishbone. Every output equals TensorFlow Lite's.
 
-| Per input window | |
-|---|---|
-| Core cycles | **1,502,000**, 5.7 per multiplication: 12.0ms at 125MHz, 20.9ms at 72MHz |
-| Loading weights | 272,672 bytes in 7 pieces: 11.9ms on an ideal 40MHz Wishbone master (Caravel's own core would be slower) |
+| | Core alone (`r11`'s layout can do this) | **Accelerator with saved sums** (RTL after `r11`) |
+|---|---|---|
+| Inputs at a time | 1 | 8 |
+| **Core cycles per input** | 1,502,000 | **5,000** |
+| Multipliers at work | | 83% |
+| Time per input at 125MHz (typical) | 12.0ms | 0.04ms |
+| Loading weights, on an ideal 40MHz Wishbone master | 272,672 bytes per input, 11.9ms | 292,096 bytes per 8 inputs, 1.6ms per input |
 
-Two limits of the design cause this:
-- **A row of at most 64 inputs.** The accelerator loads a bias at the start of every row and rounds to 8 bits at its end, so a longer row can't be
-  split without changing the results. These layers have 128 and 640 inputs (one has 8).
-- **48KB of data memory.** The network has about 270KB of weights and biases, so it has to be loaded in pieces for every input, or for every batch.
-
-Lifting the first would take little: a longer row counter and a place for the longer rows' inputs. The 24-bit sums are enough (22 bits in the worst case for this
-network). One input at a time would then use one of the eight rows, at least 33,000 cycles, and eight windows together all of them, at least 4,100 each. The second needs more SRAM
-or another network. So the chip suits small convolutional networks like the keyword-spotting one, not large fully connected ones.
+- `r11`'s accelerator takes rows of at most 64 inputs. Saving and loading partial sums lifts that (docs/nn_accel.md).
+- **Loading is what limits it now.** The network's 270KB do not fit into 48KB, so its weights come in 9 pieces for every 8 inputs, 40 times as long as
+  the computing. A larger batch would share them further but needs memory for its data. Caravel's own core would load slower than the ideal master.
 
 ## Chips built only for keyword spotting
 

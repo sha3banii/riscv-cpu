@@ -38,8 +38,10 @@
 //      [7:4] K-1: words per row, K even (matmul), or kernel positions
 //      (depthwise), K >= 2
 //      [15:8] output channels/8 - 1   [23:16] output zero point (signed)
+//      [24] start from saved sums  [25] save the sums instead of finishing (matmul, K >= 4)
 //   1  input address     2  stream address     3  output address
 //   4  [15:0] bytes per input pixel, [31:16] per input row   (depthwise)
+//      [15:0] address of the sums (matmul with [24] or [25])
 //   5  [15:0] output pixels (matmul) or bytes per output row (depthwise),
 //      [31:16] bytes per output pixel
 //   6  [7:0] input width-1, [15:8] input height-1,
@@ -53,6 +55,11 @@
 // K beats of 8 weights (one per channel), one beat per kernel position.
 // Fastest with the weights, the inputs and the outputs of a layer in different pairs of
 // banks, and its parameters not with its weights; the results never depend on it.
+//
+// Rows of more than 64 bytes (matmul) take several descriptors, one per 64 bytes: the first starts from the
+// bias and saves its sums, the ones between load and save, the last loads and writes the outputs. The sums
+// are 24 bits, 8 rows (3 beats) per channel, channels in order, then the next 8 pixels; loading and
+// saving may use the same place. With 8 pixels per descriptor 64 channels take 1.5KB. Not with "roll".
 //
 // Depthwise: at most 4 kernel rows, or at most 4 output rows (pooling to one). Shapes must be consistent: the last output pixel's kernel ends at
 // (or, padded, one past) the last input column and row.
@@ -127,6 +134,8 @@ module nn_accel #(
   logic [15:0] c_ipitch, c_irow, c_npx, c_opitch;   // c_npx: also the output row pitch
   logic [7:0]  c_wm1, c_hm1, c_nxm1, c_nym1, c_kwm1, c_khm1;
   logic        c_pad;
+  logic        c_psl, c_pss;                         // load, save the sums
+  logic [15:3] c_ps;
 
   // ---- Request register and read tags --------------------------------
   typedef struct packed {
@@ -153,6 +162,7 @@ module nn_accel #(
   // that was requested after it.
   logic        reqb_v, reqb_we, reqb_t1;   // t1: a parameter beat is on memb_rdata_d_i
   logic        reqb_buf;                   // operand beat (roll): buffer row sel, beat idx
+  logic        reqb_ps, ps1_v, ps2_v;      // saved sums, beat idx; ps2: on memb_rdata_i
   logic [2:0]  reqb_idx;
   logic        bt1_v, bt2_v;               // bt2: it is on memb_rdata_i
   logic [2:0]  bt1_row, bt2_row, bt1_idx, bt2_idx;
@@ -241,7 +251,7 @@ module nn_accel #(
     px_le8       <= px_left <= 16'd8;
     kx_hi1       <= c_kwm1 + 8'd1;
     kl           <= c_dw ? c_km1 : {1'b0, c_km1[3:1]};
-    roll         <= !c_dw && c_ncgm1 >= 8'd7 && c_npx[15:6] != 10'd0;
+    roll         <= !c_dw && !c_psl && !c_pss && c_ncgm1 >= 8'd7 && c_npx[15:6] != 10'd0;
     nr           <= roll ? 3'd0 : (px_left >= 16'd8) ? 3'd7 : 3'(px_left[2:0] - 3'd1);
   end
 
@@ -275,7 +285,7 @@ module nn_accel #(
         gen_tag.mac   = 1'b1;
         gen_tag.fv    = {4{k == 0}};
         gen_tag.last  = k == kl;
-        gen_v = (!gen_tag.last || last_ok) && (k != 0 || par_ok) && ld_ok;
+        gen_v = (!gen_tag.last || last_ok) && (k != 0 || (par_ok && psr_n == 2'd0)) && ld_ok;
       end
       S_DW_W:   begin gen_v = 1'b1; gen_tag.bufw = 1'b1; end
       S_DW_MAC: begin
@@ -296,9 +306,41 @@ module nn_accel #(
   end
   assign take_rd  = slot_free && gen_v;
   assign take_ld  = slotb_free && ld_want;
-  assign take_wr  = slotb_free && !ld_want && oready[wptr];
+  assign take_wr  = slotb_free && !ld_want && !ps_any && oready[wptr];
   assign dn_wr    = slotb_free && state == S_DONE;   // nothing else is pending then
-  assign take_par = slotb_free && !ld_want && !oready[wptr] && par_want;
+  assign take_par = slotb_free && !ld_want && !ps_any && !oready[wptr] && par_want;
+
+  // ---- Saved sums ------------------------------------------------------
+  // Loaded into the registers that otherwise hold the bias, saved from hold; 3 beats each per channel.
+  // The next channel's may be requested once this one's first beat has left for memory: they arrive
+  // when it has used them, or later. Nothing overtakes: once all are requested, the next channel may start.
+  logic [1:0]  psr_n, psw_n;            // beats still to request, to write
+  logic [15:3] psr_a, psw_a;
+  logic        ps_any, take_psr, take_psw, ch_end;
+  assign ps_any   = psr_n != 2'd0 || psw_n != 2'd0;
+  assign take_psw = slotb_free && psw_n != 2'd0;
+  assign take_psr = slotb_free && psw_n == 2'd0 && psr_n != 2'd0;
+  assign ch_end   = ch == 3'd7 && ncg == c_ncgm1 && px_le8;   // the last channel: nothing more to load
+  always_ff @(posedge cclk) begin
+    if (!rst_ni) begin
+      psr_n <= 2'd0;
+      psw_n <= 2'd0;
+    end else begin
+      if (state == S_START) psr_n <= {2{c_psl}};
+      else if (gnt && req_tag.mac && req_tag.fv[0] && c_psl && !ch_end) psr_n <= 2'd3;
+      else if (take_psr) psr_n <= psr_n - 2'd1;
+      if (m1_last && c_pss) psw_n <= 2'd3;
+      else if (take_psw) psw_n <= psw_n - 2'd1;
+    end
+    if (state == S_START) begin
+      psr_a <= c_ps;
+      psw_a <= c_ps;
+    end else begin
+      if (take_psr) psr_a <= psr_a + 13'd1;
+      if (take_psw) psw_a <= psw_a + 13'd1;
+    end
+  end
+  logic [191:0] ps_out;                 // hold's lane 0 of all rows
 
   // ---- Parameters ------------------------------------------------------
   // Read on port B, ahead of their use. Matmul: up to 3 channels ahead, so a set is never written
@@ -311,10 +353,12 @@ module nn_accel #(
   logic [7:0]  pcg;
   logic [3:0]  p_out, p_have;           // requested, arrived; matmul: and not yet used
   logic        par_want, par_ok, take_par, par_use;
-  assign par_use  = state == S_MAC && take_rd && k == 4'd0;
+  logic        ps_mid;                  // neither bias nor multiplier used
+  assign ps_mid   = c_psl && c_pss;
+  assign par_use  = state == S_MAC && take_rd && k == 4'd0 && !ps_mid;
   assign par_want = c_dw ? (state == S_DW_W || state == S_DW_MAC) && !p_out[3] && dwp == 3'd0
-                         : (state == S_MM_BUF || state == S_MAC) && p_out < 4'd3;
-  assign par_ok   = c_dw ? p_have[3] : p_have != 4'd0;
+                         : (state == S_MM_BUF || state == S_MAC) && p_out < 4'd3 && !ps_mid;
+  assign par_ok   = c_dw ? p_have[3] : p_have != 4'd0 || ps_mid;
   always_ff @(posedge cclk) begin
     if (!rst_ni || state == S_START || state == S_DW_GAP) begin
       p_out  <= 4'd0;
@@ -350,12 +394,16 @@ module nn_accel #(
       reqb_t1 <= 1'b0;
       bt1_v   <= 1'b0;
       bt2_v   <= 1'b0;
+      ps1_v   <= 1'b0;
+      ps2_v   <= 1'b0;
       t1      <= '0;
       t2      <= '0;
     end else begin
       if (slot_free)  req_v  <= take_rd;
-      if (slotb_free) reqb_v <= take_wr || dn_wr || take_par || take_ld;
-      reqb_t1 <= gntb && !reqb_we && !reqb_buf;
+      if (slotb_free) reqb_v <= take_wr || dn_wr || take_par || take_ld || take_psr || take_psw;
+      reqb_t1 <= gntb && !reqb_we && !reqb_buf && !reqb_ps;
+      ps1_v   <= gntb && reqb_ps;
+      ps2_v   <= ps1_v;
       bt1_v   <= gntb && reqb_buf;
       bt2_v   <= bt1_v;
       t1 <= mem_re_o ? req_tag : '0;
@@ -365,16 +413,20 @@ module nn_accel #(
     {bt1_row, bt1_idx} <= {reqb_sel, reqb_idx};
     {bt2_row, bt2_idx} <= {bt1_row, bt1_idx};
     if (slotb_free) begin
-      reqb_we   <= !take_par && !take_ld;
+      reqb_we   <= !take_par && !take_ld && !take_psr;
+      reqb_ps   <= take_psr;
       reqb_buf  <= take_ld;
-      reqb_idx  <= ld_k[2:0];
+      reqb_idx  <= take_psr ? {1'b0, psr_n} : ld_k[2:0];
       reqb_half <= dn_wr ? {DOORBELL[2], !DOORBELL[2]} : 2'b11;
-      reqb_addr <= dn_wr ? DOORBELL[15:3] : take_ld ? iptr : take_par ? pptr : waddr[15:3];
+      reqb_addr <= dn_wr ? DOORBELL[15:3] : take_ld ? iptr : take_par ? pptr
+                 : take_psw ? psw_a : take_psr ? psr_a : waddr[15:3];
       reqb_sel  <= take_ld ? ld_row : pch;
     end
   end
   nn_reg #(.W($bits(gen_tag) + 13)) u_req (.clk_i(clk_i), .en_i(take_rd), .d_i({gen_tag, gen_addr}), .q_o({req_tag, req_addr}));
-  nn_reg #(.W(64)) u_reqb_d (.clk_i(clk_i), .en_i(take_wr || dn_wr), .d_i(dn_wr ? 64'b0 : obuf[wptr]), .q_o(reqb_wdata));
+  nn_reg #(.W(64)) u_reqb_d (.clk_i(clk_i), .en_i(take_wr || dn_wr || take_psw), .q_o(reqb_wdata),
+                               .d_i(dn_wr ? 64'b0 : psw_n == 2'd0 ? obuf[wptr]
+                                    : psw_n[1] ? (psw_n[0] ? ps_out[63:0] : ps_out[127:64]) : ps_out[191:128]));
 
   always_ff @(posedge cclk) begin
     if (!rst_ni) begin
@@ -577,6 +629,9 @@ module nn_accel #(
   assign c_kwm1 = {3'b0, dw[7][20:16]};
   assign c_khm1 = {1'b0, dw[7][30:24]};
   assign c_pad  = dw[7][31];
+  assign c_psl  = dw[0][24] && !c_dw;
+  assign c_pss  = dw[0][25] && !c_dw;
+  assign c_ps   = dw[4][15:3];
 
   // ---- Operand buffer: 64 beats ----------------------------------------
   // Written from the memory beat (t2) and read in the same stage into bufq,
@@ -693,9 +748,18 @@ module nn_accel #(
     end
   end
 
-  // Lane 0's bias: its channel's (matmul). Selected a cycle early, once for all rows.
-  logic [23:0] bias0;
-  nn_reg #(.W(24)) u_bias0 (.clk_i(clk_i), .en_i(m0.mac && m0.fv != 4'b0), .d_i(c_dw ? p_bias[0] : p_bias[m0.sel]), .q_o(bias0));
+  // What lane 0 starts from, per row: its channel's bias (matmul), selected a cycle early, or the
+  // row's saved sum, from port B.
+  logic [7:0][23:0] bias0;
+  logic [23:0]      bias_ch;
+  logic [191:0]     bias0_d, bias0_q;
+  assign bias_ch = c_dw ? p_bias[0] : p_bias[m0.sel];
+  assign bias0_d = c_psl ? {3{memb_rdata_i}} : {8{bias_ch}};
+  assign bias0   = bias0_q;
+  for (genvar g = 0; g < 3; g++) begin : g_bias0
+    nn_reg #(.W(64)) u_r (.clk_i(clk_i), .en_i(c_psl ? ps2_v && bt2_idx[1:0] == 2'(3 - g) : m0.mac && m0.fv != 4'b0),
+                          .d_i(bias0_d[64*g +: 64]), .q_o(bias0_q[64*g +: 64]));
+  end
   // Copies of "start from the bias", per row: 7..1 the lanes, and
   // three for lane 0, by bit.
   logic [7:0][9:0] m1_f;
@@ -706,6 +770,7 @@ module nn_accel #(
   end
   logic [7:0][23:0][8:0] heap;             // lane 0's terms by bit; not in g_acc: Yosys can't read it there
   for (genvar r = 0; r < 8; r++) begin : g_acc
+    assign ps_out[24*r +: 24] = hold[r][0];
     logic m1_done;                         // depthwise: only the oldest slot is complete
     assign m1_done = m1_last && (!dw_a[r] || m1.sel[1:0] == 2'(r % 4));
     // One gate per row, and more for lanes 1..7 (depthwise only).
@@ -721,7 +786,7 @@ module nn_accel #(
 `ifdef NN_FAST_SIM
     logic [23:0] sum;
     always_comb begin
-      sum = (m1_f[r][0] ? bias0 : acc[r][0]) + 24'($signed(prod[r][0]));
+      sum = (m1_f[r][0] ? bias0[r] : acc[r][0]) + 24'($signed(prod[r][0]));
       if (!dw_p[r]) for (int l = 1; l < 8; l++) sum = sum + 24'($signed(prod[r][l]));
     end
     assign acc_d[r][0] = sum;
@@ -733,9 +798,9 @@ module nn_accel #(
         else if (b == 16) assign heap[r][b][l] = !(prod[r][l][b] && (l == 0 || !dw_p[r]));
         else if (l > 0)   assign heap[r][b][l] = 1'b0;
       end
-      if (b < 17) assign heap[r][b][8] = m1_f[r][b < 8 ? 0 : b < 16 ? 8 : 9] ? bias0[b] : acc[r][0][b];
+      if (b < 17) assign heap[r][b][8] = m1_f[r][b < 8 ? 0 : b < 16 ? 8 : 9] ? bias0[r][b] : acc[r][0][b];
       else begin : g_hi
-        assign heap[r][b][0] = m1_f[r][b < 8 ? 0 : b < 16 ? 8 : 9] ? bias0[b] : acc[r][0][b];
+        assign heap[r][b][0] = m1_f[r][b < 8 ? 0 : b < 16 ? 8 : 9] ? bias0[r][b] : acc[r][0][b];
         assign heap[r][b][8] = 1'b0;
       end
     end
@@ -792,8 +857,9 @@ module nn_accel #(
   always_ff @(posedge cclk)
     if (!rst_ni || state == S_START) follow <= 1'b0;
     else if (take_rd && gen_tag.last) follow <= !c_dw && c_km1[3:1] >= 3'd3 && ch != 3'd2;
-  assign last_ok      = c_dw ? !dwp[2] : (fly == 2'd0 && set_ok) || follow;
-  assign results_done = fly == 2'd0 && dwp == 3'd0 && !rq_on && opend == 0;
+  // Saving: one beat may still be waiting. When the read is granted, port B is free too and takes it.
+  assign last_ok      = c_dw ? !dwp[2] : c_pss ? fly == 2'd0 && !psw_n[1] : (fly == 2'd0 && set_ok) || follow;
+  assign results_done = fly == 2'd0 && dwp == 3'd0 && !rq_on && opend == 0 && psw_n == 2'd0;
 
   logic [3:0]       q_v, q_par;            // finished bytes
   logic [3:0][2:0]  q_word, q_lane;
@@ -833,7 +899,7 @@ module nn_accel #(
       rq_n   <= 3'd0;
     end else begin
       if (dw_q)         rq_rem <= 2'd0;
-      else if (m1_last) rq_rem <= (m1.rv[7:4] != 4'b0) ? 2'd2 : 2'd1;
+      else if (m1_last && !c_pss) rq_rem <= (m1.rv[7:4] != 4'b0) ? 2'd2 : 2'd1;
       else if (rq_go)   rq_rem <= rq_rem - 2'd1;
       fly  <= fly + 2'(!c_dw && take_rd && gen_tag.last) - 2'(!dw_q && m1_last);
       dwp  <= dwp + 3'(c_dw && take_rd && gen_tag.last) - 3'(rq_dend);
@@ -974,6 +1040,10 @@ module nn_accel #(
   always @(posedge clk_i) if (rst_ni) begin
     if (state == S_START && (c_km1 == 0 || (!c_dw && !c_km1[0]) || c_npx == 0))
       $error("nn_accel: descriptor with K < 2, K odd (matmul) or no pixels");
+    if (state == S_START && (c_psl || c_pss) && c_km1 < 4'd3)
+      $error("nn_accel: saved sums with K < 4");
+    if (m1_last && c_pss && psw_n != 2'd0 && !(psw_n == 2'd1 && take_psw))
+      $error("nn_accel: sums overwritten before they were saved");
     if (state == S_START && c_dw && c_khm1 > 8'd3 && c_nym1 > 8'd3)
       $error("nn_accel: depthwise with more than 4 kernel rows and more than 4 output rows");
     if (m1_last && (dw_q ? rq_n == 3'd4 : !(rq_rem == 0 || (rq_rem == 2'd1 && rq_go))))

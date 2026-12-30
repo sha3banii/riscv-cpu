@@ -4755,3 +4755,20 @@ The other half of the problem was the floorplan (docs/handoff_layout_flow.md, it
 - **What limits the clock now:** the adders of the accelerator's multipliers, and the address path to the data memory, both real logic. A faster
   slow corner needs another pipeline stage, not more layout work.
 - **Accepted as final** at 13.89ns: the best round of edits had 13.84ns, with slow edges left, so more rounds promised under 1%.
+
+## 2026-12-30 — After the final layout: comparison, glitches, partial sums
+
+**Energy per inference is 99.2µJ, not 83.5µJ.** The earlier figures left out glitches. `asic/power/glitch_sim.cpp` adds them (docs/nn_accel.md).
+Older figures were not redone; compare them only with 83.5µJ.
+
+**NVDLA `nv_small`, built with our own flow, has 4.7 times our accelerator's logic and takes about twice as long for keyword spotting**
+(docs/comparison.md, with what is estimated). It is the more general design.
+
+**Partial sums, asked for by the user.** Anomaly detection showed that the accelerator could not take rows of more than 64 inputs. Considered:
+- *Keep the sums in the row's unused accumulators* (7 of 8 lanes idle in a matmul): no memory traffic for sums, but the operand buffer would have to be
+  reloaded every 8 channels: half the time or a second buffer.
+- *Save them in data memory* (chosen): 6 beats per channel on port B, which has the room, and no new storage but the start values.
+- Not done: a pitch for the input rows. Data in blocks of 64 channels needs none.
+
+They are in the RTL only. A chip with them needs a new layout, the user's decision. For networks beyond keyword spotting the limit is now
+loading weights: 48KB of data memory, and a core that must stop while the host writes.

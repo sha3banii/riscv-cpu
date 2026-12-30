@@ -5,9 +5,34 @@ memory's port: RTL, simulation, and sky130 layouts of the accelerator alone and
 of the whole user area with it (80KB SRAM), first with core `c9`, then with a
 faster core that sleeps while the accelerator works (**`j3`**).
 
-**The final layout is the next section** (`r11`, 2026-12-30): 64 multipliers, 53,153 cycles and 99.2µJ per
+**The final layout is `r11`** ("Final layout" below, 2026-12-30): 64 multipliers, 53,153 cycles and 99.2µJ per
 inference. The sections after it are the steps on the way, newest first. "Result" and the later layout and
 power sections are about the 16-multiplier version.
+
+## Partial sums (2026-12-30, after the final layout)
+
+**In the RTL and simulated, not in a layout: `r11` does not have it.** Asked for by the user: the accelerator took rows of at most 64 inputs, because
+a sum always started from the bias and ended in the rounding. Now an operation can start from saved sums, and save them instead of rounding. A
+row of any length is a chain of operations of up to 64 inputs each. Layers that need it: 1x1 convolutions with more than 64 input channels,
+full 3x3 convolutions with more than 7, large fully connected layers.
+
+| | Before | With partial sums |
+|---|---|---|
+| Anomaly detection, core cycles per input | 1,502,000 (on the core) | **5,000** (8 at a time, 83% of the multipliers) |
+| Keyword spotting, mean of 60 inputs | 53,153 | **53,153** |
+| Accelerator, synthesized | 0.665mm² | 0.673mm² (+1.2%) |
+| Slowest path before layout, 1.60V, 100C | 10.58ns | 10.61ns, the same path |
+| Keyword spotting's energy before layout | 52.7µJ | not measured yet |
+
+- **How:** the sums are 24 bits, 8 of them (one per row) in 3 beats of memory. Port B loads the next channel's 3 beats while this channel's 8
+  weight beats run, and writes 3 finished ones: with 64 inputs per operation that fits beside the weights without a pause. The loaded sums go into the
+  registers that held the bias, now one per row (168 more flip-flops); saving reads the registers in front of the rounding. No new adder.
+- **What it costs in use:** each operation reloads its inputs (64 cycles for 8 pixels), 11% of the time with 64 output channels. Sums take 1.5KB for 8 pixels and 64
+  channels. The mode without pauses ("roll") is off for such operations.
+- **Data layout:** each operation reads its inputs from consecutive memory, so data lies in blocks of 64 channels, one after the other (`bench/ad/ad_accel.py`).
+- **Tests** (`sim/run_nn_accel.sh`): random operations that load, save or do both, alone and in chains, at random core traffic: 5,289 operations, all right (the script's full run of 4,800 tests was still going when this was written);
+  also with the clock gates and latches of the chip, the FPGA variant and `NN_SLOW_CHECK`. Seven planted faults are all caught. Anomaly detection equals
+  TensorFlow Lite's 5,120 output bytes on the whole user design.
 
 ## Final layout (`r11`, 2026-12-30)
 
