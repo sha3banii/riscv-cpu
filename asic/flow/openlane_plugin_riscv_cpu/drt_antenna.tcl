@@ -93,13 +93,20 @@ if { [info commands eco_place] != "" } { write_db $::env(STEP_DIR)/before_antenn
 
 set diode_split [split $::env(DIODE_CELL) "/"]
 set iter 0
-while { [check_antennas] > 0 && $iter < $::env(DRT_ANTENNA_REPAIR_ITERS) } {
+# Every round takes about 0.7GB more memory, so stop when two in a row fix nothing: diodes can't
+# help a pin that hangs on long lowest metal itself; it needs a buffer beside it (routed_edits.tcl)
+set left [check_antennas]
+set stuck 0
+while { $left > 0 && $iter < $::env(DRT_ANTENNA_REPAIR_ITERS) && $stuck < 2 } {
     incr iter
     puts "\[INFO\] Post-route antenna repair, round $iter"
     save_guides
     repair_antennas "[lindex $diode_split 0]"
     restore_guides
     run_drt $min_layer $max_layer
+    set now_left [check_antennas]
+    set stuck [expr { $now_left < $left ? 0 : $stuck + 1 }]
+    set left $now_left
 }
 puts "\[INFO\] Antenna nets after post-route repair: [check_antennas]"
 
