@@ -152,7 +152,16 @@ eco_cover
 set eco_n [array size eco_net]
 puts "\[INFO\] ECO: $eco_n nets to route again"
 
-# no overlaps
+# all on their row's sites, no overlaps
+array set eco_site {}
+foreach r [[ord::get_db_block] getRows] { set b [$r getBBox]; set eco_site([$b yMin]) [list [$b xMin] [$r getSpacing]] }
+foreach i [[ord::get_db_block] getInsts] {
+    set b [$i getBBox]
+    if { [$b yMax]-[$b yMin] != 2720 } { continue }
+    if { ![info exists eco_site([$b yMin])] } { error "ROUTED_EDITS: [$i getName] isn't on a row" }
+    lassign $eco_site([$b yMin]) x0 step
+    if { ([$b xMin]-$x0) % $step } { error "ROUTED_EDITS: [$i getName] at [$b xMin] is off its row's sites, every $step from $x0" }
+}
 array set eco_row {}
 foreach i [[ord::get_db_block] getInsts] { set b [$i getBBox]; if { [$b yMax]-[$b yMin] == 2720 } { lappend eco_row([$b yMin]) [list [$b xMin] [$b xMax] [$i getName]] } }
 foreach {y l} [array get eco_row] {
