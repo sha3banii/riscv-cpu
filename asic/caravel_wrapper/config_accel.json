@@ -48,7 +48,7 @@
         3520
     ],
     "FP_OBSTRUCTIONS": [
-        [120, 1970, 2800, 3440]
+        [120, 2050, 2800, 3440]
     ],
     "PL_TARGET_DENSITY_PCT": 60,
     "GRT_ANTENNA_ITERS": 4,
@@ -160,6 +160,7 @@
     "LINTER_DEFINES": [
         "SYNTHESIS",
         "WITH_ACCEL",
+        "DATA_64K",
         "NN_CLKGATE"
     ],
     "FP_DEF_TEMPLATE": "dir::user_project_wrapper_template.def",
@@ -205,6 +206,7 @@
     "PL_RESIZER_HOLD_SLACK_MARGIN": 0.06,
     "VERILOG_DEFINES": [
         "WITH_ACCEL",
+        "DATA_64K",
         "NN_CLKGATE"
     ],
     "RUN_POST_GRT_RESIZER_TIMING": true,
