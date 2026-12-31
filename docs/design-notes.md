@@ -4949,4 +4949,11 @@ Firmware only, simulated with Caravel's RTL (`bench/caravel/run_caravel_test.sh 
 | C: program block in the 17th place | 184 | 4.90m |
 | T: ten blocks above, seven below | 0 | 4.88m |
 
-  The first one gathers the wires of four data blocks at one spot. A and T go on to the clock tree; timing decides.
+  The first one gathers the wires of four data blocks at one spot. **A is taken.** With the clock tree, first repair
+  and estimated wires, clocked at 12.5ns:
+
+| | -40C, 1.60V: slowest path | -40C, 1.95V: hold | Wire |
+|---|---|---|---|
+| **A** | **14.1ns** | **+0.04ns** | **8.95m** |
+| T | 18.5ns | +0.07ns | 9.43m |
+| `r11` at this stage | 15.1ns | -0.25ns | 8.53m |
