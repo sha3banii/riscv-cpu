@@ -16,6 +16,7 @@ riscv64-unknown-elf-objcopy -O binary -j .rodata "$o/vww.elf" "$o/r.bin"; hex "$
 [ -z "$(riscv64-unknown-elf-size -A "$o/vww.elf" | awk '/^\.s?(data|bss)/ && $2 > 0')" ] || { echo "vww.c has variables; none are loaded"; exit 2; }
 echo "program: $(wc -l < "$o/imem.hex") of 1024 words, constants: $(stat -c %s "$o/r.bin") of 128 bytes"
 [ "$(wc -l < "$o/imem.hex")" -le 1024 ] && [ "$(stat -c %s "$o/r.bin")" -le 128 ] || exit 2
+[ -z "${BUILD:-}" ] || exit 0        # only the files (asic/power/sim.sh)
 verilator --binary --timing -DNN_FAST_SIM -DWITH_ACCEL -DDATA_64K ${VDEFS:-} -Wno-fatal -Wno-WIDTH -O3 -CFLAGS -O2 -j 3 --Mdir "$o/obj" "-GDIR=\"$o\"" \
     -GIWORDS="$(wc -l < "$o/imem.hex")" -GLW="$(wc -l < "$o/load.hex")" -GNI="$(wc -l < "$o/want.hex")" -I"$root/rtl" "$root"/rtl/*.sv \
     "$root/sim/models/CF_SRAM_1024x32.v" "$here/tb_vww.sv" --top-module tb_vww > "$o/build.log" 2>&1 || { grep -A4 Error "$o/build.log"; exit 2; }

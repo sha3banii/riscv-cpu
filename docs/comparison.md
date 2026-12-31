@@ -55,7 +55,7 @@ layout. One of its own convolution tests gives NVIDIA's published checksum, and 
 - Running row by row and dropping unused channels would cut what ours needs to 57 to 68KB for visual wake words and 95 to 107KB for image classification
   (docs/design-notes.md, 2026-12-31). Visual wake words now runs that way in 64KB in simulation, 254,753 cycles. Most of it would help NVDLA too,
   whose cycles for the reduced network are not measured: the table compares the full network on both.
-- Energy per keyword-spotting inference: at least 1.1x better, our whole chip against NVDLA's lower bound (below). Not measured for the other networks.
+- Energy per keyword-spotting inference: at least 1.1x better, our whole chip against NVDLA's lower bound (below). Not compared for the other networks.
 
 | | Ours | NVDLA small |
 |---|---|---|
@@ -118,6 +118,7 @@ Energy per inference, as published, against ours:
 | ST STM32U385, no accelerator | 966µJ | 519µJ | 32µJ |
 | **Ours, 130nm, computing only, estimated** | 470 to 690µJ | 280 to 510µJ | about 10µJ |
 | Ours scaled to 40nm / 22nm | 105 to 150 / 56 to 82µJ | 63 to 114 / 34 to 61µJ | 2 / 1µJ |
+| **Ours, reduced network in 64KB**: 173µJ simulated before layout, about 325µJ expected after | | scaled: about 73 / 39µJ | |
 
 - **Keyword spotting is where we lead** (53,153 cycles, against 84,000 for Andes and about 106,000 for NVDLA). On image classification, NVDLA and Andes are
   ahead in cycles: 3x3 layers with few channels suit them, and we have no memory for sums inside the accelerator. Per area ours is still ahead of NVDLA (above).
@@ -125,6 +126,8 @@ Energy per inference, as published, against ours:
   (docs/design-notes.md, 2026-12-30). The others hold them in their own or faster memory.
 - **Our energy is a range:** by multiplications (37.9pJ each) or by cycles (1.87nJ each), both from keyword spotting's layout figure at 1.80V, 25C, without reading the
   weights from outside, which would cost about as much again or more.
+- **The reduced network** gives the same outputs with 52% of the multiplications; the other chips' figures are for the full one, and could gain from it too.
+  After layout is an estimate: keyword spotting went from 53.0 to 99.2µJ, and visual wake words is assumed to grow by the same factor.
 - NVDLA's figures use 1.485 cycles per output or 1.06 per 64 multiplications, whichever is more (1.56 per output in depthwise layers), from 7 simulated shapes with no wrong output.
 
 ## Chips built only for keyword spotting

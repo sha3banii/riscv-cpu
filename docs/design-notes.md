@@ -4870,7 +4870,7 @@ as before. The only change to the logic is parameters (`IMEM_BANKS`, `DMEM_BANKS
 | Slowest path before layout, 1.60V, 100C | 10.76ns | 10.76ns, the same path |
 
 - **Checked:** 60 photos (CIFAR-10, enlarged) and more generated images: every output equals TensorFlow Lite's. Also with the slow-path check. Four planted
-  faults are caught: two paddings left out, two in the port rule. Not checked: accuracy on the real test set, which was not reachable, and energy.
+  faults are caught: two paddings left out, two in the port rule. Not checked: accuracy on the real test set, which was not reachable. Energy: next entry.
 - **24% of the multipliers are at work** (3.89M multiplications). After removing channels the layers are narrow, and strips read some rows twice. The strips
   take 200,000 of the cycles; copying the rows that two passes share about 16,000 of them; collisions between the two ports 4% of a pass.
 - **The image is now the limit on Caravel:** 27,648 bytes per image take 15 to 26ms at the 1.07 to 1.88MB/s measured there, 1.2ms on an ideal 40MHz bus. The
@@ -4878,3 +4878,25 @@ as before. The only change to the logic is parameters (`IMEM_BANKS`, `DMEM_BANKS
 - **A mistake the photos found:** the program cleared 8 bytes too many next to the first image row. The first two generated images hid it. All 687
   operations compared one by one with the Python model showed that the hardware was right. A compile-time check now guards it.
 - `bench/vww/README.md` has the memory map. CoreMark no longer fits in 4KB.
+
+## 2026-12-31 — Energy with 4KB + 64KB of memory
+
+Synthesized gates with an estimated clock tree, 1.80V, 25C, no glitches (`asic/power/sim.sh accel64` and `vww64`, then `power.sh`). Compare only with other figures
+before layout: `r11`'s final 99.2µJ for keyword spotting was 53.0µJ at this stage.
+
+| | Keyword spotting | Visual wake words |
+|---|---|---|
+| Energy per inference | **53.0µJ**, the same as with 16KB + 48KB | **173µJ** (172.4 and 174.3 for two photos) |
+| Per multiplication | 20pJ | 45pJ |
+| Multipliers at work | 76% | 24% |
+| SRAM accesses | 42% | 42% |
+| Clock and registers | 31% | 36% |
+| Other logic | 27% | 21% |
+| Power at 125MHz | 122mW | 85mW |
+
+- **The extra SRAM block costs no energy that shows:** an unused block takes 0.35pJ per cycle.
+- **A multiplication costs 2.2 times as much in visual wake words.** Narrow layers fetch more bytes per multiplication, and the clock runs through the pauses.
+  So fewer pauses (plan, 1.2) can save part of the 36% for clock and registers, but not the memory accesses: those need fewer repeated reads.
+- Accesses are counted exactly; the logic comes from 3% of the cycles, in 40 and 67 windows. Sampled and counted SRAM energy differ by 2% and 5%.
+- Not included: writing the image into memory, 1.0µJ for the SRAM plus the bus. The outputs were right on the gates too.
+- Expected after layout: about 325µJ, if it grows as keyword spotting did.

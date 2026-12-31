@@ -4,9 +4,9 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; cd "$here/../.."; o=build/power
 for m in "$@"; do (
-  a=0; [ "$m" = accel ] && a=1
+  a=0; [ "$m" != accel ] || a=1; case $m in *64) a=2;; esac
   # One VCD time unit read as 1ns, whatever its header says
-  sed '1,30s/\$timescale.*/$timescale 1ns $end/' $o/$m.vcd > $o/${m}_ns.vcd
-  A=$a VCD=$o/${m}_ns.vcd SCOPE=TOP/riscv_soc "${STA:-sta}" -no_splash -exit asic/power/power.tcl > $o/power_$m.txt ) & done; wait
+  sed -i '1,30s/\$timescale.*/$timescale 1ns $end/' $o/$m.vcd
+  A=$a VCD=$o/$m.vcd SCOPE=TOP/riscv_soc "${STA:-sta}" -no_splash -exit asic/power/power.tcl > $o/power_$m.txt ) & done; wait
 grep -H -A2 'Annotated' $(for m in "$@"; do echo $o/power_$m.txt; done)
 python3 asic/power/energy.py "$@"

@@ -7,7 +7,7 @@ speed per area and energy per inference; a step that only trades area for speed 
 
 | Step | Why | Done when |
 |---|---|---|
-| 1.1 Energy with 4KB + 64KB | The missing relative figure: visual wake words per image, and keyword spotting against today's memory | µJ per inference for both, before layout, typical, 1.80V, 25C |
+| 1.1 Energy with 4KB + 64KB: **done** | | 173µJ per image, keyword spotting unchanged at 53.0µJ (docs/design-notes.md, 2026-12-31) |
 | 1.2 Fewer pauses in narrow layers | Visual wake words uses 24% of the multipliers; its 8-to-16-channel layer takes 719 cycles for 96 cycles' worth of multiplications | Kept only if speed per area rises on visual wake words and keyword spotting loses nothing; otherwise written down and dropped |
 | 1.3 The reduced network on NVDLA | The comparison uses the full network on both | Speed per mm² for the same network, with memory |
 | 1.4 Faster loading on Caravel | The image takes 15 to 26ms, computing 2ms. Firmware only: flash clock from 1.07 to 1.88MB/s | Visual wake words passes in the simulation of the whole Caravel chip |

@@ -416,5 +416,5 @@ Energy before layout, without glitches, typical, 1.80V: 53.0µJ, unchanged. Corr
 In the RTL after `r11` with `DATA_64K`, not in a layout. **254,753 cycles per image**, 2.04ms at 125MHz (typical, 1.80V, 25C), without writing the image (27.6KB). 60 photos, 0 of 120 outputs wrong.
 Area:           one SRAM block more (17 instead of 16, +0.119mm²); logic 0.9020mm² synthesized, was 0.9017mm².
 Clock:          10.76ns before layout at 1.60V, 100C, with both memories.
-Keyword spotting: unchanged. Energy: not measured.
+Energy before layout, typical, 1.80V, without glitches: visual wake words **173µJ per image**, keyword spotting 53.0µJ, unchanged.
 Correctness:    riscv-arch-test 47 of 52, as before; 60 random programs with sleep; 1,000 random accelerator tests; anomaly detection, layer and clock-switch tests.
