@@ -52,6 +52,8 @@ layout. One of its own convolution tests gives NVIDIA's published checksum, and 
 - Areas: 0.6735mm² (RTL after `r11`) against 2.70mm², which leaves out NVDLA's pooling and normalization units, in its favour. Memory at our SRAM's
   0.030mm² per KB, NVDLA with its 139KB. A smaller buffer is possible for NVDLA; its data and weights also need memory outside, not counted here.
 - Image classification with memory is a tie: both are then mostly SRAM.
+- Running row by row and dropping unused channels would cut what ours needs to 57 to 68KB for visual wake words and 95 to 107KB for image classification
+  (docs/design-notes.md, 2026-12-31). Not built, and most of it would help NVDLA too.
 - Energy per keyword-spotting inference: at least 1.1x better, our whole chip against NVDLA's lower bound (below). Not measured for the other networks.
 
 | | Ours | NVDLA small |

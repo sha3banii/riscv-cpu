@@ -4820,3 +4820,38 @@ published figures for Winbond's 128Mbit parts, the datasheet's table was not rea
 
 **Conclusion:** the chip is a keyword-spotting chip, where the weights fit and none of this applies. Don't build overlapped loading or a faster bus interface. The pitch is
 worth having in any next layout. An own flash reader or more SRAM only if a larger network becomes a goal, which is the user's decision.
+
+## 2026-12-31 — Needing less memory for larger networks
+
+Asked for by the user, after the comparison with NVDLA showed that memory, not the accelerator, decides the relative result for larger networks
+(SRAM is 1.90 of our 3.09mm²; a 4KB block takes 0.119mm²). Measured on the real network files; nothing of it is in the chip or its software yet.
+
+| Data memory needed, KB | Before | Exact, 8-bit weights | With 5-bit weights | With 4-bit weights |
+|---|---|---|---|---|
+| Visual wake words | 285 | **57 to 68** | not tested | not tested |
+| Image classification | 128 | 95 to 107 | 66 to 78 | 57 to 69 |
+| Anomaly detection | 280 | no gain found | not tested | not tested |
+
+Includes 2.5KB for partial sums and operations. The range: rows one at a time, or in strips of 4, which the accelerator needs for full speed.
+
+1. **Remove what the network doesn't use (exact).** 83% of visual wake words' weights are 0, most in whole channels. Dropping channels nobody reads and
+   folding constant ones into the last bias leaves 33KB of 208KB of weights and 3.9M of 7.5M multiplications. All outputs equal on 24 and 40 inputs
+   (`bench/nets/prune.py`), and equal by construction. The other networks have no such channels (1% to 9% zeros). It would help any chip, NVDLA too.
+2. **Run row by row (exact).** A row of a feature map is dropped once no later row needs it (`bench/nets/rows.py`): 12 to 24KB instead of 48 or more, additions
+   included. Software only. The input arrives in strips; the host can write between runs of the core, as anomaly detection does.
+   Visual wake words, reduced and with its first layers in strips: about 237,000 cycles, 1.9ms at 125MHz (typical, 1.80V, 25C), from measured layers.
+3. **Fewer bits per weight (not exact).** Without retraining, on 1,000 real inputs each; image classification's are recompressed JPEG copies, so only the differences count:
+
+| Accuracy | 8 bits | 5 bits, table of 32 values per layer | 4 bits, table of 16 | 4 bits, linear |
+|---|---|---|---|---|
+| Image classification | 75.2% | 73.3% | 67.9% | 59.5% |
+| Keyword spotting | 90.2% | 90.1% | 88.4% | 88.3% |
+
+   The decoder for the weights would add 0.030mm² (5 bits) or 0.015mm² (4 bits) of logic, synthesized alone. 4 bits need retraining, not tried.
+4. **Lossless compression (Huffman)** saves 5 to 8% on image classification and keyword spotting, 35% on anomaly detection. Not worth a decoder.
+
+**The program memory is nearly empty:** keyword spotting's program takes 1.9KB of 16KB. Two ways to use that:
+- *Smaller chip:* 4KB of program memory saves 3 blocks, 0.36mm², 12% of the cells' area, at the same keyword-spotting speed.
+- *Larger networks:* 4KB program and 64KB data is one block more than today (+0.12mm², +4%). Visual wake words then fits with its weights on the chip,
+  exactly, instead of waiting 122ms for them; image classification only with 4-bit weights.
+- Either way CoreMark and other larger programs no longer fit. Needs a new layout.

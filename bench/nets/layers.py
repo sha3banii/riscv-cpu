@@ -45,6 +45,9 @@ C = [('conv 3x3x16>16, one tap at a time', matmul(8, 16, [16] * 9)), ('conv 3x3x
      ('first conv 3x3x3>16, patches', matmul(64, 16, [40])), ('first conv 3x3x3>8, patches', matmul(64, 8, [32])),
      ('1x1x8>16', matmul(64, 16, [8])), ('1x1x16>32', matmul(64, 32, [16])), ('1x1x32>32', matmul(64, 32, [32])), ('1x1x32>64', matmul(64, 64, [32])),
      ('1x1x64>64', matmul(64, 64, [64])), ('1x1x64>128', matmul(36, 128, [64])), ('1x1x128>128', matmul(8, 128, [64] * 2)), ('1x1x256>64', matmul(8, 64, [64] * 4)),
+     ('1x1x64>112', matmul(36, 112, [64])), ('1x1x112>64', matmul(8, 64, [64, 48])), ('1x1x64>32', matmul(36, 32, [64])), ('1x1x32>24', matmul(36, 24, [32])),
+     ('1x1x24>24', matmul(36, 24, [24])), ('1x1x24>32', matmul(36, 32, [24])), ('1x1x32>32, 9 pixels', matmul(9, 32, [32])), ('1x1x32>24, 9 pixels', matmul(9, 24, [32])),
+     ('dw 48x4x8, a strip', depthwise(50, 6, 8, pad=0)), ('dw 48x4x16, a strip', depthwise(50, 6, 16, pad=0)), ('dw 24x4x32, a strip', depthwise(26, 6, 32, pad=0)), ('dw 12x4x64, a strip', depthwise(14, 6, 64, pad=0)),
      ('dw 48x48x8', depthwise(48, 48, 8)), ('dw 48x24x16', depthwise(48, 24, 16)), ('dw 24x24x32', depthwise(24, 24, 32)), ('dw 12x12x64', depthwise(12, 12, 64)),
      ('dw 6x6x128', depthwise(6, 6, 128)), ('dw 3x3x256', depthwise(3, 3, 256)), ('add 32x16', depthwise(32, 2, 16, 1, 2, 0)), ('add 8x64', depthwise(8, 2, 64, 1, 2, 0))]
 n = 0; t = []
