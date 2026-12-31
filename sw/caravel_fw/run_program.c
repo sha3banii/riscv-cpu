@@ -9,6 +9,7 @@
 //   words 2-3 CYCLES; 0x1_0000 instruction memory, 0x2_0000 data memory.
 // USER_writeWord/USER_readWord take a *word* offset.
 #include <firmware_apis.h>
+#include "fast_flash.h"
 #include "prog_image.h"
 
 #define CTRL      0
@@ -39,6 +40,7 @@ void main() {
     User_enableIF();
 
     // 1. Hold the core in reset and load the program.
+    fast_flash(prog_imem);
     USER_writeWord(0, CTRL);
     for (int i = 0; i < PROG_IMEM_WORDS; i++) USER_writeWord(prog_imem[i], IMEM_WORD + i);
     for (int i = 0; i < PROG_DMEM_WORDS; i++) USER_writeWord(prog_dmem[i], DMEM_WORD + i);

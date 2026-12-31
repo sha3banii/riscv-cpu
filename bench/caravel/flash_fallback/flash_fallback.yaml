@@ -1,0 +1,2 @@
+Tests:
+  - {name: flash_fallback, sim: RTL}

@@ -19,6 +19,7 @@
 # riscv32-unknown-elf-gcc (in ~/tools/riscv32-gcc/bin) and python3's own venv; PDK_ROOT: the folder with
 # sky130A; SV2V: sv2v's path. A test folder without a .S is the keyword-spotting program
 # (bench/kws_accel, on the design with the accelerator); INPUTS: how many of its 4 inputs it classifies.
+# vww: visual wake words (bench/vww) with 4KB + 64KB of memory; VWW: the .tflite file, IMAGES: as bench/vww/run.sh.
 # Needs, unless NATIVE=1, Docker access (the user in the docker group; `sg docker` covers a
 # shell started before that).
 set -euo pipefail
@@ -82,6 +83,7 @@ PATH="$HOME/tools/riscv32-gcc/bin:$PATH"
 # NN_FAST_SIM: Icarus can't elaborate nn_heap's constant function, and is very slow on the prefix adders.
 design=(-DNN_FAST_SIM); config=config.json
 [ -f "$src/$test.S" ] || [ -f "$src/$test.c" ] || { design+=(-DWITH_ACCEL); config=config_accel.json; }
+[ "$test" != vww ] || design+=(-DDATA_64K)
 files=$(cd "$repo" && python3 -c "
 import json; c=json.load(open('asic/caravel_wrapper/$config'))
 fs=[v.replace('dir::../../','') for v in c['VERILOG_FILES'] if 'blackbox' not in v]
@@ -94,8 +96,14 @@ cp "$repo/sim/models/CF_SRAM_1024x32.v" "$proj/verilog/rtl/"
 # 2. The test: its cocotb script, its program (built into the firmware's image).
 t="$proj/verilog/dv/cocotb/$test"
 mkdir -p "$t"
-cp "$src/$test.py" "$src/$test.yaml" "$t/"
-if [ -f "$src/$test.c" ]; then cp "$src/$test.c" "$t/"; else    # its own firmware
+cp "$src/$test.py" "$src/$test.yaml" "$repo/sw/caravel_fw/fast_flash.h" "$t/"
+if [ -f "$src/$test.c" ]; then cp "$src/$test.c" "$t/"   # its own firmware
+elif [ "$test" = vww ]; then
+tmp=$(mktemp -d)
+BUILD=1 OUT="$tmp" bash "$repo/bench/vww/run.sh" "${VWW:?the visual wake words .tflite file}" "${IMAGES:-2}"
+python3 "$src/image.py" "$tmp" "$t/vww_image.h"
+cp "$repo/sw/caravel_fw/run_vww.c" "$t/vww.c"; rm -rf "$tmp"
+else
 cp "$repo/sw/caravel_fw/run_program.c" "$t/$test.c"
 tmp=$(mktemp -d)
 if [ -f "$src/$test.S" ]; then
