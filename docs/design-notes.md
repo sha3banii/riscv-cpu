@@ -4889,7 +4889,7 @@ before layout: `r11`'s final 99.2µJ for keyword spotting was 53.0µJ at this st
 | Energy per inference | **53.0µJ**, the same as with 16KB + 48KB | **173µJ** (172.4 and 174.3 for two photos) |
 | Per multiplication | 20pJ | 45pJ |
 | Multipliers at work | 76% | 24% |
-| SRAM accesses | 42% | 42% |
+| SRAM | 42% | 43% |
 | Clock and registers | 31% | 36% |
 | Other logic | 27% | 21% |
 | Power at 125MHz | 122mW | 85mW |
