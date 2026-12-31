@@ -28,7 +28,9 @@ async def vww(dut):
         elif a == 0x3001_0000 and not we:                      # the firmware checks the program: all is loaded
             cocotb.log.info(f"[TEST] program and network loaded in {ms(now - t0)}"); end = now
         elif a == 0x3002_FFC0 and not we:
-            got.append(w.wbs_dat_o.value.integer & 0xFFFF)
+            bits = w.wbs_dat_o.value.binstr                        # the upper half was never written: unknown
+            cocotb.log.info(f"[TEST] answer word {bits}")
+            got.append(int(bits[-16:], 2))
             cocotb.log.info(f"[TEST] image {len(got) - 1}: answer {got[-1]:04x}, expected {want[len(got) - 1]:04x}; {ms(now - end)}, of which our core ran {ms(busy)}")
             end, busy = now, 0
     if got != want: cocotb.log.error("[TEST] wrong answer")
