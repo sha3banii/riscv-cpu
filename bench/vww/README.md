@@ -5,6 +5,7 @@ MLPerf Tiny's visual wake words network (person or no person, 96x96 pixels) on t
 
 - `vww_model.py` leaves out the channels nothing depends on (`../nets/prune.py`), lays out the memory, writes the accelerator's operations, and runs
   them on a plain Python model of the accelerator first.
+- On the whole Caravel chip: `../caravel/run_caravel_test.sh vww`, firmware `sw/caravel_fw/run_vww.c`. The images are plain RGB there.
 - `vww.c` is the program (669 words). `tb_vww.sv` drives the whole user design over Wishbone.
 
 **Memory (bytes):** weights 34,752, parameters 8,960, operation lists 1,536, feature maps 19,696, about 200 free, 384 for constants, stack and results.

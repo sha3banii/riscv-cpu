@@ -121,6 +121,9 @@ as after any reset.
 It compiles against `caravel_mgmt_soc_litex`. Simulating it on the full Caravel
 model is stage 3 (Caravel's cocotb flow, which runs in Docker).
 
+**Flash clock:** `fast_flash.h` doubles the clock of Caravel's flash: a word takes 85 clocks instead of 149. It compares words read before and after the change
+and goes back if they differ. `run_vww.c` runs visual wake words (4KB + 64KB). Loops that read long data from the flash belong in Caravel's RAM.
+
 ## Verification so far
 
 - **CoreMark rv32im on the SRAM memories:** exact CRCs. Sail co-simulation

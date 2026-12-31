@@ -4911,3 +4911,25 @@ layout, gives visual wake words 1.56x the speed per area and 21% less energy for
 - **Rejected: a counter that keeps sets from overrunning the output buffer.** The pace already guarantees it: at most 7 of 8 places in use, by calculation and in simulation. An
   assertion watches it.
 - **Left:** copying rows between strips, about 20,000 cycles (12%), limited by the 4 bytes per cycle of the requantizers. Avoiding it needs 1.6KB more than is free.
+
+## 2026-12-31 — Faster loading on Caravel, and visual wake words on the whole chip
+
+Firmware only, simulated with Caravel's RTL (`bench/caravel/run_caravel_test.sh vww`), everything on Caravel's 40MHz clock. **One photo, the right answer.**
+
+| | Time |
+|---|---|
+| Program and network, once (48KB) | 25.3ms |
+| Writing one image (27.6KB) from the flash | 15.4ms (22.5ms in the first version) |
+| Our core and accelerator, 162,800 cycles | 4.1ms at 40MHz; would be 1.3ms at 125MHz (typical, 1.80V, 25C) |
+| **One image, start to answer** | **19.5ms** |
+
+- **The flash is the limit, not our chip:** 79% of the time here, over 90% with our core at 125MHz. Its one data line at 20MHz needs 11ms for an image at the very least.
+  An image that Caravel's core already has in hand would take about 2.6ms (15 clocks a word, measured on 2026-12-30). A camera has not been considered.
+- **Why the first version was slower:** Caravel's core fetched the code around the copy loop from the same flash, once per image row, which interrupts
+  the reading. That function now runs from Caravel's RAM.
+- **The faster flash clock is a risk on a real board**, so the firmware tests it and goes back if words differ. Checked with a data line that fails at the
+  fast clock (`flash_fallback`). Not tried on a board.
+- **Checked again with the changed firmware:** keyword spotting (one input, 0 wrong, 58,875 cycles) and `soc_smoke`. Two photos were not run on the whole
+  chip; 60 passed on our design alone.
+- **New: `bench/icarus/run.sh`** runs our design alone in the simulator of the whole-chip runs, which knows unknown values; both networks pass. In visual wake words' first
+  pass the accelerator writes unknown data: rows above the image, computed from memory not yet written and overwritten later.

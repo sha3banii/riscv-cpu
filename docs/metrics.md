@@ -426,3 +426,7 @@ Area:           logic 0.9063mm² synthesized, was 0.9020mm² (+0.5%). Speed per 
 Clock:          10.76ns before layout at 1.60V, 100C, unchanged.
 Energy before layout, typical, 1.80V, without glitches: visual wake words **137µJ per image** (139.4 and 135.5 for two photos), was 173µJ; keyword spotting 53.2µJ, was 53.0µJ.
 Correctness:    4,800 random operation lists, and variants; a rare fault of the old design fixed (docs/nn_accel.md). Synthesized gates right for both networks.
+
+## Update: visual wake words on the whole Caravel chip — 2026-12-31
+Simulation, Caravel's RTL, RTL after `r11` with `DATA_64K`, all at 40MHz: one photo right, **19.5ms from image to answer**: 15.4ms writing the image from Caravel's flash, 4.1ms (162,800 cycles) computing.
+Program and network: 25.3ms, once. Keyword spotting with the new firmware: one input, 0 wrong, 58,875 cycles.
