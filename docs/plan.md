@@ -8,9 +8,9 @@ speed per area and energy per inference; a step that only trades area for speed 
 | Step | Why | Done when |
 |---|---|---|
 | 1.1 Energy with 4KB + 64KB: **done** | | 173µJ per image, keyword spotting unchanged at 53.0µJ (docs/design-notes.md, 2026-12-31) |
-| 1.2 Fewer pauses in narrow layers | Visual wake words uses 24% of the multipliers; its 8-to-16-channel layer takes 719 cycles for 96 cycles' worth of multiplications | Kept only if speed per area rises on visual wake words and keyword spotting loses nothing; otherwise written down and dropped |
+| 1.2 Fewer pauses and repeated reads in narrow layers: **done, kept** | | Visual wake words 1.56x faster per area, 137µJ instead of 173µJ; keyword spotting unchanged (docs/nn_accel.md) |
 | 1.3 The reduced network on NVDLA | The comparison uses the full network on both | Speed per mm² for the same network, with memory |
-| 1.4 Faster loading on Caravel | The image takes 15 to 26ms, computing 2ms. Firmware only: flash clock from 1.07 to 1.88MB/s | Visual wake words passes in the simulation of the whole Caravel chip |
+| 1.4 Faster loading on Caravel | The image takes 15 to 26ms, computing 1.3ms. Firmware only: flash clock from 1.07 to 1.88MB/s | Visual wake words passes in the simulation of the whole Caravel chip |
 | 1.5 Accuracy on the official images | Only equality with TensorFlow Lite is shown, on other photos | Needs the test set, which can't be reached from here |
 
 **Decision A (owner): which memory goes into the next layout, if there is one.**
@@ -23,7 +23,7 @@ speed per area and energy per inference; a step that only trades area for speed 
 
 ## 2. One layout with everything in it
 
-Only after decision A, with the RTL frozen: partial sums, the gap setting, the chosen memory and whatever 1.2 keeps, in a single run.
+Only after decision A, with the RTL frozen: partial sums, the gap setting, the chosen memory and the changes of 1.2, in a single run.
 
 1. New floorplan (13 or 17 SRAM blocks instead of 16), checked with the early timing estimate before the long run.
 2. Layout, then timing at all corners, from -40C to 100C.

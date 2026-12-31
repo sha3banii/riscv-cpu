@@ -53,6 +53,46 @@ feature map; before, a layer with 16 channels took one operation per column, and
   Also run again: keyword spotting over the bus, anomaly detection, the clock switch, WFI, and riscv-arch-test (47 of 52, as before). So does the simulation of the whole
   Caravel chip: one input, no output wrong, 58,967 cycles.
 
+## Weights stay, pixels stream: narrow layers (2026-12-31, after the final layout)
+
+**In the RTL and simulated, not in a layout.** Visual wake words used 24% of the multipliers. Of its 254,753 cycles, 73,000 were waiting for a set
+of sums to be done before the next could start, 7 cycles for layers with 1 cycle of multiplications.
+
+| Visual wake words, 4KB + 64KB | Before | Now | |
+|---|---|---|---|
+| Cycles per image | 254,753 | **162,800** | **1.56x faster** |
+| Multipliers at work | 24% | 37% | |
+| Energy per image, before layout | 173µJ | **137µJ** | -21% |
+| Data memory accesses (8 bytes a time) | 235,000 | 182,000 | -23% |
+| Logic, synthesized (`soc_sta.sh`) | 0.9020mm² | 0.9063mm² | +0.5%; +0.15% with the memory |
+| Slowest path before layout, 1.60V, 100C | 10.76ns | 10.76ns | the same path |
+
+**So 1.56x the speed per area.** Keyword spotting gains nothing and loses next to nothing: 224,823 cycles for 4 inputs, was 225,179 (-0.2%); 53.2µJ, was
+53.0µJ (+0.5%, less than the sampling error).
+
+Four changes, with the cycles left after each:
+
+1. **Sets follow each other every 2 cycles** (249,000 to 215,000, a few gates): a set no longer waits for the one before to land, only for a place to go.
+   Before, that was so only for rows of 32 inputs or more.
+2. **Swapped order** (descriptor bit 26): the operand buffer holds the weights of 8 channels, and the pixels stream past. A set of sums is then a whole output
+   beat, instead of one byte of 8 beats, so nothing waits for 7 other channels. Weights and parameters are read once per 8 channels, not once per 8 pixels. It uses the
+   depthwise mode's way out of the requantizers; new are one bias per row and an output counter. `vww_model.py` takes it where it is faster.
+3. **Depthwise strips run along their long side**: the strips are 1 to 4 rows high, and the hardware reuses inputs down a column. With rows and columns exchanged in
+   the operation, and the kernel turned, it reads 24,000 beats instead of 38,000. No hardware.
+4. **The first layer without saved sums**: the image lies in memory so that a 3x3 kernel's inputs are one piece of 48 bytes. 3 of the 9 rows are there twice, copied by the
+   accelerator. The image buffer now has an 8KB block of its own, so both ports work at once. 2 to 4 together: 215,000 to 157,000. No hardware.
+
+- **A fault found on the way**, in the old design too, `r11` included: when the last group of pixels has fewer than 8, the check for "may the next set come?" ignored rows
+  that the group does not use, but the requantizer waits for them. With the core using the memory heavily at that moment, a set could be overwritten. Fixed, with less logic. It never
+  showed in the old design's random tests, only with the faster pace. Keyword spotting on `r11` is not affected: its timing does not depend on the input,
+  and a built-in check for exactly this stayed silent in all its simulations. Other programs for `r11` should let the core sleep while the accelerator works.
+- **Tests:** 4 x 1,200 random operation lists with 1,240 swapped operations, 650 with 16 banks, and the FPGA, slow-path and clock-gate variants; 60 photos, 0 outputs wrong; keyword
+  spotting with both memories; anomaly detection, layers, clock switch, 60 programs with sleep. On the synthesized gates, keyword spotting and two photos: 0 wrong. Four
+  planted faults are caught. riscv-arch-test was not run again: the core did not change.
+- **Simulating the latches:** a set can now land at the edge at which the requantizer reads the one before. In hardware that is an ordinary register-to-register path, covered by the
+  timing check; in a simulation without delays it was a race, and gave wrong outputs. The latch models now change when their clock falls. With a delay of 0.1ns instead, the failing
+  test passes as well.
+
 ## Final layout (`r11`, 2026-12-30)
 
 From the routed design with its extracted wires; the same rules for both layouts (5% variation allowance, 0.25ns

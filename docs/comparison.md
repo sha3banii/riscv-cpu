@@ -45,15 +45,15 @@ layout. One of its own convolution tests gives NVIDIA's published checksum, and 
 
 | | Same clock, any size | Per mm² of accelerator logic | Per mm² with memory |
 |---|---|---|---|
-| Keyword spotting | 2.0x | **8.0x** | 6.5x (ours with 48KB) |
-| Visual wake words | 1.4x | **5.5x** | not compared: weights outside the chip in both |
-| Image classification | 0.76x | **3.1x** | about 1.2x (ours with the 128KB it would need, not built) |
+| Keyword spotting | 2.0x | **7.9x** | 6.5x (ours with 48KB) |
+| Visual wake words | 1.5x | **6.0x** | not compared: weights outside the chip in both |
+| Image classification | 0.77x | **3.1x** | about 1.2x (ours with the 128KB it would need, not built) |
 
-- Areas: 0.6735mm² (RTL after `r11`) against 2.70mm², which leaves out NVDLA's pooling and normalization units, in its favour. Memory at our SRAM's
+- Areas: 0.678mm² (RTL after `r11`) against 2.70mm², which leaves out NVDLA's pooling and normalization units, in its favour. Memory at our SRAM's
   0.030mm² per KB, NVDLA with its 139KB. A smaller buffer is possible for NVDLA; its data and weights also need memory outside, not counted here.
 - Image classification with memory is a tie: both are then mostly SRAM.
 - Running row by row and dropping unused channels would cut what ours needs to 57 to 68KB for visual wake words and 95 to 107KB for image classification
-  (docs/design-notes.md, 2026-12-31). Visual wake words now runs that way in 64KB in simulation, 254,753 cycles. Most of it would help NVDLA too,
+  (docs/design-notes.md, 2026-12-31). Visual wake words now runs that way in 64KB in simulation, 162,800 cycles. Most of it would help NVDLA too,
   whose cycles for the reduced network are not measured: the table compares the full network on both.
 - Energy per keyword-spotting inference: at least 1.1x better, our whole chip against NVDLA's lower bound (below). Not compared for the other networks.
 
@@ -100,7 +100,7 @@ everything included. Ours: added up from measured layer shapes (`bench/nets/`), 
 
 | | Multipliers | Image classification | Visual wake words | Anomaly detection |
 |---|---|---|---|---|
-| **Ours** (RTL after `r11`) | 64 | 368,000 (53%) | 274,000 (43%) | 5,000 (83%), 8 inputs at a time |
+| **Ours** (RTL after `r11`) | 64 | 364,000 (54%) | 248,000 (47%) | 5,000 (83%), 8 inputs at a time |
 | NVDLA small, estimated from simulated layers | 64 | **281,000 (70%)** | 376,000 (31%) | not run |
 | Andes AnDLA I370 (FPGA, 60MHz) | 64 | **232,000 (84%)** | **245,000 (48%)** | 51,000 (8%) |
 | Asygn ColibryNPU (300MHz) | 16 | 807,000 (97%) | 489,000 (96%) | 17,300 (96%) |
@@ -118,7 +118,7 @@ Energy per inference, as published, against ours:
 | ST STM32U385, no accelerator | 966µJ | 519µJ | 32µJ |
 | **Ours, 130nm, computing only, estimated** | 470 to 690µJ | 280 to 510µJ | about 10µJ |
 | Ours scaled to 40nm / 22nm | 105 to 150 / 56 to 82µJ | 63 to 114 / 34 to 61µJ | 2 / 1µJ |
-| **Ours, reduced network in 64KB**: 173µJ simulated before layout, about 325µJ expected after | | scaled: about 73 / 39µJ | |
+| **Ours, reduced network in 64KB**: 137µJ simulated before layout, about 257µJ expected after | | scaled: about 58 / 31µJ | |
 
 - **Keyword spotting is where we lead** (53,153 cycles, against 84,000 for Andes and about 106,000 for NVDLA). On image classification, NVDLA and Andes are
   ahead in cycles: 3x3 layers with few channels suit them, and we have no memory for sums inside the accelerator. Per area ours is still ahead of NVDLA (above).

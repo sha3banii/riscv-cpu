@@ -26,11 +26,14 @@ fi
 if [ ! "$o/cells$a.v" -nt "$o/soc$a.v" ]; then
     cells=$(grep -oE '^ *sky130_fd_sc_hd__\w+' "$o/soc$a.v" | sort -u | tr -d ' ' | grep -v dlclkp | tr '\n' ' ')
     (cd "$root/sim"; "${YOSYS:-yowasp-yosys}" -q -p "read_liberty -ignore_miss_func ../build/power/sky130_fd_sc_hd__tt_025C_1v80.lib; select -set u $cells; delete =* @u %d; write_verilog -noattr ../build/power/cells$a.v")
+    # Latches change when their clock falls: their data is steady then, and a register that reads one at the edge that
+    # opens it gets the old value, as in hardware. Open at once, that would be a race here.
+    sed -i -E '/^  always @\*$/{N;s/always @\*\n    if \((.*)\) (\S+) = /always @(negedge \1)\n    \2 <= /}' "$o/cells$a.v"
 fi
-if [ ! -x "$o/obj$a/Vriscv_soc" ] || [ "$here/sim_gates.cpp" -nt "$o/obj$a/Vriscv_soc" ] || [ "$o/soc$a.v" -nt "$o/obj$a/Vriscv_soc" ]; then
+if [ ! -x "$o/obj$a/Vriscv_soc" ] || [ "$here/sim_gates.cpp" -nt "$o/obj$a/Vriscv_soc" ] || [ "$o/cells$a.v" -nt "$o/obj$a/Vriscv_soc" ]; then
     for s in 2 4; do sed "s/dlclkp_2/dlclkp_$s/" "$here/dlclkp_model.v"; done > "$o/dlclkp.v"
     verilator --cc --exe --build -j 4 --trace --trace-underscore --trace-depth 2 -O3 -MAKEFLAGS "OPT_FAST=-O1 OPT_SLOW=-O0" -Wno-fatal -Wno-lint -Wno-style --top-module riscv_soc \
         --Mdir "$o/obj$a" "$o/soc$a.v" "$o/cells$a.v" "$here/sram_count.v" "$o/dlclkp.v" "$here/sim_gates.cpp" > "$o/ver$a.log" 2>&1 || { grep -A3 -i error "$o/ver$a.log" | head -20; exit 2; }
 fi
-case $mode in accel|accel64) n=54000;; vww64) n=254800;; cpu) n=38000000;; cpu_tuned) n=19200000;; esac
+case $mode in accel|accel64) n=54000;; vww64) n=162800;; cpu) n=38000000;; cpu_tuned) n=19200000;; esac
 "$o/obj$a/Vriscv_soc" "$w/i.hex" "$w/d.hex" "$pc" $n "$o/$mode.vcd" "$nw" "$wl" "${extra[@]}" | tee "$o/$mode.txt"

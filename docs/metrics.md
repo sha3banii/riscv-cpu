@@ -418,3 +418,11 @@ Area:           one SRAM block more (17 instead of 16, +0.119mm²); logic 0.9020
 Clock:          10.76ns before layout at 1.60V, 100C, with both memories.
 Energy before layout, typical, 1.80V, without glitches: visual wake words **173µJ per image**, keyword spotting 53.0µJ, unchanged.
 Correctness:    riscv-arch-test 47 of 52, as before; 60 random programs with sleep; 1,000 random accelerator tests; anomaly detection, layer and clock-switch tests.
+
+## Update: narrow layers without pauses — 2026-12-31
+In the RTL after `r11`, not in a layout (docs/nn_accel.md, "Weights stay, pixels stream"). Visual wake words with `DATA_64K`: **162,800 cycles per image**, was 254,753; 1.30ms at 125MHz (typical, 1.80V, 25C). 60 photos, 0 of 120 outputs wrong.
+Keyword spotting: 224,823 cycles for 4 inputs, was 225,179, with both memories; 0 wrong.
+Area:           logic 0.9063mm² synthesized, was 0.9020mm² (+0.5%). Speed per area with memory, same clock: visual wake words 1.56x, keyword spotting 1.00x.
+Clock:          10.76ns before layout at 1.60V, 100C, unchanged.
+Energy before layout, typical, 1.80V, without glitches: visual wake words **137µJ per image** (139.4 and 135.5 for two photos), was 173µJ; keyword spotting 53.2µJ, was 53.0µJ.
+Correctness:    4,800 random operation lists, and variants; a rare fault of the old design fixed (docs/nn_accel.md). Synthesized gates right for both networks.

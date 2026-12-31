@@ -31,17 +31,15 @@ static void pad16(uint32_t a, int n) {                   // n bytes of the input
 #define pad(a, n) do { _Static_assert((n) % 16 == 0, "pad"); pad16(a, n); } while (0)
 // The first layer's operations. They lie where layer 7's last rows go, so every image makes them again.
 static void make_list0(void) {
-    static const uint32_t back[8] = KEPT_BACK, keep[8] = KEEP;
+    static const uint32_t back[8] = KEPT_BACK, twice[8] = TWICE, keep[8] = KEEP;
     volatile uint32_t *d = MEM(LIST0);
-    for (int k = 0; k < 8; k++) { d[k] = back[k]; d[8 * 33 + k] = keep[k]; }
-    d += 8;
+    for (int k = 0; k < 8; k++) { d[k] = back[k]; d[8 + k] = twice[k]; d[8 * (N0 - 1) + k] = keep[k]; }
+    d += 16;
     for (int j = 0; j < 4; j++) {
-        uint32_t w = W0, x = XA + 16 * j, y = B0 + (2 + j) * R0 + 8;
-        for (int q = 0; q < 4; q++, x += q > 1 ? 72 : 0, y += 8)
-            for (int c = 0; c < 2; c++, d += 8, w += 192) {
-                d[0] = c ? D1 : D0; d[1] = x + 72 * c; d[2] = w; d[3] = y;
-                d[4] = NEW; d[5] = D5; d[6] = D6; d[7] = P0;
-            }
+        uint32_t w = W0, x = XA + XJ * j, y = B0 + (2 + j) * R0 + 8;
+        for (int q = 0; q < 4; q++, x += q > 1 ? 24 : 0, y += 8, d += 8, w += 384) {
+            d[0] = D0; d[1] = x; d[2] = w; d[3] = y; d[4] = 0; d[5] = D5; d[6] = D6; d[7] = P0;
+        }
     }
 }
 static void strip(int i) {
@@ -51,9 +49,10 @@ int main(void) {
     int i = *MEM(0xFFF0);
     if (i == 0) {
         make_list0();
-        pad(B0, 6 * R0); pad(B4, 4 * R4); pad(XA + 36 * 72, 64); MEM(XA + 36 * 72)[16] = MEM(XA + 36 * 72)[17] = 0x80808080u;   // right of the image
+        pad(B0, 6 * R0); pad(B4, 4 * R4);
     }
-    if (i == 11) for (int b = 0; b < 36; b++) MEM(XA + 72 * b + 64)[0] = MEM(XA + 72 * b + 64)[1] = 0x80808080u;   // below the image
+    for (uint32_t a = XA + 36 * 24; a < XA + 4 * XJ; a += XJ) MEM(a)[0] = MEM(a)[2] = MEM(a)[4] = 0x80808080u;           // right of the image
+    if (i == 11) for (int b = 0; b < 36; b++) MEM(XA + 3 * XJ + 24 * b + 16)[0] = MEM(XA + 3 * XJ + 24 * b + 16)[1] = 0x80808080u;   // below the image
     strip(i);
     run(LIST0);
     run(LIST1);

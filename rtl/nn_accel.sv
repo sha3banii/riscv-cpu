@@ -20,6 +20,9 @@
 //              64 MACs per cycle. With 64 pixels and 64 channels or more ("roll") the weights go
 //              round without a pause: row r changes pixel when channel group r
 //              comes by, and its next inputs replace the old ones on port B during their last use.
+//              Swapped: the buffer holds the weights of 8 channels instead, and all pixels' inputs stream past them. Each
+//              set of sums is a finished output beat, and weights and parameters are read once per 8 channels. Faster for
+//              short rows, few channels or many pixels; each 8 channels read all inputs again.
 //   DEPTHWISE  out[p][c] = rq(bias[c] + sum_t (in[p+t][c] + 128) * w[t][c])
 //              Depthwise convolution (stride 1) and average pooling. The
 //              weights sit in the buffer and the inputs stream, two output columns at a
@@ -39,6 +42,7 @@
 //      (depthwise), K >= 2
 //      [15:8] output channels/8 - 1   [23:16] output zero point (signed)
 //      [24] start from saved sums  [25] save the sums instead of finishing (matmul, K >= 4)
+//      [26] swapped (matmul, not with [24] or [25]): the same result, computed in the other order
 //   1  input address     2  stream address     3  output address
 //   4  [15:0] bytes per input pixel, [31:16] per input row   (depthwise)
 //      [15:0] address of the sums (matmul with [24] or [25])
@@ -138,6 +142,7 @@ module nn_accel #(
   logic [7:0]  c_wm1, c_hm1, c_nxm1, c_nym1, c_kwm1, c_khm1;
   logic        c_pad;
   logic        c_psl, c_pss;                         // load, save the sums
+  logic        c_swp;                                // matmul: weights in the buffer, pixels streamed (swapped)
   logic [15:3] c_ps;
 
   // ---- Request register and read tags --------------------------------
@@ -254,8 +259,8 @@ module nn_accel #(
     px_le8       <= px_left <= 16'd8;
     kx_hi1       <= c_kwm1 + 8'd1;
     kl           <= c_dw ? c_km1 : {1'b0, c_km1[3:1]};
-    roll         <= !c_dw && !c_psl && !c_pss && c_ncgm1 >= 8'd7 && c_npx[15:6] != 10'd0;
-    nr           <= roll ? 3'd0 : (px_left >= 16'd8) ? 3'd7 : 3'(px_left[2:0] - 3'd1);
+    roll         <= !c_dw && !c_swp && !c_psl && !c_pss && c_ncgm1 >= 8'd7 && c_npx[15:6] != 10'd0;
+    nr           <= roll ? 3'd0 : (c_swp || px_left >= 16'd8) ? 3'd7 : 3'(px_left[2:0] - 3'd1);
   end
 
   logic [15:0] a_tap_x, a_krow_y, a_px_x;
@@ -283,8 +288,9 @@ module nn_accel #(
     gen_tag.rv  = act;
     case (state)
       S_DESC:   begin gen_v = 1'b1; gen_addr = dptr; gen_tag.desc = 1'b1; end
-      S_MM_BUF: begin gen_v = mm_q; gen_addr = iptr; gen_tag.bufw = 1'b1; gen_tag.sel = row; end
+      S_MM_BUF: begin gen_v = mm_q; gen_addr = c_swp ? sptr : iptr; gen_tag.bufw = 1'b1; gen_tag.sel = c_swp ? {row[0], row[2:1]} : row; end
       S_MAC: begin
+        if (c_swp) gen_addr = iptr;
         gen_tag.mac   = 1'b1;
         gen_tag.fv    = {4{k == 0}};
         gen_tag.last  = k == kl;
@@ -358,10 +364,10 @@ module nn_accel #(
   logic        par_want, par_ok, take_par, par_use;
   logic        ps_mid;                  // neither bias nor multiplier used
   assign ps_mid   = c_psl && c_pss;
-  assign par_use  = state == S_MAC && take_rd && k == 4'd0 && !ps_mid;
-  assign par_want = c_dw ? (state == S_DW_W || state == S_DW_MAC) && !p_out[3] && dwp == 3'd0
+  assign par_use  = state == S_MAC && take_rd && k == 4'd0 && !ps_mid && !c_swp;
+  assign par_want = c_dw || c_swp ? (state == S_DW_W || state == S_DW_MAC || state == S_MM_BUF || state == S_MAC) && !p_out[3] && dwp == 3'd0
                          : (state == S_MM_BUF || state == S_MAC) && p_out < 4'd3 && !ps_mid;
-  assign par_ok   = c_dw ? p_have[3] : p_have != 4'd0 || ps_mid;
+  assign par_ok   = c_dw || c_swp ? p_have[3] : p_have != 4'd0 || ps_mid;
   always_ff @(posedge cclk) begin
     if (!rst_ni || state == S_START || state == S_DW_GAP) begin
       p_out  <= 4'd0;
@@ -379,7 +385,7 @@ module nn_accel #(
       pptr <= pptr + 13'd1;
       if (pch == 3'd7) begin
         pcg <= pcg + 8'd1;
-        if (!c_dw && pcg == c_ncgm1) begin
+        if (!c_dw && !c_swp && pcg == c_ncgm1) begin
           pcg  <= 8'd0;
           pptr <= c_par;
         end
@@ -474,20 +480,35 @@ module nn_accel #(
         end
 
         // ---- matmul ----
+        // Swapped: the buffer gets the weights of 8 channels, channels 2u and 2u + 1 in rows u and u + 4,
+        // then every pixel's inputs pass once: a set of accumulators is an output beat.
         S_MM_BUF: if (take_rd) begin
-          iptr <= iptr_n;
+          if (c_swp) sptr <= sptr + 13'd1;
+          else       iptr <= iptr_n;
           k    <= (k == kl) ? 4'd0 : k + 4'd1;
           if (k == kl) begin
             row      <= row + 3'd1;
             act[row] <= 1'b1;
             if (row == nr) begin
               row   <= 3'd0;
-              sptr  <= c_stream;
+              if (!c_swp) sptr <= c_stream;
               state <= S_MAC;
             end
           end
         end
-        S_MAC: if (take_rd) begin
+        S_MAC: if (take_rd && c_swp) begin
+          iptr <= iptr_n;
+          k    <= (k == kl) ? 4'd0 : k + 4'd1;
+          if (k == kl) begin
+            px_left <= px_left - 16'd1;
+            if (!px_more) begin
+              px_left <= c_npx;
+              iptr    <= c_in;
+              ncg     <= g_nxt;
+              state   <= (ncg == c_ncgm1) ? S_DRAIN : S_DW_GAP;
+            end
+          end
+        end else if (take_rd) begin
           sptr <= sptr + 13'd1;
           k    <= (k == kl) ? 4'd0 : k + 4'd1;
           if (k == kl) begin
@@ -574,7 +595,7 @@ module nn_accel #(
         // beats on port A too), its parameters once this group is requantized.
         S_DW_GAP: begin
           if (c_rewind) sptr <= c_stream;
-          state <= S_DW_W;
+          state <= c_dw ? S_DW_W : S_MM_BUF;
         end
 
         S_DRAIN: if (results_done) begin
@@ -637,6 +658,7 @@ module nn_accel #(
   assign c_psl  = dw[0][24] && !c_dw;
   assign c_pss  = dw[0][25] && !c_dw;
   assign c_ps   = dw[4][15:3];
+  assign c_swp  = dw[0][26] && !c_dw;
 
   // ---- Operand buffer: 64 beats ----------------------------------------
   // Written from the memory beat (t2) and read in the same stage into bufq,
@@ -757,9 +779,13 @@ module nn_accel #(
   // row's saved sum, from port B.
   logic [7:0][23:0] bias0;
   logic [23:0]      bias_ch;
+  logic [7:0][23:0] bias_r;                // swapped: a row is a channel
   logic [191:0]     bias0_d, bias0_q;
   assign bias_ch = c_dw ? p_bias[0] : p_bias[m0.sel];
-  assign bias0_d = c_psl ? {3{memb_rdata_i}} : {8{bias_ch}};
+  for (genvar r = 0; r < 8; r++) begin : g_bias_r
+    assign bias_r[r] = c_swp ? p_bias[2*(r % 4) + r/4] : bias_ch;
+  end
+  assign bias0_d = c_psl ? {3{memb_rdata_i}} : bias_r;
   assign bias0   = bias0_q;
   for (genvar g = 0; g < 3; g++) begin : g_bias0
     nn_reg #(.W(64)) u_r (.clk_i(clk_i), .en_i(c_psl ? ps2_v && bt2_idx[1:0] == 2'(3 - g) : m0.mac && m0.fv != 4'b0),
@@ -831,7 +857,11 @@ module nn_accel #(
   // requantized, rq_n of them in hold, each with one or two columns. They come and go in slot order.
   logic [2:0] dwp, rq_n;
   logic [3:0] rq_nd;
-  logic       rq_dend;                     // a depthwise set's last step
+  logic       rq_dend, sw_end;             // a depthwise, a swapped set's last step
+  logic       sw_q;
+  logic [2:0] rq_w;                        // swapped: the set's output beat
+  nn_slow #(.W(1), .COPY(33)) u_swq (.clk_i(cclk), .en_i(1'b1), .d_i(c_swp), .q_o(sw_q));
+  assign sw_end  = sw_q && rq_go && rq_l;
   assign rq_dend = dw_q && rq_go && rq_l && (rq_r[2] || !rq_nd[rq_r[1:0]]);
   logic [7:0] rpar, wpar;
   logic [3:0] rq_v;                        // units in use
@@ -846,24 +876,24 @@ module nn_accel #(
   // or more later, so: once the steps left cannot be held up, their output beats being
   // free. (Matmul. Depthwise: once the slot's last set is requantized.)
   logic [1:0] fly;                         // sets on their way to hold
-  logic rows_free;
-  always_comb begin
-    rows_free = 1'b1;
-    for (int r = 0; r < 8; r++)
-      if (opend[r] && rq_act[r] && rq_first && 3'(r) >= rq_r)
-        rows_free = 1'b0;
-  end
+  logic rows_free;                         // all rows, also those without a pixel now: rq_go waits for them too
+  assign rows_free = !(rq_first && (opend[7:4] != 0 || (!rq_r[2] && opend[3:0] != 0)));
   // From a cycle earlier; once true it stays true until the next set lands.
   logic set_ok;
   always_ff @(posedge cclk) set_ok <= rst_ni && !m1_last && (!rq_on || rows_free);
-  // Matmul with 4 beats of weights or more: sets are at least 4 cycles apart and
-  // take 2 steps. After one that cannot be held up (not channel 2, see above) the next follows without waiting for it to land.
-  logic follow;
+  // Matmul: a set takes 2 steps, and sets are kept 2 cycles apart (apart). After one that cannot be held up the
+  // next follows without waiting for it to land: any but channel 2 (see above), and channel 2 too once
+  // the rows' previous beats have left (opend is set again only by channel 2 itself).
+  logic follow, after2, apart;
+  assign apart = !(req_v && req_tag.last);
   always_ff @(posedge cclk)
-    if (!rst_ni || state == S_START) follow <= 1'b0;
-    else if (take_rd && gen_tag.last) follow <= !c_dw && c_km1[3:1] >= 3'd3 && ch != 3'd2;
+    if (!rst_ni || state == S_START) {follow, after2} <= 2'b0;
+    else if (take_rd && gen_tag.last) {follow, after2} <= {!c_dw && ch != 3'd2, !c_dw && ch == 3'd2};
+    else if (after2 && opend == 8'b0) follow <= 1'b1;
+  // Swapped: a set's beat has left before the set 8 later needs its place: sets come at most every 2 cycles, take 12,
+  // and beats leave one a cycle, first in line; what stops port B (the core) stops the sets too.
   // Saving: one beat may still be waiting. When the read is granted, port B is free too and takes it.
-  assign last_ok      = c_dw ? !dwp[2] : c_pss ? fly == 2'd0 && !psw_n[1] : (fly == 2'd0 && set_ok) || follow;
+  assign last_ok      = c_dw ? !dwp[2] : c_swp ? apart : c_pss ? fly == 2'd0 && !psw_n[1] : (fly == 2'd0 && set_ok) || (follow && apart);
   assign results_done = fly == 2'd0 && dwp == 3'd0 && !rq_on && opend == 0 && psw_n == 2'd0;
 
   logic [3:0]       q_v, q_par;            // finished bytes
@@ -874,21 +904,22 @@ module nn_accel #(
   logic [34:0] rq_pm;                      // matmul: the channel's {multiplier, shift}
   assign rq_pm = {p_mul[rq_sel], p_shr[rq_sel]};
   for (genvar u = 0; u < 4; u++) begin : g_rq
-    logic [2:0]  word, lane;               // output beat, byte; lane: also the parameter set
+    logic [2:0]  from, word, lane;         // row of hold; output beat, byte; lane: also the parameter set
     logic [23:0] h;
     logic [34:0] pm;
-    assign word = dw_q ? rq_r : {rq_r[2], 2'(u)};
-    assign lane = dw_q ? {2'(u), rq_l} : rq_sel;
-    assign pm   = !dw_q ? rq_pm : rq_l ? {p_mul[2*u + 1], p_shr[2*u + 1]} : {p_mul[2*u], p_shr[2*u]};
+    assign from = dw_q ? rq_r : {rq_r[2], 2'(u)};
+    assign word = sw_q ? rq_w : from;
+    assign lane = dw_q || sw_q ? {2'(u), rq_l} : rq_sel;
+    assign pm   = !(dw_q || sw_q) ? rq_pm : rq_l ? {p_mul[2*u + 1], p_shr[2*u + 1]} : {p_mul[2*u], p_shr[2*u]};
     // Unit u only ever takes lanes 2u and 2u+1, and lane 0 of rows u and u+4.
     for (genvar r = 0; r < 8; r++) begin : g_row
       if (r % 4 == u && u != 0) assign hr[u][r] = !dw_q ? hold[r][0] : rq_l ? hold[r][2*u + 1] : hold[r][2*u];
       else if (u == 0)          assign hr[u][r] = (dw_q && rq_l) ? hold[r][1] : hold[r][0];
       else                      assign hr[u][r] = rq_l ? hold[r][2*u + 1] : hold[r][2*u];
     end
-    nn_mux4 #(.W(24)) u_m0 (.d_i(hr[u][3:0]), .sel_i(word[1:0]), .q_o(hh[u][0]));
-    nn_mux4 #(.W(24)) u_m1 (.d_i(hr[u][7:4]), .sel_i(word[1:0]), .q_o(hh[u][1]));
-    assign h = hh[u][word[2]];
+    nn_mux4 #(.W(24)) u_m0 (.d_i(hr[u][3:0]), .sel_i(from[1:0]), .q_o(hh[u][0]));
+    nn_mux4 #(.W(24)) u_m1 (.d_i(hr[u][7:4]), .sel_i(from[1:0]), .q_o(hh[u][1]));
+    assign h = hh[u][from[2]];
     nn_requant u_rq (
         .clk_i(clk_i), .cclk_i(cclk), .rst_ni(rst_ni), .single_i(c_single), .yzp_i(c_yzp),
         .v_i(rq_go && rq_v[u]), .x_i(h), .mul_i(pm[34:4]), .shr_i(pm[3:0]),
@@ -907,7 +938,7 @@ module nn_accel #(
       else if (m1_last && !c_pss) rq_rem <= (m1.rv[7:4] != 4'b0) ? 2'd2 : 2'd1;
       else if (rq_go)   rq_rem <= rq_rem - 2'd1;
       fly  <= fly + 2'(!c_dw && take_rd && gen_tag.last) - 2'(!dw_q && m1_last);
-      dwp  <= dwp + 3'(c_dw && take_rd && gen_tag.last) - 3'(rq_dend);
+      dwp  <= dwp + 3'((c_dw || c_swp) && take_rd && gen_tag.last) - 3'(rq_dend || sw_end);
       rq_n <= rq_n + 3'(dw_q && m1_last) - 3'(rq_dend);
     end
     if (m1_last) rq_nd[m1.sel[1:0]] <= m1.nd;
@@ -922,8 +953,11 @@ module nn_accel #(
       else if (rq_dend) rq_r <= {1'b0, rq_r[1:0] + 2'd1};
       else if (rq_l)    rq_r <= {1'b1, rq_r[1:0]};
     end
+    if (state == S_START)  rq_w <= 3'd0;
+    else if (sw_end)       rq_w <= rq_w + 3'd1;
     if (state == S_START) rpar <= 8'b0;
-    else if (rq_go && (dw_q ? rq_l : rq_sel == 3'd7))
+    else if (sw_end)      rpar[rq_w] <= !rpar[rq_w];
+    else if (!sw_q && rq_go && (dw_q ? rq_l : rq_sel == 3'd7))
       for (int u = 0; u < 4; u++)
         if (rq_v[u] && (!dw_q || u == 0)) rpar[dw_q ? rq_r : {rq_r[2], 2'(u)}] <= !rpar[dw_q ? rq_r : {rq_r[2], 2'(u)}];
   end
@@ -991,7 +1025,9 @@ module nn_accel #(
       wact   <= 8'b1;
       w_r1   <= 1'b0;
     end else begin
-      if (rq_go && rq_first) begin
+      if (sw_q) begin
+        if (rq_go && !rq_l) opend[rq_w] <= 1'b1;
+      end else if (rq_go && rq_first) begin
         if (dw_q) opend[rq_r] <= 1'b1;
         else for (int u = 0; u < 4; u++) if (rq_v[u]) opend[{rq_r[2], 2'(u)}] <= 1'b1;
       end
@@ -1001,7 +1037,12 @@ module nn_accel #(
         opend[wptr]  <= 1'b0;
         oready[wptr] <= 1'b0;
         wpar[wptr]   <= !wpar[wptr];
-        if (!w_vend) begin
+        if (c_swp) begin                   // pixels, channel groups
+          wptr   <= wptr + 3'd1;
+          w_left <= w_left == 16'd1 ? c_npx : w_left - 16'd1;
+          waddr  <= w_left == 16'd1 ? wch + 16'd8 : waddr_p;
+          if (w_left == 16'd1) wch <= wch + 16'd8;
+        end else if (!w_vend) begin
           wptr  <= c_dw ? {1'b1, wptr[1:0]} : wptr + 3'd1;
           waddr <= waddr_p;
         end else if (c_dw) begin
@@ -1047,6 +1088,8 @@ module nn_accel #(
       $error("nn_accel: descriptor with K < 2, K odd (matmul) or no pixels");
     if (state == S_START && (c_psl || c_pss) && c_km1 < 4'd3)
       $error("nn_accel: saved sums with K < 4");
+    if (state == S_START && c_swp && (c_psl || c_pss))
+      $error("nn_accel: swapped with saved sums");
     if (m1_last && c_pss && psw_n != 2'd0 && !(psw_n == 2'd1 && take_psw))
       $error("nn_accel: sums overwritten before they were saved");
     if (state == S_START && c_dw && c_khm1 > 8'd3 && c_nym1 > 8'd3)

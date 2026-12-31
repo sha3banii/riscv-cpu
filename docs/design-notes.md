@@ -4900,3 +4900,14 @@ before layout: `r11`'s final 99.2µJ for keyword spotting was 53.0µJ at this st
 - Accesses are counted exactly; the logic comes from 3% of the cycles, in 40 and 67 windows. Sampled and counted SRAM energy differ by 2% and 5%.
 - Not included: writing the image into memory, 1.0µJ for the SRAM plus the bus. The outputs were right on the gates too.
 - Expected after layout: about 325µJ, if it grows as keyword spotting did.
+
+## 2026-12-31 — Narrow layers: change the order, not the size
+
+The user asked for fewer pauses and fewer repeated memory reads in narrow layers. Counting why the multipliers waited showed that more hardware was not the answer: 8 pixels in
+the buffer and weights streaming is the wrong way round when rows are short. Keeping the weights and streaming the pixels, plus turned strips and a better image
+layout, gives visual wake words 1.56x the speed per area and 21% less energy for 0.5% more logic. Details, figures and the fault found: docs/nn_accel.md.
+
+- **Rejected: a second copy of the whole output buffer.** It would remove the same waits for about 1% more logic, but none of the repeated reads.
+- **Rejected: a counter that keeps sets from overrunning the output buffer.** The pace already guarantees it: at most 7 of 8 places in use, by calculation and in simulation. An
+  assertion watches it.
+- **Left:** copying rows between strips, about 20,000 cycles (12%), limited by the 4 bytes per cycle of the requantizers. Avoiding it needs 1.6KB more than is free.

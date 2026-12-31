@@ -53,10 +53,11 @@ ph = np.zeros((4, 2, 8, 24), np.int64)               # [place][column of 8 bytes
 for q, sh in enumerate((0, 6, 4, 2)):
     for t in range(9):
         for k in range(3): p = sh + 3 * (t % 3) + k; ph[q, p // 8, :, 8 * (t // 3) + p % 8] = W0[t, k]
-c0['w'] = add(i8(ph))
+c0['w'] = add(i8(ph.transpose(0, 2, 1, 3)))          # an output's 48 weights in one piece
 for i in (12, 14, 10, 8, *(i for i in range(1, len(CV)) if i not in (12, 14, 10, 8))):
     l = CV[i]; W = l['W']; oc = len(l['b'])
-    if l['k'] == 'dw': l['w'] = add(i8(W.reshape(9, oc // 8, 8).transpose(1, 0, 2)))
+    if l['k'] == 'dw':                                # the strips' layers run along the rows (turned), so their kernels are turned too
+        W = W.reshape(3, 3, oc // 8, 8); l['w'] = add(i8((W.transpose(1, 0, 2, 3) if i < 8 else W).reshape(9, oc // 8, 8).transpose(1, 0, 2)))
     elif i == 14: l['w'] = add(i8(W.reshape(112, oc).T[:, :64])); l['w2'] = add(i8(W.reshape(112, oc).T[:, 64:]))
     elif l['k'] == 'fc': l['w'] = add(i8(np.concatenate([W.T, np.zeros((6, W.shape[0]), int)])))
     else: l['w'] = add(i8(W.reshape(-1, oc).T))
@@ -71,16 +72,21 @@ MEAN = add(params([0] * 8, [round((1 << 31) / 9)] * 8, [0] * 8))          # / 9,
 # ---- operations ----
 def mm(x, w, y, npx, k, oc, p, gap=0, pitch=0, zo=-128, single=0, ld=0, sv=0, sums=0):
     assert k % 8 == 0 and oc % 8 == 0
-    return [single << 1 | (k // 4 - 1) << 4 | (oc // 8 - 1) << 8 | (zo & 255) << 16 | ld << 24 | sv << 25, x, w, y, sums, npx | (pitch or oc) << 16, gap & 0xFFFF, p]
+    # Swapped (weights in the buffer, pixels streamed): the same result; taken where it is faster.
+    b = k // 8; plain = npx * b + -(-npx // 8) * oc * max(b, 3.6); swap = oc * b + oc // 8 * (npx * max(b, 2) + 6)
+    sw = int(not (ld or sv) and not (oc >= 64 and npx >= 64) and swap < plain)
+    return [sw << 26 | single << 1 | (k // 4 - 1) << 4 | (oc // 8 - 1) << 8 | (zo & 255) << 16 | ld << 24 | sv << 25, x, w, y, sums, npx | (pitch or oc) << 16, gap & 0xFFFF, p]
 def dw(x, w, y, wi, hi, c, p, px, row, oc=0, orow=0, kw=3, kh=3, pad=0, zo=-128, rew=0):
     nx, ny = wi + 2 * pad - kw + 1, hi + 2 * pad - kh + 1; oc = oc or c
-    return [1 | rew << 3 | (kw * kh - 1) << 4 | (c // 8 - 1) << 8 | (zo & 255) << 16, x, w, y, px | (row & 0xFFFF) << 16, (orow or nx * oc) | oc << 16,
+    return [1 | rew << 3 | (kw * kh - 1) << 4 | (c // 8 - 1) << 8 | (zo & 255) << 16, x, w, y, px & 0xFFFF | (row & 0xFFFF) << 16, (orow or nx * oc) | oc << 16,
             wi - 1 | (hi - 1) << 8 | (nx - 1) << 16 | (ny - 1) << 24, p | (kw - 1) << 16 | (kh - 1) << 24 | pad << 31]
 def copy(x, y, wi, h, px=8, row=0, oc=8, orow=0, w=None):   # 8 bytes per step; a kernel of 1 x 2 whose second weight is 0
     return dw(x, TWO if w is None else w, y, wi, h + 1, 8, SAME, px, row or 8 * wi, oc, orow or 8 * wi, 1, 2)
 def full(i, x, y, npx, **a): l = CV[i]; return mm(x, l['w'], y, npx, l['W'].shape[-2], len(l['b']), l['p'], **a)
 def deep(i, x, y, wi, hi, px=0, row=0, **a):
-    l = CV[i]; c = len(l['b']); return dw(x, l['w'], y, wi, hi, c, l['p'], px or c, row or wi * c, **a)
+    l = CV[i]; c = len(l['b'])
+    if i < 8: return dw(x, l['w'], y, hi, wi, c, l['p'], row or wi * c, px or c, (wi - 2) * c, c)      # turned: a step in x is a row of the map
+    return dw(x, l['w'], y, wi, hi, c, l['p'], px or c, row or wi * c, **a)
 
 # Memory after the parameters: the two lists, then the maps. In the strips' part each buffer holds the rows still needed
 # (old) followed by the new ones, so an operation finds its input rows in one piece.
@@ -89,24 +95,23 @@ LIST1 = add(bytes(32 * N1)); LIST2 = add(bytes(32 * N2)); base = at; END = 0xFE8
 def buf(n):
     global at
     a = at; at += n; return a
-L7 = buf(4608)                    # layer 7's output, 12 rows; the last 3 come after the first layer's operations are done:
-LIST0 = L7 + 9 * 384              # so these are here until then, 34 of them
-XA = buf(37 * 72)                 # 9 image rows, in columns of 8 bytes; layers 1, 3, 5 and 7 also use this place
+XJ = 37 * 24; XA = buf(4 * XJ)    # the image: 3 rows for each of 4 output rows, in columns of 8 bytes; layers 1, 3, 5 and 7 also use this place
 XS = buf(288)                     # the image row that the next strip needs too
+L7 = buf(4608)                    # layer 7's output, 12 rows; the last 3 come after the first layer's operations are done:
+LIST0 = L7 + 9 * 384              # so these are here until then
 R0 = 50 * 8; B0 = buf(6 * R0)     # layer 0: 2 old + 4 new rows, a pixel of padding on both sides
 R4 = 26 * 32; B4 = buf(4 * R4)    # layer 4: 2 + 2, the same
+assert XA >> 13 == XA + 4 * XJ - 1 >> 13 < B0 >> 13              # different 8KB blocks: the accelerator's two ports work at the same time
 R6 = 25 * 32; B6 = buf(2 * R6)    # layer 6: 2 + 2, padding on the right; its new rows share their place with layer 2's
 R2 = 49 * 16; NEW = buf(4 * R2)   # layer 2: 4 new rows, last one first, then the old one
 O2 = buf(R2)
 print(f'weights {nweights}, parameters {LIST1 - nweights}, lists {base - LIST1}, maps {at - base} of {END - base}'); assert at <= END, at - END
 r2 = lambda k: NEW + (4 - k) * R2                                         # layer 2's row k, 0 the old one
-list0 = [copy(XS, XA, 36, 1, oc=72)]                                      # the kept image row back in place
+list0 = [copy(XS, XA, 36, 1, oc=24), copy(XA + 16, XA + XJ, 36, 3, px=24, row=XJ, oc=24, orow=XJ)]   # the kept image row back in place; rows used twice
 for j in range(4):
     for q in range(4):
-        for c in range(2):
-            list0.append(mm(XA + 72 * ((0, 0, 1, 2)[q] + c) + 16 * j, c0['w'] + 192 * (2 * q + c), B0 + (2 + j) * R0 + 8 * (1 + q), 12, 24, 8, c0['p'],
-                            gap=192, pitch=32, sv=1 - c, ld=c, sums=NEW))
-list0.append(copy(XA + 64, XS, 36, 1, px=72))
+        list0.append(mm(XA + XJ * j + 24 * (0, 0, 1, 2)[q], c0['w'] + 384 * q, B0 + (2 + j) * R0 + 8 * (1 + q), 12, 48, 8, c0['p'], gap=24, pitch=32))
+list0.append(copy(XA + 3 * XJ + 16, XS, 36, 1, px=24)); N0 = len(list0); assert N0 * 32 <= 3 * 384
 list1 = [copy(NEW, NEW + 768, 2, 4, row=R2, orow=R2, w=ZERO),             # padding right of layer 2's new rows
          deep(1, B0, XA, 50, 6), copy(B0 + 4 * R0, B0, 2, R0 // 8)] + [full(2, XA + 384 * j, r2(1 + j), 48) for j in range(4)]
 A1 = len(list1)                                                           # the lower edge: layer 2 needs a padding row here
@@ -118,9 +123,9 @@ A3 = len(list1)
 list1 += [deep(7, B6, XA, 25, 3), copy(XA, L7, 4, 12, row=64), copy(B6 + 2 * R6, B6, 2, R6 // 8)]
 PICK = LIST1 + 32 * (A3 + 1) + 12; assert len(list1) == N1, len(list1)
 # whole maps: from one end of the memory to the other and back
-P, Q = L7, END - 9216; assert Q >= P + 9216
+P, Q = base, END - 9216; assert Q >= P + 9216 and Q >= L7 + 4608
 S14 = P + 4032; assert S14 + 40 * 64 * 3 <= Q + 9216 - 2304
-list2 = [full(8, P, Q, 144), deep(9, Q, P, 12, 12, pad=1), full(10, P, Q, 144), deep(11, Q, P, 12, 12, pad=1)]
+list2 = [full(8, L7, Q, 144), deep(9, Q, P, 12, 12, pad=1), full(10, P, Q, 144), deep(11, Q, P, 12, 12, pad=1)]
 list2 += [full(12, P + (2 * r + 1) * 768 + 64, Q + r * 672, 6, gap=64) for r in range(6)] + [deep(13, Q, P, 6, 6, pad=1)]
 l = CV[14]; Q2 = Q + 9216 - 2304
 list2 += [mm(P, l['w'], Q2, 36, 64, 64, l['p'], gap=48, sv=1, sums=S14), mm(P + 64, l['w2'], Q2, 36, 48, 64, l['p'], gap=64, ld=1, sums=S14)]
@@ -131,7 +136,7 @@ list2 += [deep(23, x, y, 6, 6, pad=1)] + [full(24, y + (2 * r + 1) * 192 + 32, x
 l = CV[27]; assert (l['zi'], len(list2)) == (-128, N2 - 2), len(list2)
 FCO = Q + 1024; list2 += [dw(x, ONE, y, 3, 3, 24, MEAN, 24, 72, rew=1), mm(y, l['w'], FCO, 1, 24, 8, l['p'], zo=l['zo'], single=1)]
 def pack(lst): return b''.join(struct.pack('<8I', *(v & 0xFFFFFFFF for v in (d[0] | (i == len(lst) - 1) << 2, *d[1:]))) for i, d in enumerate(lst))
-put(LIST1, pack(list1)); put(LIST2, pack(list2)); assert len(pack(list0)) <= 3 * 384
+put(LIST1, pack(list1)); put(LIST2, pack(list2))
 
 # ---- a plain model of the operations ----
 M = np.frombuffer(mem, np.uint8).copy(); S8 = lambda v: v.astype(np.int8).astype(np.int64)
@@ -170,7 +175,7 @@ def execute(lst):
 def fill(a, n): M[a:a + n] = 128
 def strip(X, i):                                       # what the host writes before pass i: (address, 8 bytes)
     X = X.astype(np.int8).view(np.uint8).reshape(96, 288); r = [(XS + b, X[0, b:b + 8]) for b in range(0, 288, 8)] if i == 0 else []
-    return r + [(XA + 9 * b + 8 * k, X[8 * i + k, b:b + 8]) for k in range(1, 9) if 8 * i + k < 96 for b in range(0, 288, 8)]
+    return r + [(XA + (k - 1) // 2 * XJ + 3 * b + 16 - 8 * (k % 2), X[8 * i + k, b:b + 8]) for k in range(1, 9) if 8 * i + k < 96 for b in range(0, 288, 8)]
 def whole_run(X):                                      # as vww.c does it
     fill(B0, 6 * R0); fill(B4, 4 * R4)
     def go(l, i):
@@ -180,9 +185,9 @@ def whole_run(X):                                      # as vww.c does it
     for i in range(14):
         if i < 12:
             for a, d in strip(X, i): M[a:a + 8] = d
-            fill(XA + 36 * 72, 72)
+            for j in range(4): fill(XA + j * XJ + 36 * 24, 24)
             if i == 11:
-                for b in range(36): fill(XA + 72 * b + 64, 8)
+                for b in range(36): fill(XA + 3 * XJ + 24 * b + 16, 8)
             go(list0, None); go(list1, i)
             if i == 0: fill(B4, R4)
         elif i == 12: fill(B0 + 2 * R0, R0); go(list1[:A1], i); fill(r2(2), R2); go(list1[A1:A2], i); fill(B4 + 3 * R4, R4); go(list1[A2:], i)
@@ -211,8 +216,8 @@ open(f'{out}/x.hex', 'w').write(hx(xs))
 open(f'{out}/want.hex', 'w').write('\n'.join('%02x%02x' % (y[1] & 255, y[0] & 255) for y in np.array(Y).astype(int)) + '\n')
 fr, ex = math.frexp(ins * (1 << 26)); mu = round(fr * (1 << 31)); mu, ex = (mu // 2, ex + 1) if mu == 1 << 31 else (mu, ex)
 c = dict(L7=L7, LIST0=LIST0, LIST1=LIST1, LIST2=LIST2, PICK=PICK, XA=XA, XS=XS, B0=B0, R0=R0, B4=B4, R4=R4, B6=B6, R6=R6, PAD2=r2(2), R2=R2, A1=A1, A2=A2, A3=A3, N1=N1, FCO=FCO,
-         SM_MULT=mu, SM_SHIFT=ex, SM_DIFF_MIN=f'(-{31 * (1 << 26) // (1 << ex)})', W0=c0['w'], NEW=NEW, D0=list0[1][0], D1=list0[2][0], D5=list0[1][5], D6=list0[1][6], P0=c0['p'])
+         SM_MULT=mu, SM_SHIFT=ex, SM_DIFF_MIN=f'(-{31 * (1 << 26) // (1 << ex)})', W0=c0['w'], NEW=NEW, XJ=XJ, N0=N0, D0=list0[2][0], D5=list0[2][5], D6=list0[2][6], P0=c0['p'])
 arr = lambda d: '{' + ', '.join(hex(v & 0xFFFFFFFF) for v in d) + '}'
-open(f'{out}/vww_gen.h', 'w').write(''.join(f'#define {k} {v}\n' for k, v in c.items()) + f'#define KEPT_BACK {arr(list0[0])}\n#define KEEP {arr([list0[-1][0] | 4, *list0[-1][1:]])}\n')
+open(f'{out}/vww_gen.h', 'w').write(''.join(f'#define {k} {v}\n' for k, v in c.items()) + f'#define KEPT_BACK {arr(list0[0])}\n#define TWICE {arr(list0[1])}\n#define KEEP {arr([list0[-1][0] | 4, *list0[-1][1:]])}\n')
 macs = sum(l['W'].size * h * h for l, h in zip(CV, [48] * 3 + [24] * 4 + [12] * 4 + [6] * 12 + [3] * 4 + [1]))
 print(f'to load once: {4 * int(used.sum())} bytes; multiplications per image: {macs}')

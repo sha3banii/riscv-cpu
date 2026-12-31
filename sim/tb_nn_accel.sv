@@ -99,7 +99,7 @@ module tb_nn_accel #(parameter int NTESTS = 1200, parameter int NBANKS = 12);  /
   endfunction
 
   bit big;                               // at most one such operation per test
-  int errors = 0, nroll = 0, nops = 0, ntie = 0, nps [4] = '{default: 0}, prev_out, prev_len;
+  int errors = 0, nroll = 0, nops = 0, ntie = 0, nsw = 0, nps [4] = '{default: 0}, prev_out, prev_len;
   int prev_ps, prev_pskey;               // sums saved by the operation before, and their shape
   logic        fresh [16384];            // sums that no operation saved: the memory starts with them
   logic [31:0] any [16384];              // bits that may be anything: saved sums of rows without a pixel
@@ -111,8 +111,8 @@ module tb_nn_accel #(parameter int NTESTS = 1200, parameter int NBANKS = 12);  /
   task automatic make_op(int d, bit last);
     bit dw, single, rew, pad;
     int k, ncg, oc, npx, yzp, in, st, pr, out, opitch, ipitch, irow, w, h, nx, ny, kw, kh, sz, p, e, m, b, acc, q, sp, orow, ps, sa;
-    bit psl, pss; int pp;
-    psl = 0; pss = 0; ps = 0;
+    bit psl, pss, sw; int pp;
+    psl = 0; pss = 0; ps = 0; sw = 0;
     dw = rnd(0, 1) == 1; single = rnd(0, 3) == 0; rew = 0; pad = 0;
     yzp = rnd(0, 2) == 0 ? -128 : rnd(-128, 127);
     ncg = rnd(1, dw ? 3 : 5); oc = 8*ncg;
@@ -157,6 +157,8 @@ module tb_nn_accel #(parameter int NTESTS = 1200, parameter int NBANKS = 12);  /
       pp = rnd(0, 1) == 1 ? 4*k + 8*rnd(1, 3) : 8*rnd(0, k/2);
       in = alloc(npx*(pp > 4*k ? pp : 4*k));
     end
+    if (!dw && !psl && !pss) sw = rnd(0, 2) == 0;     // swapped: only the order of the work differs
+    if (sw) nsw++;
     nps[{pss, psl}]++;
     prev_pskey = pss ? npx*1000 + ncg : -1; prev_ps = ps;
     opitch = oc + 8*rnd(0, 2);
@@ -164,7 +166,7 @@ module tb_nn_accel #(parameter int NTESTS = 1200, parameter int NBANKS = 12);  /
     pr = alloc(dw && rew ? 64 : oc*8);
     orow = nx*opitch + 8*rnd(0, 2);     // depthwise: output rows may have gaps
     out = alloc(dw ? ny*orow : npx*opitch);
-    img[d/4]   = {6'($urandom), pss, psl, 8'(yzp), 8'(ncg - 1), 4'(k - 1), rew, last, single, dw};
+    img[d/4]   = {5'($urandom), dw ? 1'($urandom) : sw, pss, psl, 8'(yzp), 8'(ncg - 1), 4'(k - 1), rew, last, single, dw};
     img[d/4+1] = {16'($urandom), 16'(in)};      // upper halves are ignored
     img[d/4+2] = {16'($urandom), 16'(st)};
     img[d/4+3] = {16'($urandom), 16'(out)};
@@ -315,7 +317,7 @@ module tb_nn_accel #(parameter int NTESTS = 1200, parameter int NBANKS = 12);  /
       if (brk > CORE_LO) begin errors++; $display("TB: test %0d used too much memory", t); end
     end
     $display("%0d operations (%0d roll), %0d core loads checked, %0d rounding ties", nops, nroll, cload, ntie);
-    $display("saved sums: %0d loads, %0d saves, %0d both", nps[1], nps[2], nps[3]);
+    $display("%0d swapped; saved sums: %0d loads, %0d saves, %0d both", nsw, nps[1], nps[2], nps[3]);
     if (errors == 0) $display("ALL TESTS PASSED"); else $display("%0d ERROR(S)", errors);
     $finish;
   end
