@@ -89,7 +89,8 @@ proc restore_guides {} {
 
 run_drt $min_layer $max_layer
 
-if { [info commands eco_place] != "" } { write_db $::env(STEP_DIR)/before_antenna_repair.odb }
+# always kept: antenna repair can stall for an hour, and this is hours of routing
+write_db $::env(STEP_DIR)/before_antenna_repair.odb
 
 set diode_split [split $::env(DIODE_CELL) "/"]
 set iter 0
