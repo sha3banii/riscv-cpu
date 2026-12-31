@@ -410,3 +410,4 @@ Loading over the whole Caravel chip at 40MHz: 1.07MB/s with today's firmware, 1.
 ## Update: a gap between the accelerator's input rows — 2026-12-31
 In the RTL after `r11`, not in a layout (docs/nn_accel.md). Image classification 367,832 cycles (was 692,704, from measured layers), 2.94ms at 125MHz (typical, 1.80V, 25C).
 Keyword spotting: 53,153 cycles, unchanged, 0 of 720 outputs wrong. Accelerator 0.6735mm² synthesized (+0.05%); 10.66ns before layout at 1.60V, 100C (was 10.61ns).
+Energy before layout, without glitches, typical, 1.80V: 53.0µJ, unchanged. Correctness: 11,929 random operations, all right.

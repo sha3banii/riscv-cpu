@@ -46,12 +46,12 @@ feature map; before, a layer with 16 channels took one operation per column, and
 | Keyword spotting, mean of 60 inputs | 53,153 | **53,153**, 0 outputs wrong |
 | Accelerator, synthesized | 0.6732mm² | 0.6735mm² (+0.05%) |
 | Slowest path before layout, 1.60V, 100C | 10.61ns | 10.66ns, the same path |
-| Keyword spotting's energy before layout | 53.0µJ | not measured yet |
+| Keyword spotting's energy before layout | 53.0µJ | 53.0µJ |
 
 - **How:** the input address counter adds this number once at the end of each row; no new registers. It works with saved sums and in the mode without pauses.
-- **Tests:** 1,000 random operation lists in the fast build, with the slow-path check, the FPGA variant and the chip's clock gates; three planted faults are caught.
-  Also run again: keyword spotting over the bus, anomaly detection, the clock switch, WFI, and riscv-arch-test (47 of 52, as before). The full random test (4 seeds) and the simulation of
-  the whole Caravel chip were still running when this was written.
+- **Tests:** 4,800 random operation lists (11,929 operations) on the real structure, and 920 more with the slow-path check, the FPGA variant and the chip's clock gates; three planted faults are caught.
+  Also run again: keyword spotting over the bus, anomaly detection, the clock switch, WFI, and riscv-arch-test (47 of 52, as before). The simulation of the whole
+  Caravel chip was still running when this was written.
 
 ## Final layout (`r11`, 2026-12-30)
 
