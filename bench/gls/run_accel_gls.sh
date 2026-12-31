@@ -9,6 +9,7 @@
 #     memory's banks unselected (2026-12-27). Keep the run directory outside /tmp (yowasp-yosys).
 # The program must fit the netlist: for the layout y3 (2026-12-28) run it from commit 9583721, as
 # the descriptors changed after it (docs/nn_accel.md).
+#   VWW=<vww_96_int8.tflite>: also visual wake words, one image (IMAGES, PYTHON as bench/vww/run.sh); needs the 64KB design.
 #   GLS_MUTANT=<0..1>: one xor2, at that fraction of the netlist, made an or2.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; repo="$(cd "$here/../.." && pwd)"; run="$(cd "$1" && pwd)"
@@ -50,4 +51,12 @@ verilator --binary --timing -O3 -DGLS -Wno-fatal -Wno-lint -Wno-style -Wno-TIMES
 seeds="${SEEDS:-1 2 3}"; ok=1
 for s in $seeds; do "$w/obj/Vtb_kws_soc" +verilator+rand+reset+2 +verilator+seed+$s > "$w/sim$s.log" 2>&1 & done; wait
 for s in $seeds; do echo "seed $s: $(grep -E 'inferences|PASSED|ERROR|FAIL' "$w/sim$s.log" | head -4 | tr '\n' ' ')"; grep -q '^ALL TESTS PASSED' "$w/sim$s.log" || ok=0; done
+if [ -n "${VWW:-}" ]; then
+    v="$w/vww"; mkdir -p "$v"; BUILD=1 OUT="$v" bash "$repo/bench/vww/run.sh" "$VWW" "${IMAGES:-1}" > "$v/log" 2>&1 || { tail -5 "$v/log"; exit 1; }
+    verilator --binary --timing -O3 -Wno-fatal -Wno-lint -Wno-style -Wno-TIMESCALEMOD --x-initial unique --Mdir "$v/obj" "-GDIR=\"$v\"" -GIWORDS="$(wc -l < "$v/imem.hex")" \
+        -GLW="$(wc -l < "$v/load.hex")" -GNI="$(wc -l < "$v/want.hex")" "$w/gate.v" "$repo/sim/models/CF_SRAM_1024x32.v" "$repo/bench/vww/tb_vww.sv" --top-module tb_vww \
+        -j "${GLS_JOBS:-4}" > "$v/build.log" 2>&1 || { grep Error "$v/build.log" | head; exit 1; }
+    for s in $seeds; do "$v/obj/Vtb_vww" +verilator+rand+reset+2 +verilator+seed+$s > "$v/sim$s.log" 2>&1 & done; wait
+    for s in $seeds; do echo "vww seed $s: $(grep -E 'images|PASSED|ERROR|FAIL' "$v/sim$s.log" | head -4 | tr '\n' ' ')"; grep -q '^ALL TESTS PASSED' "$v/sim$s.log" || ok=0; done
+fi
 [ $ok = 1 ] || { echo "GLS FAILED"; exit 1; }

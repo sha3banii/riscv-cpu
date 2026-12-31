@@ -13,7 +13,7 @@ speed per area and energy per inference; a step that only trades area for speed 
 | 1.4 Faster loading on Caravel: **done** | | One image loads in 15.4ms from Caravel's flash, close to what its one data line allows; visual wake words passes on the whole Caravel chip (docs/design-notes.md, 2026-12-31) |
 | 1.5 Accuracy on the official images | Only equality with TensorFlow Lite is shown, on other photos | Needs the test set, which can't be reached from here |
 
-**Decision A (owner): which memory goes into the next layout, if there is one.**
+**Decision A (owner): which memory goes into the next layout. Decided 2026-12-31: 4KB + 64KB. The layout is running.**
 
 | | Area against `r11` | Runs |
 |---|---|---|
