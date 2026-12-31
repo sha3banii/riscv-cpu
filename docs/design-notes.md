@@ -4855,3 +4855,26 @@ Includes 2.5KB for partial sums and operations. The range: rows one at a time, o
 - *Larger networks:* 4KB program and 64KB data is one block more than today (+0.12mm², +4%). Visual wake words then fits with its weights on the chip,
   exactly, instead of waiting 122ms for them; image classification only with 4-bit weights.
 - Either way CoreMark and other larger programs no longer fit. Needs a new layout.
+
+## 2026-12-31 — 4KB of program and 64KB of data: visual wake words on the whole design
+
+Built and simulated on the user's go-ahead, no layout. With the define `DATA_64K` the user design has 1 + 16 SRAM blocks instead of 4 + 12; without it, it is
+as before. The only change to the logic is parameters (`IMEM_BANKS`, `DMEM_BANKS` of `riscv_soc`), and the accelerator's rule for when its two ports collide.
+
+| | 16KB + 48KB | 4KB + 64KB |
+|---|---|---|
+| Visual wake words | weights don't fit | **254,753 cycles, 2.04ms** at 125MHz (typical, 1.80V, 25C) |
+| Keyword spotting (4 inputs over the bus) | 225,179 cycles | 225,179 cycles |
+| SRAM blocks | 16 | 17, +0.119mm² |
+| Logic, synthesized | 0.9017mm² | 0.9020mm² |
+| Slowest path before layout, 1.60V, 100C | 10.76ns | 10.76ns, the same path |
+
+- **Checked:** 60 photos (CIFAR-10, enlarged) and more generated images: every output equals TensorFlow Lite's. Also with the slow-path check. Four planted
+  faults are caught: two paddings left out, two in the port rule. Not checked: accuracy on the real test set, which was not reachable, and energy.
+- **24% of the multipliers are at work** (3.89M multiplications). After removing channels the layers are narrow, and strips read some rows twice. The strips
+  take 200,000 of the cycles; copying the rows that two passes share about 16,000 of them; collisions between the two ports 4% of a pass.
+- **The image is now the limit on Caravel:** 27,648 bytes per image take 15 to 26ms at the 1.07 to 1.88MB/s measured there, 1.2ms on an ideal 40MHz bus. The
+  weights (45KB with everything else) are loaded once; before, they had to come for every image, 122ms.
+- **A mistake the photos found:** the program cleared 8 bytes too many next to the first image row. The first two generated images hid it. All 687
+  operations compared one by one with the Python model showed that the hardware was right. A compile-time check now guards it.
+- `bench/vww/README.md` has the memory map. CoreMark no longer fits in 4KB.

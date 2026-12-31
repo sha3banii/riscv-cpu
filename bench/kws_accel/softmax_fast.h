@@ -14,10 +14,13 @@ static int32_t exp_neg_fast(int32_t a) {             // exp_neg, a < 0
     for (const int32_t *m = mult; rem; rem >>= 1, m++) if (rem & 1) r = rdhm(r, *m);
     return r;
 }
+#ifndef SM_N
+#define SM_N 12
+#endif
 static void softmax_fast(const int8_t *x, int8_t *y) {
-    int32_t e[12], mx = -128, sum = 0;
-    for (int i = 0; i < 12; i++) if (x[i] > mx) mx = x[i];
-    for (int i = 0; i < 12; i++) {
+    int32_t e[SM_N], mx = -128, sum = 0;
+    for (int i = 0; i < SM_N; i++) if (x[i] > mx) mx = x[i];
+    for (int i = 0; i < SM_N; i++) {
         int32_t d = x[i] - mx;
         e[i] = d == 0 ? INT32_MAX : d < SM_DIFF_MIN ? -1 : exp_neg_fast(rdhm(d * (1 << SM_SHIFT), SM_MULT));
         if (e[i] >= 0) sum += rdbypot(e[i], 12);
@@ -27,5 +30,5 @@ static void softmax_fast(const int8_t *x, int8_t *y) {
     int32_t s = 1515870810 + rdhm(half, -1010580540);
     for (int i = 0; i < 3; i++) s += rdhm(s, (1 << 29) - rdhm(half, s)) * 4;
     s = s >= 1 << 30 ? INT32_MAX : s * 2;
-    for (int i = 0; i < 12; i++) y[i] = e[i] < 0 ? -128 : clamp8(rdbypot(rdhm(s, e[i]), 35 - headroom) - 128);
+    for (int i = 0; i < SM_N; i++) y[i] = e[i] < 0 ? -128 : clamp8(rdbypot(rdhm(s, e[i]), 35 - headroom) - 128);
 }

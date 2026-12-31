@@ -479,7 +479,7 @@ module core_pipelined #(
         // would delay the core's reset too.
         logic rst_n_q;
         always_ff @(posedge clk_i) rst_n_q <= rst_ni;
-        nn_accel_port u_accel_port (
+        nn_accel_port #(.NBANKS(DMEM_BANKS)) u_accel_port (
             .clk_i     (clk_i),
             .rst_ni    (rst_n_q),
             .addr_i    (agu_sum_ex),

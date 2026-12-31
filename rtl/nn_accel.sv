@@ -75,7 +75,8 @@
 `define NN_BEHAV
 `endif
 module nn_accel #(
-    parameter logic [15:0] DOORBELL = 16'hFFBC
+    parameter logic [15:0] DOORBELL = 16'hFFBC,
+    parameter int          NBANKS   = 12        // banks of data memory: 12 or 16
 ) (
     input  logic        clk_i,
     input  logic        rst_ni,
@@ -175,7 +176,7 @@ module nn_accel #(
 
   logic gnt, slot_free, same_pair, gntb, slotb_free;
   // 12 banks: the upper quarter of the addresses is a second view of the third one.
-  assign same_pair  = req_addr[15] == reqb_addr[15] && req_addr[13] == reqb_addr[13] && (req_addr[14] == reqb_addr[14] || req_addr[15]);
+  assign same_pair  = req_addr[15] == reqb_addr[15] && req_addr[13] == reqb_addr[13] && (req_addr[14] == reqb_addr[14] || (NBANKS == 12 && req_addr[15]));
   assign gnt        = req_v && !core_req_i && !(reqb_v && same_pair);
   assign slot_free  = !req_v || gnt;
   assign gntb       = reqb_v && !core_req_i;

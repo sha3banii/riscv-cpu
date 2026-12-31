@@ -59,7 +59,11 @@ module user_project_wrapper #(
   wire done;
 
 `ifdef WITH_ACCEL   // the neural-network accelerator (docs/nn_accel.md)
+`ifdef DATA_64K   // 4KB for programs, 64KB for data, instead of 16KB and 48KB
+  riscv_soc #(.ACCEL(1'b1), .IMEM_BANKS(1), .DMEM_BANKS(16)) u_soc (
+`else
   riscv_soc #(.ACCEL(1'b1)) u_soc (
+`endif
 `else
   riscv_soc u_soc (
 `endif

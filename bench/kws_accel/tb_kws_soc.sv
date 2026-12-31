@@ -26,7 +26,11 @@ module tb_kws_soc #(
       .wbs_sel_i(4'hF), .wbs_adr_i(adr), .wbs_dat_i(dw), .wbs_ack_o(ack), .wbs_dat_o(dr),
       .la_data_in(128'b0), .la_oenb(128'b0), .io_in(38'b0), .io_out(io_out), .user_clock2(core_clk));
 `else
+`ifdef DATA_64K
+  riscv_soc #(.ACCEL(1'b1), .IMEM_BANKS(1), .DMEM_BANKS(16)) dut (
+`else
   riscv_soc #(.ACCEL(1'b1)) dut (
+`endif
       .wb_clk_i(wb_clk), .wb_rst_i(rst), .wbs_stb_i(stb), .wbs_cyc_i(stb), .wbs_we_i(we),
       .wbs_sel_i(4'hF), .wbs_adr_i(adr), .wbs_dat_i(dw), .wbs_ack_o(ack), .wbs_dat_o(dr),
       .core_clk_i(core_clk), .la_data_out(), .done_o(done));

@@ -9,7 +9,7 @@
 // and stores to its own region. Afterwards all 64KB must equal the model's,
 // so a stray write anywhere is an error too.
 // Build and run: sim/run_nn_accel.sh
-module tb_nn_accel #(parameter int NTESTS = 1200);
+module tb_nn_accel #(parameter int NTESTS = 1200, parameter int NBANKS = 12);  // NBANKS: what the accelerator assumes; the memory has 16
   logic clk = 0, rst_n = 0;
   /* verilator lint_off BLKSEQ */
   always #5 clk = ~clk;
@@ -27,7 +27,7 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
   logic [1:0]  pb_half;
   logic [15:3] pb_addr;
   logic [63:0] pb_rdata_d, pb_rdata;
-  nn_accel_port u_port (
+  nn_accel_port #(.NBANKS(NBANKS)) u_port (
       .clk_i(clk), .rst_ni(rst_n), .addr_i(addr), .re_i(re), .we_i(we), .wdata_i(wdata),
       .size_i(size), .rdata_wb_i(p_rdata), .ld_en_i(1'b0), .ld_we_i(1'b0), .ld_re_i(1'b0),
       .ld_addr_i(14'b0), .ld_data_i(32'b0), .p_en_o(p_en), .p_we_o(p_we), .p_re_o(p_re),

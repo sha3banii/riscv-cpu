@@ -53,7 +53,8 @@ layout. One of its own convolution tests gives NVIDIA's published checksum, and 
   0.030mm² per KB, NVDLA with its 139KB. A smaller buffer is possible for NVDLA; its data and weights also need memory outside, not counted here.
 - Image classification with memory is a tie: both are then mostly SRAM.
 - Running row by row and dropping unused channels would cut what ours needs to 57 to 68KB for visual wake words and 95 to 107KB for image classification
-  (docs/design-notes.md, 2026-12-31). Not built, and most of it would help NVDLA too.
+  (docs/design-notes.md, 2026-12-31). Visual wake words now runs that way in 64KB in simulation, 254,753 cycles. Most of it would help NVDLA too,
+  whose cycles for the reduced network are not measured: the table compares the full network on both.
 - Energy per keyword-spotting inference: at least 1.1x better, our whole chip against NVDLA's lower bound (below). Not measured for the other networks.
 
 | | Ours | NVDLA small |

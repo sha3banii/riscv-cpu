@@ -411,3 +411,10 @@ Loading over the whole Caravel chip at 40MHz: 1.07MB/s with today's firmware, 1.
 In the RTL after `r11`, not in a layout (docs/nn_accel.md). Image classification 367,832 cycles (was 692,704, from measured layers), 2.94ms at 125MHz (typical, 1.80V, 25C).
 Keyword spotting: 53,153 cycles, unchanged, 0 of 720 outputs wrong. Accelerator 0.6735mm² synthesized (+0.05%); 10.66ns before layout at 1.60V, 100C (was 10.61ns).
 Energy before layout, without glitches, typical, 1.80V: 53.0µJ, unchanged. Correctness: 11,929 random operations, all right.
+
+## Update: visual wake words with 4KB + 64KB of memory — 2026-12-31
+In the RTL after `r11` with `DATA_64K`, not in a layout. **254,753 cycles per image**, 2.04ms at 125MHz (typical, 1.80V, 25C), without writing the image (27.6KB). 60 photos, 0 of 120 outputs wrong.
+Area:           one SRAM block more (17 instead of 16, +0.119mm²); logic 0.9020mm² synthesized, was 0.9017mm².
+Clock:          10.76ns before layout at 1.60V, 100C, with both memories.
+Keyword spotting: unchanged. Energy: not measured.
+Correctness:    riscv-arch-test 47 of 52, as before; 60 random programs with sleep; 1,000 random accelerator tests; anomaly detection, layer and clock-switch tests.

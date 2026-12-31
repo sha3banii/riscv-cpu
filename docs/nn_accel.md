@@ -50,8 +50,8 @@ feature map; before, a layer with 16 channels took one operation per column, and
 
 - **How:** the input address counter adds this number once at the end of each row; no new registers. It works with saved sums and in the mode without pauses.
 - **Tests:** 4,800 random operation lists (11,929 operations) on the real structure, and 920 more with the slow-path check, the FPGA variant and the chip's clock gates; three planted faults are caught.
-  Also run again: keyword spotting over the bus, anomaly detection, the clock switch, WFI, and riscv-arch-test (47 of 52, as before). The simulation of the whole
-  Caravel chip was still running when this was written.
+  Also run again: keyword spotting over the bus, anomaly detection, the clock switch, WFI, and riscv-arch-test (47 of 52, as before). So does the simulation of the whole
+  Caravel chip: one input, no output wrong, 58,967 cycles.
 
 ## Final layout (`r11`, 2026-12-30)
 

@@ -84,6 +84,7 @@ docs/design-notes.md, 2026-10-15.
 - Open, my decision: whether and when to submit to ChipFoundry.
 - Workload: MLPerf Tiny (decided 2026-10-04). Keyword spotting is done;
   anomaly detection runs on the RTL after `r11`, limited by loading its
-  weights (docs/comparison.md).
+  weights (docs/comparison.md). Visual wake words runs in simulation with
+  4KB program + 64KB data (`DATA_64K`, bench/vww); not in a layout.
 - Not planned unless decided: BF16, softmax in hardware, attention,
   RadioML as a demo.

@@ -10,7 +10,9 @@
 // "or the core has no load or store in EX", which comes off the ID/EX register.
 // The accelerator's port B goes to dmem_banked on its own: it uses other banks
 // than port A in the same cycle.
-module nn_accel_port (
+module nn_accel_port #(
+    parameter int NBANKS = 12
+) (
     input  logic          clk_i,
     input  logic          rst_ni,
     // The core's side of dmem_banked (EX stage), observed
@@ -52,7 +54,7 @@ module nn_accel_port (
   logic [63:0] b_wdata;
   assign core_req = re_i || we_i;
 
-  nn_accel u_accel (
+  nn_accel #(.NBANKS(NBANKS)) u_accel (
       .clk_i         (clk_i),
       .rst_ni        (rst_ni),
       .core_req_i    (core_req),
