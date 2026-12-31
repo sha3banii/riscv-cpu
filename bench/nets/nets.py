@@ -30,5 +30,5 @@ nic = [('convolutions', n(16384, 18432) + 2 * n(16384, 36864) + 2 * n(8192, 1843
 do = [18432, 9216, 18432, 4608, 9216, 2304] + [4608] * 5 + [1152, 2304]
 pw = [(36864, 4608), (18432, 4608), (18432, 9216), (9216, 4608), (9216, 9216), (4608, 4608)] + [(4608, 9216)] * 5 + [(2304, 4608), (2304, 9216)]
 nv = [('first conv', n(18432, 20736)), ('depthwise', DW * sum(do)), ('pointwise', sum(max(OUT * o, 10172 / 9216 * m) for o, m in pw))]
-for name, L, macs in (('IC, ours today', ic(0), 12501632), ('IC, ours with a pixel pitch', ic(1), 12501632), ('IC, NVDLA', nic, 12501632), ('VWW, ours', vww(), 7489664), ('VWW, NVDLA', nv, 7489664)):
+for name, L, macs in (('IC, ours one tap at a time', ic(0), 12501632), ('IC, ours', ic(1), 12501632), ('IC, NVDLA', nic, 12501632), ('VWW, ours', vww(), 7489664), ('VWW, NVDLA', nv, 7489664)):
     t = sum(v for _, v in L); print(f'{name}: {t:,.0f} cycles, {macs / 64 / t:.0%} of 64 multipliers;', ', '.join(f'{k} {v:,.0f}' for k, v in L))

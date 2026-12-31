@@ -84,8 +84,7 @@ everything included. Ours: added up from measured layer shapes (`bench/nets/`), 
 
 | | Multipliers | Image classification | Visual wake words | Anomaly detection |
 |---|---|---|---|---|
-| **Ours** (RTL after `r11`) | 64 | 693,000 (28%) | 274,000 (43%) | 5,000 (83%), 8 inputs at a time |
-| **Ours with a pixel pitch** (tried, not in the design) | 64 | 368,000 (53%) | 274,000 | 5,000 |
+| **Ours** (RTL after `r11`) | 64 | 368,000 (53%) | 274,000 (43%) | 5,000 (83%), 8 inputs at a time |
 | NVDLA small, estimated from simulated layers | 64 | **281,000 (70%)** | 376,000 (31%) | not run |
 | Andes AnDLA I370 (FPGA, 60MHz) | 64 | **232,000 (84%)** | **245,000 (48%)** | 51,000 (8%) |
 | Asygn ColibryNPU (300MHz) | 16 | 807,000 (97%) | 489,000 (96%) | 17,300 (96%) |
@@ -101,7 +100,7 @@ Energy per inference, as published, against ours:
 | NDP120 (40nm, 0.9V / 1.1V) | 102 / 139µJ | 72 / 97µJ | |
 | ColibryNPU (0.76V / 1.2V) | 49 / 108µJ | 22 / 50µJ | 1.3 / 2.7µJ |
 | ST STM32U385, no accelerator | 966µJ | 519µJ | 32µJ |
-| **Ours, 130nm, computing only, estimated** | 470 to 690µJ (with the pitch) | 280 to 510µJ | about 10µJ |
+| **Ours, 130nm, computing only, estimated** | 470 to 690µJ | 280 to 510µJ | about 10µJ |
 | Ours scaled to 40nm / 22nm | 105 to 150 / 56 to 82µJ | 63 to 114 / 34 to 61µJ | 2 / 1µJ |
 
 - **Keyword spotting is where we lead** (53,153 cycles, against 84,000 for Andes and about 106,000 for NVDLA). On image classification, NVDLA and Andes are

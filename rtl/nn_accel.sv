@@ -46,6 +46,8 @@
 //      [31:16] bytes per output pixel
 //   6  [7:0] input width-1, [15:8] input height-1,
 //      [23:16] output width-1, [31:24] output height-1       (depthwise)
+//      [15:0] bytes from the end of one row's inputs to the start of the next one's, signed (matmul):
+//      0 if they follow each other, negative if they overlap (3 columns of a 3x3 kernel in one row)
 //   7  [15:0] parameter address; [20:16] kernel width-1,
 //      [30:24] kernel height-1, [31] pad by 1                (depthwise)
 // Descriptors, addresses and pitches are multiples of 8 bytes.
@@ -428,6 +430,8 @@ module nn_accel #(
                                .d_i(dn_wr ? 64'b0 : psw_n == 2'd0 ? obuf[wptr]
                                     : psw_n[1] ? (psw_n[0] ? ps_out[63:0] : ps_out[127:64]) : ps_out[191:128]));
 
+  logic [15:3] iptr_n;      // next input beat; the last one of a row also steps by word 6
+  nn_add #(.W(13)) u_iptr (.a_i(iptr), .b_i((ld_busy ? ld_k == kl : k == kl) ? dw[6][15:3] : 13'd0), .cin_i(1'b1), .sum_o(iptr_n));
   always_ff @(posedge cclk) begin
     if (!rst_ni) begin
       state   <= S_IDLE;
@@ -435,7 +439,7 @@ module nn_accel #(
     end else begin
       if (take_ld) begin
         ld_k <= ld_k + 4'd1;
-        iptr <= iptr + 13'd1;
+        iptr <= iptr_n;
       end
       if (gntb && reqb_buf) begin
         ld_got <= ld_got + 4'd1;
@@ -470,7 +474,7 @@ module nn_accel #(
 
         // ---- matmul ----
         S_MM_BUF: if (take_rd) begin
-          iptr <= iptr + 13'd1;
+          iptr <= iptr_n;
           k    <= (k == kl) ? 4'd0 : k + 4'd1;
           if (k == kl) begin
             row      <= row + 3'd1;

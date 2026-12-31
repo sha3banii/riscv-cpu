@@ -4768,7 +4768,7 @@ Older figures were not redone; compare them only with 83.5µJ.
 - *Keep the sums in the row's unused accumulators* (7 of 8 lanes idle in a matmul): no memory traffic for sums, but the operand buffer would have to be
   reloaded every 8 channels: half the time or a second buffer.
 - *Save them in data memory* (chosen): 6 beats per channel on port B, which has the room, and no new storage but the start values.
-- Not done: a pitch for the input rows. Data in blocks of 64 channels needs none.
+- A gap between input rows came a day later (docs/nn_accel.md): image classification needed it, anomaly detection does not.
 
 They are in the RTL only. A chip with them needs a new layout, the user's decision. For networks beyond keyword spotting the limit is now
 loading weights: 48KB of data memory, and a core that must stop while the host writes.
@@ -4799,7 +4799,7 @@ Caravel's flash controller has one data line in hardware, so 2.5MB/s is its ceil
 
 - **Image classification uses 28% of the multipliers.** Its 3x3 layers have few channels, so the partial sums cost more memory accesses than the weights. A
   pitch between input pixels (3 kernel columns in one operation) takes it to **2.94ms, 53%**. Tried on a copy of the RTL: 4 lines, +0.05% area, the same
-  slowest path (10.66ns, was 10.61ns), 3 seeds of 200 random tests pass, a planted fault is caught. Not in the design; keyword spotting not rerun with it.
+  slowest path (10.66ns, was 10.61ns), 3 seeds of 200 random tests pass, a planted fault is caught. Added to the design on 2026-12-31 (docs/nn_accel.md).
 - **What the totals assume:** the core picks every other pixel at 3 cycles a word (not measured); the network's additions run as a 2-tap depthwise
   operation, which differs from TensorFlow Lite by 1 in up to 1.2% of the outputs. Exact additions on the core would cost several times more.
 - **Memory:** image classification needs up to 48KB for data beside its 80KB of weights, visual wake words 54KB beside 230KB. Neither runs as it is.

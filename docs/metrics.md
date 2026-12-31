@@ -406,3 +406,7 @@ Correctness:    12,114 operations in 4,800 tests, all right; variants with clock
 ## Update: the other MLPerf Tiny networks, and loading from Caravel's flash — 2026-12-30
 Simulated, RTL after `r11`. Computing only, at 125MHz (typical, 1.80V, 25C): image classification 692,704 cycles, 5.54ms; visual wake words 273,688 cycles, 2.19ms (added up from measured layers, `bench/nets/run.sh` and `nets.py`).
 Loading over the whole Caravel chip at 40MHz: 1.07MB/s with today's firmware, 1.88MB/s at best (`bench/caravel/run_caravel_test.sh load`).
+
+## Update: a gap between the accelerator's input rows — 2026-12-31
+In the RTL after `r11`, not in a layout (docs/nn_accel.md). Image classification 367,832 cycles (was 692,704, from measured layers), 2.94ms at 125MHz (typical, 1.80V, 25C).
+Keyword spotting: 53,153 cycles, unchanged, 0 of 720 outputs wrong. Accelerator 0.6735mm² synthesized (+0.05%); 10.66ns before layout at 1.60V, 100C (was 10.61ns).

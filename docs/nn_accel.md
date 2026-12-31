@@ -34,6 +34,25 @@ full 3x3 convolutions with more than 7, large fully connected layers.
   also with the clock gates and latches of the chip, the FPGA variant and `NN_SLOW_CHECK`. Seven planted faults are all caught. Anomaly detection equals
   TensorFlow Lite's 5,120 output bytes on the whole user design.
 
+## A gap between input rows (2026-12-31, after the final layout)
+
+**In the RTL and simulated, not in a layout.** Word 6 of a matmul operation says how many bytes lie between the end of one row's inputs and the start of the
+next one's: 0 as before, positive to skip pixels (stride 2), negative for overlapping rows. So one operation takes 3 columns of a 3x3 kernel straight from the
+feature map; before, a layer with 16 channels took one operation per column, and its saved sums cost three times the memory accesses of its weights.
+
+| | Before | With the gap |
+|---|---|---|
+| Image classification, cycles (`bench/nets/`, from measured layers) | 693,000 | **368,000** (53% of the multipliers) |
+| Keyword spotting, mean of 60 inputs | 53,153 | **53,153**, 0 outputs wrong |
+| Accelerator, synthesized | 0.6732mm² | 0.6735mm² (+0.05%) |
+| Slowest path before layout, 1.60V, 100C | 10.61ns | 10.66ns, the same path |
+| Keyword spotting's energy before layout | 53.0µJ | not measured yet |
+
+- **How:** the input address counter adds this number once at the end of each row; no new registers. It works with saved sums and in the mode without pauses.
+- **Tests:** 1,000 random operation lists in the fast build, with the slow-path check, the FPGA variant and the chip's clock gates; three planted faults are caught.
+  Also run again: keyword spotting over the bus, anomaly detection, the clock switch, WFI, and riscv-arch-test (47 of 52, as before). The full random test (4 seeds) and the simulation of
+  the whole Caravel chip were still running when this was written.
+
 ## Final layout (`r11`, 2026-12-30)
 
 From the routed design with its extracted wires; the same rules for both layouts (5% variation allowance, 0.25ns

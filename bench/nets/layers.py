@@ -19,13 +19,14 @@ class Mem:
     def put(self, a, d): self.b[a:a + len(d)] = d; self.u[a // 4:(a + len(d) + 3) // 4] = True
 i8 = lambda *s: rng.integers(-128, 128, s, np.int64)
 par = lambda m, b, M, s: m.new(8 * len(b), b''.join(struct.pack('<Ii', (int(v) & 0xFFFFFF) | s << 24, M) for v in b))
-def matmul(npx, oc, ks):                             # one output tile; ks: bytes per row of each operation in the chain
+def matmul(npx, oc, ks, pitch=0):     # one output tile; ks: bytes per row of each operation in the chain; pitch: bytes from pixel to pixel
     m = Mem(); d = []; acc = rng.integers(-5000, 5000, oc); s = 8; M = 0x60000000; pr = par(m, acc, M, s); acc = np.tile(acc, (npx, 1))
     o = m.new(npx * oc); m.p = max(m.p, 0x800); sums = m.new(3 * npx * oc) if len(ks) > 1 else 0; m.p += -m.p % 0x2000 if sum(ks) * oc < 0x6000 else 0
     for i, k in enumerate(ks):
-        x, w = i8(npx, k), i8(oc, k); w = w // 2; acc = acc + x @ w.T
-        a = m.new(npx * k, x.astype(np.int8).tobytes()); st = m.new(oc * k, w.astype(np.int8).tobytes())
-        d.append([(k // 4 - 1) << 4 | (oc // 8 - 1) << 8 | (i > 0) << 24 | (i < len(ks) - 1) << 25, a, st, o, sums, npx | oc << 16, 0, pr])
+        g = pitch or k; v = i8(max((npx - 1) * g + k, 8)); x = np.stack([v[g * p:g * p + k] for p in range(npx)])
+        w = i8(oc, k) // 2; acc = acc + x @ w.T
+        a = m.new(len(v), v.astype(np.int8).tobytes()); st = m.new(oc * k, w.astype(np.int8).tobytes())
+        d.append([(k // 4 - 1) << 4 | (oc // 8 - 1) << 8 | (i > 0) << 24 | (i < len(ks) - 1) << 25, a, st, o, sums, npx | oc << 16, (g - k) & 0xFFFF, pr])
     return m, d, o, rq(acc, M, s), npx * oc * sum(ks)
 def depthwise(w, h, c, kw=3, kh=3, pad=1):
     m = Mem(); x = i8(h, w, c); k = i8(kh, kw, c) // 2; b = rng.integers(-3000, 3000, c); s, M = 6, 0x60000000; pr = par(m, b, M, s)
@@ -39,8 +40,8 @@ def depthwise(w, h, c, kw=3, kh=3, pad=1):
 C = [('conv 3x3x16>16, one tap at a time', matmul(8, 16, [16] * 9)), ('conv 3x3x16>32, one tap at a time', matmul(8, 32, [16] * 9)),
      ('conv 3x3x32>32, one tap at a time', matmul(8, 32, [32] * 9)), ('conv 3x3x32>64, one tap at a time', matmul(8, 64, [32] * 9)),
      ('conv 3x3x64>64', matmul(8, 64, [64] * 9)),
-     ('conv 3x3x16>16, rows of 3 taps', matmul(8, 16, [48] * 3)), ('conv 3x3x16>32, rows of 3 taps', matmul(8, 32, [48] * 3)),
-     ('conv 3x3x32>32, rows of 3 taps', matmul(8, 32, [64, 32] * 3)), ('conv 3x3x32>64, rows of 3 taps', matmul(8, 64, [64, 32] * 3)),
+     ('conv 3x3x16>16, rows of 3 taps', matmul(8, 16, [48] * 3, 16)), ('conv 3x3x16>32, rows of 3 taps', matmul(8, 32, [48] * 3, 32)),
+     ('conv 3x3x32>32, rows of 3 taps', matmul(8, 32, [64, 32] * 3, 32)), ('conv 3x3x32>64, rows of 3 taps', matmul(8, 64, [64, 32] * 3, 64)),
      ('first conv 3x3x3>16, patches', matmul(64, 16, [40])), ('first conv 3x3x3>8, patches', matmul(64, 8, [32])),
      ('1x1x8>16', matmul(64, 16, [8])), ('1x1x16>32', matmul(64, 32, [16])), ('1x1x32>32', matmul(64, 32, [32])), ('1x1x32>64', matmul(64, 64, [32])),
      ('1x1x64>64', matmul(64, 64, [64])), ('1x1x64>128', matmul(36, 128, [64])), ('1x1x128>128', matmul(8, 128, [64] * 2)), ('1x1x256>64', matmul(8, 64, [64] * 4)),

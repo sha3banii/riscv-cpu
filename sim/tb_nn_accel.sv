@@ -111,7 +111,7 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
   task automatic make_op(int d, bit last);
     bit dw, single, rew, pad;
     int k, ncg, oc, npx, yzp, in, st, pr, out, opitch, ipitch, irow, w, h, nx, ny, kw, kh, sz, p, e, m, b, acc, q, sp, orow, ps, sa;
-    bit psl, pss;
+    bit psl, pss; int pp;
     psl = 0; pss = 0; ps = 0;
     dw = rnd(0, 1) == 1; single = rnd(0, 3) == 0; rew = 0; pad = 0;
     yzp = rnd(0, 2) == 0 ? -128 : rnd(-128, 127);
@@ -152,6 +152,11 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
         if (psl) for (int i = 0; i < (npx + 7)/8*6*oc; i++) fresh[ps/4 + i] = 1;
       end
     end
+    pp = 4*k;
+    if (!dw && rnd(0, 1) == 1) begin
+      pp = rnd(0, 1) == 1 ? 4*k + 8*rnd(1, 3) : 8*rnd(0, k/2);
+      in = alloc(npx*(pp > 4*k ? pp : 4*k));
+    end
     nps[{pss, psl}]++;
     prev_pskey = pss ? npx*1000 + ncg : -1; prev_ps = ps;
     opitch = oc + 8*rnd(0, 2);
@@ -165,7 +170,7 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
     img[d/4+3] = {16'($urandom), 16'(out)};
     img[d/4+4] = {16'(irow), 16'(dw ? ipitch : ps)};
     img[d/4+5] = {16'(opitch), dw ? 16'(orow) : 16'(npx)};
-    img[d/4+6] = {8'(ny - 1), 8'(nx - 1), 8'(h - 1), 8'(w - 1)};
+    img[d/4+6] = dw ? {8'(ny - 1), 8'(nx - 1), 8'(h - 1), 8'(w - 1)} : {16'($urandom), 16'(pp - 4*k)};
     img[d/4+7] = {pad, 7'(kh - 1), 8'(kw - 1), 16'(pr)};
     // Parameters (weights are the image's random bytes already).
     for (int s = 0; s < (dw ? (rew ? 1 : ncg)*8 : oc); s++) begin
@@ -185,7 +190,7 @@ module tb_nn_accel #(parameter int NTESTS = 1200);
       if (!dw) begin
         sp = st + c*k*4;
         acc = 0;
-        for (int i = 0; i < 4*k; i++) acc += rb(in + p*4*k + i) * rb(sp + i);
+        for (int i = 0; i < 4*k; i++) acc += rb(in + p*pp + i) * rb(sp + i);
       end else begin
         sp = st + (rew ? 0 : c/8)*k*8;
         acc = 0;
