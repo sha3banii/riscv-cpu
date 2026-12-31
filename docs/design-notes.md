@@ -4933,3 +4933,20 @@ Firmware only, simulated with Caravel's RTL (`bench/caravel/run_caravel_test.sh 
   chip; 60 passed on our design alone.
 - **New: `bench/icarus/run.sh`** runs our design alone in the simulator of the whole-chip runs, which knows unknown values; both networks pass. In visual wake words' first
   pass the accelerator writes unknown data: rows above the image, computed from memory not yet written and overwritten later.
+
+## 2026-12-31 — Layout with 4KB + 64KB: netlist checked, first floorplans
+
+- **Synthesized gates are right:** keyword spotting (4 inputs) and visual wake words (1 photo, 162,802 cycles), 0 wrong from three random power-up states each.
+  `bench/gls/run_accel_gls.sh` now runs both.
+- **The gate check itself was wrong first.** Its data latches opened at the clock edge, where a register still reads the old value, so visual wake words failed.
+  They were meant to change when the clock closes, but the pattern missed names that end in a space. Keyword spotting doesn't notice, so earlier passes hid it.
+- **Floorplans for 17 SRAMs**, each placed and roughly routed (the same short run, tracks over the limit):
+
+| | Over the limit | Wire after global placement |
+|---|---|---|
+| 17th block above the lower row, left | 148 (the full run gives up) | 4.98m |
+| A: the same on the right, program block in between | 8 | 4.79m |
+| C: program block in the 17th place | 184 | 4.90m |
+| T: ten blocks above, seven below | 0 | 4.88m |
+
+  The first one gathers the wires of four data blocks at one spot. A and T go on to the clock tree; timing decides.
