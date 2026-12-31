@@ -41,6 +41,19 @@ reference network's operation count. Theirs include their system's overheads, su
 Built here from NVIDIA's RTL, on the same sky130 library with the same recipe (`asic/power/synth.sh`), so no scaling between processes. Before
 layout. One of its own convolution tests gives NVIDIA's published checksum, and the layers below give the right outputs.
 
+**Relative to its size, ours does 3 to 8 times as much work.** Inferences per second and mm², at the same clock, NVDLA = 1:
+
+| | Same clock, any size | Per mm² of accelerator logic | Per mm² with memory |
+|---|---|---|---|
+| Keyword spotting | 2.0x | **8.0x** | 6.5x (ours with 48KB) |
+| Visual wake words | 1.4x | **5.5x** | not compared: weights outside the chip in both |
+| Image classification | 0.76x | **3.1x** | about 1.2x (ours with the 128KB it would need, not built) |
+
+- Areas: 0.6735mm² (RTL after `r11`) against 2.70mm², which leaves out NVDLA's pooling and normalization units, in its favour. Memory at our SRAM's
+  0.030mm² per KB, NVDLA with its 139KB. A smaller buffer is possible for NVDLA; its data and weights also need memory outside, not counted here.
+- Image classification with memory is a tie: both are then mostly SRAM.
+- Energy per keyword-spotting inference: at least 1.1x better, our whole chip against NVDLA's lower bound (below). Not measured for the other networks.
+
 | | Ours | NVDLA small |
 |---|---|---|
 | Multipliers | 64 | 64 |
@@ -104,7 +117,7 @@ Energy per inference, as published, against ours:
 | Ours scaled to 40nm / 22nm | 105 to 150 / 56 to 82µJ | 63 to 114 / 34 to 61µJ | 2 / 1µJ |
 
 - **Keyword spotting is where we lead** (53,153 cycles, against 84,000 for Andes and about 106,000 for NVDLA). On image classification, NVDLA and Andes are
-  ahead: 3x3 layers with few channels suit them, and we have no memory for sums inside the accelerator. NVDLA does this with 4 times the logic and 139KB of memory of its own.
+  ahead in cycles: 3x3 layers with few channels suit them, and we have no memory for sums inside the accelerator. Per area ours is still ahead of NVDLA (above).
 - **On a real board ours would be far slower on these three:** the weights don't fit and Caravel loads them at 1 to 2MB/s, 43ms for image classification
   (docs/design-notes.md, 2026-12-30). The others hold them in their own or faster memory.
 - **Our energy is a range:** by multiplications (37.9pJ each) or by cycles (1.87nJ each), both from keyword spotting's layout figure at 1.80V, 25C, without reading the
