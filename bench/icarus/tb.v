@@ -13,6 +13,7 @@ module tb;
  integer i,s,n,xi=0,errors=0,cyc=0; reg xw=0;
  always @(posedge ck) if (!xw && `AC.memb_v_o===1 && `AC.memb_we_o===1 && ^`AC.memb_wdata_o===1'bx) begin
    xw=1; $display("unknown data written: pass %0d, address %h, data %h, state %0d", s,{`AC.memb_addr_o,3'b0},`AC.memb_wdata_o,`AC.state); $fflush; if ($test$plusargs("stop")) $finish; end
+ integer t=0; always @(posedge ck) begin t=t+1; if (t%10000==0) begin $display("  clock %0d, pass %0d",t,s); $fflush; end end
  initial begin $readmemh("imem.hex",im); $readmemh("load.hex",ld); if (`XW>0) $readmemh("x.hex",x); $readmemh("want32.hex",want);
   repeat(5)@(posedge wb); #1 rst=0; repeat(5)@(posedge wb); bus(1,0,0);
   for(i=0;i<`IW;i=i+1) bus(1,32'h10000+4*i,im[i]);

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Our design alone in Icarus Verilog, for what Verilator can't see (unknown values):   run.sh kws | vww [plusargs: +stop]
-# Before any whole-Caravel run after a change to the RTL. SV2V: sv2v's path. vww: VWW, PYTHON, IMAGES (one image) as for bench/vww/run.sh.
+# Minutes for vww's first pass, half an hour for a whole run. Before any whole-Caravel run after a change to the RTL. SV2V: sv2v's path. vww: VWW, PYTHON, IMAGES (one image) as for bench/vww/run.sh.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; root="$(cd "$here/../.." && pwd)"; t="$1"; shift
 o="${OUT:-$(mktemp -d)}"; mkdir -p "$o"; [ -n "${OUT:-}" ] || trap 'rm -rf "$o"' EXIT
