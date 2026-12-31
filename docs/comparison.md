@@ -41,20 +41,25 @@ reference network's operation count. Theirs include their system's overheads, su
 Built here from NVIDIA's RTL, on the same sky130 library with the same recipe (`asic/power/synth.sh`), so no scaling between processes. Before
 layout. One of its own convolution tests gives NVIDIA's published checksum, and the layers below give the right outputs.
 
-**Relative to its size, ours does 3 to 8 times as much work.** Inferences per second and mm², at the same clock, NVDLA = 1:
+**Relative to its logic, ours does 3 to 8 times as much work.** Inferences per second and mm², at the same clock, NVDLA = 1:
 
 | | Same clock, any size | Per mm² of accelerator logic | Per mm² with memory |
 |---|---|---|---|
 | Keyword spotting | 2.0x | **7.9x** | 6.5x (ours with 48KB) |
 | Visual wake words | 1.5x | **6.0x** | not compared: weights outside the chip in both |
+| **Visual wake words, reduced network** (below) | 1.9x | **7.6x** | **5.0x** (ours with 64KB) |
 | Image classification | 0.77x | **3.1x** | about 1.2x (ours with the 128KB it would need, not built) |
 
 - Areas: 0.678mm² (RTL after `r11`) against 2.70mm², which leaves out NVDLA's pooling and normalization units, in its favour. Memory at our SRAM's
   0.030mm² per KB, NVDLA with its 139KB. A smaller buffer is possible for NVDLA; its data and weights also need memory outside, not counted here.
 - Image classification with memory is a tie: both are then mostly SRAM.
 - Running row by row and dropping unused channels would cut what ours needs to 57 to 68KB for visual wake words and 95 to 107KB for image classification
-  (docs/design-notes.md, 2026-12-31). Visual wake words now runs that way in 64KB in simulation, 162,800 cycles. Most of it would help NVDLA too,
-  whose cycles for the reduced network are not measured: the table compares the full network on both.
+  (docs/design-notes.md, 2026-12-31). Visual wake words now runs that way in 64KB in simulation, 162,800 cycles. It helps NVDLA too, see below.
+- **The reduced network on both** (`bench/nvdla/run.sh`): 162,800 cycles for ours, the whole program with strips, copying and pooling; 308,900 for NVDLA, the sum of its 28 convolution
+  layers, each simulated in its real shape with every output right. In NVDLA's favour: two operations always queued, pooling left out, whole feature maps from an ideal memory outside that is not
+  counted in its area. Memory latency of 1 or 20 cycles makes no difference (0.1%).
+  - Leaving out unused channels gains NVDLA less (376,000 to 308,900): it is limited by outputs, 1.5 cycles each, more than by multiplications. 20% of its multipliers are in use, 37% of ours.
+  - **The least favourable view for ours:** an NVDLA that reaches its specified output per cycle and needs only the same 64KB in total: still 2.3x per mm². With its real cycles and 64KB: 3.4x.
 - Energy per keyword-spotting inference: at least 1.1x better, our whole chip against NVDLA's lower bound (below). Not compared for the other networks.
 
 | | Ours | NVDLA small |
