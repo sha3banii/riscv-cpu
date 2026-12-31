@@ -40,8 +40,9 @@ write_verilog -noattr $w/gate.v
 Y
 "${YOSYS:-yowasp-yosys}" -q -s "$w/conv.ys" > "$w/conv.log" 2>&1 || { tail -5 "$w/conv.log"; exit 1; }
 # Latches change when their clock falls, see asic/power/sim.sh. Otherwise a short swapped layer reads the new value a cycle early.
-sed -i -E '/^  always @\*$/{N;s/always @\*\n    if \((.*)\) (\S+) += /always @(negedge \1)\n    \2 <= /}' "$w/gate.v"
-! grep -q '^  always @\*$' "$w/gate.v" || { echo "latches left as they were"; exit 1; }   # a name that ends in a space, until 2026-12-31
+sed -i -E '/^  always @\*$/{N;s/always @\*\n    if \(([^!].*)\) (\S+) += /always @(negedge \1)\n    \2 <= /}' "$w/gate.v"
+# All of them (a name can end in a space), and not the clock gates' own latches: those are open while the clock is low.
+! grep -A1 '^  always @\*$' "$w/gate.v" | grep -q '^    if ([^!]' || { echo "not every latch was changed"; exit 1; }
 echo "unmapped sky130 cells left: $(grep -cE '^ *sky130_' "$w/gate.v" || true), SRAMs: $(grep -cE '^ *CF_SRAM_1024x32 ' "$w/gate.v")"
 OUT="$w/kws" "$repo/bench/kws_accel/run.sh" soc > "$w/rtl.log" 2>&1 || { tail -5 "$w/rtl.log"; exit 1; }
 echo "RTL:    $(grep -E 'inferences' "$w/rtl.log")"
