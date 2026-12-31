@@ -18,6 +18,10 @@ energy: keyword spotting from the MLPerf Tiny benchmark.
 - **System:** loaded, started and read over Caravel's Wishbone bus. The clock
   to the core, accelerator and memory stops when idle.
 
+![Floorplan of the finished chip layout with its main parts labeled, and a diagram of how they connect](docs/floorplan.png)
+
+*Block and cell positions are real; the borders between functions are approximate.*
+
 **Status:** the design, its verification and the full chip layout are complete.
 Nothing has been submitted for manufacturing.
 
