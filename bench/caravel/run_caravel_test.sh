@@ -23,7 +23,7 @@
 # bringup: the board's first-test program (sw/bringup), shortened; FAULT=1: with a planted fault.
 # gates: soc_smoke and one keyword-spotting inference in 2ms of simulated time, for GL=1.
 # GL=1 NETLIST=<our final netlist with supplies, *.pnl.v>: gates instead of RTL, for our design and for all of Caravel
-# (its management core too), with the sky130 cells' own models and no wire delays.
+# (its management core too), with the sky130 cells' own models and no wire delays; SEED: our power-up values.
 # Needs, unless NATIVE=1, Docker access (the user in the docker group; `sg docker` covers a
 # shell started before that).
 set -euo pipefail
@@ -90,7 +90,8 @@ sim=GL
 python3 "$here/gl_netlists.py" "${NETLIST:?the final netlist with supplies}" "$env_dir/caravel/verilog/gl/caravel_core.v" "$env_dir/caravel_mgmt_soc_litex/verilog/gl" \
     "$repo/asic/caravel_wrapper/user_defines.v" "$proj_gl"
 # Our SRAM model, with the supply pins the layout's netlist connects.
-sed 's/^    input             vpwrac, vpwrpc$/    input             vpwrac, vpwrpc, vpwrm, vpwra, vpwrp, vgnd, vpb, vnb/; s/|| !vpwrac/|| !vpwra || !vpwrp || vgnd || !vpwrac/' \
+sed 's/^    input             vpwrac, vpwrpc$/    input             vpwrac, vpwrpc, vpwrm, vpwra, vpwrp, vgnd, vpb, vnb/; s/|| !vpwrac/|| !vpwra || !vpwrp || vgnd || !vpwrac/
+s/^  reg \[31:0\] mem .*$/&\n  integer k, seed = '"${SEED:-1}"'; initial begin #0; for (k = 0; k < 1024; k = k + 1) mem[k] = $urandom(seed); DO = $urandom(seed); end/' \
     "$repo/sim/models/CF_SRAM_1024x32.v" > "$proj_gl/CF_SRAM_1024x32.v"
 printf -- '-v $(USER_PROJECT_VERILOG)/gl/%s.v\n' user_project_wrapper CF_SRAM_1024x32 caravel_core \
     > "$proj/verilog/includes/includes.gl.caravel_user_project"

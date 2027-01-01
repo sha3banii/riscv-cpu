@@ -5011,3 +5011,16 @@ Owner's request. The last commit that has them is `2eac1f0`; paths in older entr
 - **Checked afterwards:** 18 testbenches, arch-test 47 of 52 as before, both networks, the whole user design, the clock switch, WFI, the accelerator against its model, and 60 random
   programs with the same results and cycles as the old tree. In the RTL only comments changed.
 - **Found on the way:** `run_arch_test_sweep.sh`, `sim/Makefile` and the SRAM option of `tb_core_pipelined_misalign` didn't build any more, since the chip's SRAM came in. Fixed.
+
+## 2027-01-01 — Ready for a submission, and for the first chips
+
+- **Whole chip with its final gates** (`bench/caravel/run_caravel_test.sh gates`, `GL=1`): our part and Caravel's, management core included. Result: docs/caravel_soc.md.
+  - Icarus Verilog doesn't finish compiling nets with 500,000 supply pins: the cells get constant supplies, and filler cells are left out. LVS checks the supplies.
+  - The older test needs 33ms of simulated time, 97% of it text on the UART. The new one reports over the bus and takes 2.2ms. It loads and runs the small program
+    the real way; keyword spotting goes straight into the SRAM models.
+  - **Our gates with unknown power-up values stop at the first function return.** `cp_ras`'s pointer has no reset on purpose (a wrong guess is corrected), and the source sets it
+    to 0 in simulation only. In gates an unknown address never clears. Not a fault of the chip: with random power-up values it runs on, as in `bench/gls`, and the new test uses those.
+- **First-test program for the evaluation board** (`sw/bringup`, docs/bringup.md): memories, core, both networks, speed at 1.8V, power. Simulation found that it
+  would have trapped at start: short texts landed in a section the linker file leaves out, which put the initial data at an odd address. The build now checks that.
+- **Submission folder** (`make_submission.sh`, docs/submission.md), checked with ChipFoundry's upload tool's own code, offline. Their newest checker crashes on a compressed
+  layout, so the folder has it uncompressed.
