@@ -4,6 +4,7 @@
 # the given checks (default: all).
 #
 # Usage: ./run_precheck.sh <run dir> [check ...]     results in <run dir>/precheck/
+#        ./run_precheck.sh <make_submission.sh's folder> [check ...]    results in <folder>.precheck/
 # Needs: docker pull chipfoundry/mpw_precheck; the golden Caravel in
 # $GOLDEN_CARAVEL (default ~/tools/precheck_src/caravel-lite, a clone of
 # github.com/chipfoundry/caravel-lite, with gds/user_project_wrapper_empty.gds.gz
@@ -21,11 +22,15 @@ golden="${GOLDEN_CARAVEL:-$HOME/tools/precheck_src/caravel-lite}"
 pdk="${PDK_ROOT:+$PDK_ROOT/sky130A}"; pdk="${pdk:-$(ls -d ~/.volare/volare/sky130/versions/*/sky130A | head -1)}"
 pdk_root=$(dirname "$pdk"); out="${OUT:-out}"
 top=user_project_wrapper; p="$run/precheck"
+if [ -d "$run/gds" ]; then    # make_submission.sh's folder: on a copy, as the checker unpacks the layout in place
+  p="$run.precheck"; [ -d "$p" ] || cp -r "$run" "$p"; mkdir -p "$p/$out"
+else
 mkdir -p "$p"/{gds,lvs/$top,verilog/rtl,verilog/gl}; mkdir -p "$p/$out"
 ln -f "$(ls "$run"/*-magic-streamout/$top.gds | tail -1)" "$p/gds/$top.gds"
 cp "$here/lvs_config.json" "$p/lvs/$top/"
 cp "$here/user_defines.v" "$p/verilog/rtl/"
 cp "$(ls "$run"/*-openroad-fillinsertion/$top.pnl.v | tail -1)" "$p/verilog/gl/$top.v"
+fi
 docker run --rm --memory 11g --network none -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -w "$p/$out" -v "$p:$p" -v "$golden:$golden:ro" -v "$pdk_root:$pdk_root:ro" \
   ${CHECKER:+-v "$CHECKER/src/cf_precheck:/usr/local/lib/python3.9/site-packages/cf_precheck:ro"} \

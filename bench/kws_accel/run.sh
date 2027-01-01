@@ -38,6 +38,7 @@ print('\n'.join('%08x'%w for w in struct.unpack('<%dI'%(len(d)//4),d)))" "$1" > 
 riscv64-unknown-elf-objcopy -O binary -j .text "$o/kws.elf" "$o/i.bin"; hex "$o/i.bin" "$o/imem.hex"
 riscv64-unknown-elf-objcopy -O binary -R .text "$o/kws.elf" "$o/d.bin"; hex "$o/d.bin" "$o/dmem.hex"
 [ "$(wc -l < "$o/imem.hex")" -le 4096 ] || { echo "code exceeds 16KB"; exit 2; }
+[ -z "${BUILD:-}" ] || exit 0        # only the program (sw/bringup)
 if [ $tb = tb_kws_soc ]; then par=(-GIWORDS="$(wc -l < "$o/imem.hex")" -GDWORDS="$(wc -l < "$o/dmem.hex")")
 else par=(-GACCEL="$hw" -GMBOX=$((mbox)) -GNVEC="$n" -GVEC_HEX="\"$o/vectors.hex\""); fi
 verilator --binary --timing -DNN_FAST_SIM ${VDEFS:-} -Wno-fatal -Wno-WIDTH -O3 -CFLAGS -O2 -j 2 --Mdir "$o/obj" \

@@ -226,6 +226,9 @@ static void infer(const int8_t *x, int8_t *y) {
 #ifdef SELFTEST
 // Stand-alone program (tb_kws_soc.sv, or the chip): TFLite's 4 self-check
 // vectors, result and halt word as in ../kws/kws.c.
+#ifdef RUNS_WORD             // sw/bringup: the firmware writes the number of inferences there before it starts us
+#define TESTS runs
+#endif
 #ifndef TESTS
 #define TESTS N_TESTS
 #endif
@@ -235,7 +238,12 @@ int main(void) {
     static int16_t x[245];
     int8_t y[12];
     int32_t bad = 0;
+#ifdef RUNS_WORD
+    const int32_t runs = REPORT[RUNS_WORD];
+    for (int k = 0, t = 0; k < runs; k++, t = (t + 1) % N_TESTS) {
+#else
     for (int t = 0; t < TESTS; t++) {
+#endif
         for (int i = 0; i < 490; i++) ((int8_t *)x)[i] = test_x[t * 490 + i];
         infer_entry((int8_t *)x, y);
         for (int i = 0; i < 12; i++) bad += y[i] != test_y[t * 12 + i];

@@ -1,0 +1,3 @@
+Tests:
+  - {name: gates, sim: RTL}
+  - {name: gates, sim: GL}
