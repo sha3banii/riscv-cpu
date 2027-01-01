@@ -151,7 +151,7 @@ def free(l,r,nm,news):
             for q in IDX.get((l,i,j),()):
                 g=gap(r,q)
                 if l in CS:
-                    if g<CS[l] and q[:4]!=r: return False
+                    if g<CS[l] and q!=(*r,nm): return False
                     continue
                 if q[4]==nm and g<=0: continue
                 s=SP[LI[l]]
@@ -290,6 +290,7 @@ def diode(N,pin,k):                       # one diode into the part of the net t
         for l,p,q,rr in wr: N.new.append(('seg',l,p,q)); add(l,rr,nm); stubs.append(abs(p[0]-q[0])+abs(p[1]-q[1])); N.sh.append([l,*rr,-1,(min(p,q),max(p,q))])
         if not wr: stubs.append(0)
         for v,x,y,bx in vias:
+            if any((*rr,nm) in IDX.get((l,rr[0]//Bk,rr[1]//Bk),()) for l,rr in bx if l in CS): continue      # the net has a via right here
             N.new.append(('via',v,(x,y)))
             for l,rr in bx: add(l,rr,nm)
         N.dpin.append((sx+85,sy+255,sx+835,sy+2465))
