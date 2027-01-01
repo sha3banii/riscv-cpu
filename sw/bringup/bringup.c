@@ -43,9 +43,9 @@ enum { VWW_I = PROG_IMEM_WORDS, VWW_D = PROG_DMEM_WORDS };
 enum { RUN = 1, DONE = 2, FAILED = 4, MISALIGNED = 8 };
 
 #ifdef SIM
-enum { XCLK_MHZ = 40, KWS_RUNS = 1, FAST_RUNS = 1, STRIDE = 331, LOCK = 1000, TIMEOUT = 20000 };
+enum { XCLK_MHZ = 40, KWS_RUNS = 1, FAST_RUNS = 1, LOCK = 1000, TIMEOUT = 20000 };
 #else
-enum { XCLK_MHZ = 10, KWS_RUNS = 4, FAST_RUNS = 4000, STRIDE = 1, LOCK = 20000, TIMEOUT = 20000000 };
+enum { XCLK_MHZ = 10, KWS_RUNS = 4, FAST_RUNS = 4000, LOCK = 20000, TIMEOUT = 20000000 };
 #endif
 
 static void out(char c) {
@@ -90,11 +90,18 @@ static int registers(void) {
 }
 // Every word gets its own value, then the inverse: finds stuck bits, and words or banks that answer for each other.
 static unsigned value(unsigned a) { return (a << 16 | a) ^ 0x5A3CC396u; }
+static unsigned next(unsigned i) {
+#ifdef SIM                                       // 0, 1, 2, 4 ... 256, 512, 768 ...: still pairs that differ in one address bit, for every bit
+    return i == 0 ? 1 : i < 256 ? 2 * i : i + 256;
+#else
+    return i + 1;
+#endif
+}
 static int memory(volatile unsigned *m, unsigned words) {
     int bad = 0;
     for (unsigned inv = 0; ; inv = ~0u) {
-        for (unsigned i = 0; i < words; i += STRIDE) m[i] = value(i) ^ inv;
-        for (unsigned i = 0; i < words; i += STRIDE) {
+        for (unsigned i = 0; i < words; i = next(i)) m[i] = value(i) ^ inv;
+        for (unsigned i = 0; i < words; i = next(i)) {
             unsigned got = m[i], want = value(i) ^ inv;
             if (got != want && bad++ < 8) { say("\n  at "); hex((unsigned)(m + i)); say(" wrote "); hex(want); say(" read "); hex(got); say(" "); }
         }
