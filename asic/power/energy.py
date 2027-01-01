@@ -11,7 +11,7 @@ RD, WR, SB = 2 * edge('Read'), 2 * edge('Write'), 2 * edge('Standby')
 print(f'SRAM pJ: read {RD:.1f}, write {WR:.1f}, idle cycle {SB:.2f}')
 for run in sys.argv[1:]:
     MACROS = 17 if run.endswith('64') else 16    # 20 SRAMs without ACCEL or before 2026-12-27
-    MACS = 3_892_080 if run.startswith('vww') else 2_619_724
+    MACS = 3_892_080 if 'vww' in run else 2_619_724
     c = {k: int(v) for k, v in re.findall(r'(\w+) (\d+)', open(o + run + '.txt').read())}
     n = c['cycles']; pw = open(o + f'power_{run}.txt').read(); e = {}
     leak = 0

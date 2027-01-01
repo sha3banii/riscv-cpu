@@ -3,6 +3,7 @@
 # netlist and extracted wires:   [CYCLES=82600] chip_power.sh <run dir>    (STA=path to OpenSTA)
 # As sim.sh and power.sh: one inference (CYCLES, a little over its length), 50 windows of 100 cycles traced, SRAM
 # accesses counted. Printed twice: without delays, then with them, so with glitches (the figure to quote). Needs sim.sh accel's program.
+# MODE=accel64 or vww64: the 64KB design, with sim.sh's program of that name (vww64: one image of visual wake words).
 # IDLE=1: instead of an inference, two ways of having nothing to do (sim_idle.cpp): the core stopped by the
 # firmware, and spinning in a loop. Prints mW at 10ns per cycle; needs no program.
 set -euo pipefail
@@ -54,19 +55,20 @@ if [ -n "${IDLE:-}" ]; then
     for m in stop spin; do cat $w/$m.txt; sed -n '/^Group/,/^Total/p' $w/power_$m.txt; done
     exit
 fi
-pc=$(riscv64-unknown-elf-nm $o/accel/kws.elf | awk '$3=="infer_entry"{print $1}')
-$w/obj/Vriscv_soc $o/accel/i.hex $o/accel/d.hex "$pc" ${CYCLES:-82600} $o/chip.vcd 50 100 | tee $o/chip.txt
-sed -i '1,30s/\$timescale.*/$timescale 1ns $end/' $o/chip.vcd
-tcl $o/chip.vcd > $w/p.tcl
-"${STA:-sta}" -no_splash -exit $w/p.tcl > $o/power_chip.txt 2>&1
-grep -A2 Annotated $o/power_chip.txt
-python3 asic/power/energy.py chip
+mode=${MODE:-accel}; m=$o/$mode; c=chip; [ $mode = accel ] || c=chip_$mode; cg=${c/chip/chip_glitch}; extra=(); pc=0
+if [ $mode = vww64 ]; then extra=($m/x.hex $m/want.hex); else pc=$(riscv64-unknown-elf-nm $m/kws.elf | awk '$3=="infer_entry"{print $1}'); fi
+$w/obj/Vriscv_soc $m/i.hex $m/d.hex "$pc" ${CYCLES:-82600} $o/$c.vcd ${WINDOWS:-50} 100 "${extra[@]}" | tee $o/$c.txt
+sed -i '1,30s/\$timescale.*/$timescale 1ns $end/' $o/$c.vcd
+tcl $o/$c.vcd > $w/p.tcl
+"${STA:-sta}" -no_splash -exit $w/p.tcl > $o/power_$c.txt 2>&1
+grep -A2 Annotated $o/power_$c.txt
+python3 asic/power/energy.py $c
 # The same with every gate's and wire's delay, so with glitches (glitch_sim.cpp).
 sed '/^read_vcd/,$d' $w/p.tcl > $w/sdf.tcl; echo "write_sdf -digits 4 -no_timestamp $w/chip.sdf" >> $w/sdf.tcl
 "${STA:-sta}" -no_splash -exit $w/sdf.tcl > $w/sdf.log 2>&1
-python3 asic/power/glitch_prep.py $w/sim.v $w/chip.sdf $L $o/chip.vcd TOP/riscv_soc/u $w/chip.prep
+python3 asic/power/glitch_prep.py $w/sim.v $w/chip.sdf $L $o/$c.vcd TOP/riscv_soc/u $w/chip.prep
 g++ -O3 -std=c++17 -pthread -o $w/glitch_sim asic/power/glitch_sim.cpp
-$w/glitch_sim $w/chip.prep $o/chip.vcd 100 $w/chip
+$w/glitch_sim $w/chip.prep $o/$c.vcd 100 $w/chip
 sed '/^read_vcd/,$d' $w/p.tcl > $w/g.tcl; printf 'read_saif -scope user_project_wrapper %s\nreport_activity_annotation\nreport_power -digits 6\n' $w/chip.saif >> $w/g.tcl
-"${STA:-sta}" -no_splash -exit $w/g.tcl > $o/power_chip_glitch.txt 2>&1; cp $o/chip.txt $o/chip_glitch.txt
-python3 asic/power/energy.py chip_glitch
+"${STA:-sta}" -no_splash -exit $w/g.tcl > $o/power_$cg.txt 2>&1; cp $o/$c.txt $o/$cg.txt
+python3 asic/power/energy.py $cg
