@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# docs/nn_accel.md. Build and time keyword spotting: run.sh <cpu|cpu_tuned|accel> [n vectors]
+# docs/nn_accel.md. Build and time keyword spotting: run.sh <cpu|cpu_tuned|accel> [n vectors | records.bin]
+# records.bin: real clips with TFLite's outputs, from ../kws/accuracy.py; JOBS=4 splits them over 4 simulations at the same time.
 # run.sh soc: the accelerated program on the whole user design, over Wishbone
 # (env OPT: compiler level, default -O2; CDEFS=-DPOLL: poll, no sleep; OUT: work directory; HW_ACCEL=0/1:
 # accelerator in the RTL, default only for `accel`.)
@@ -13,7 +14,20 @@ ld="$root/sw/coremark/link.ld"; mbox=0xF000
 if [ "$mode" = accel ]; then ld="$here/link_accel.ld"; mbox=0x7C00; fi
 hw="${HW_ACCEL:-$([ "$mode" = accel ] && echo 1 || echo 0)}"
 python3 "$here/make_model.py" "$here/../kws/kws_model.h" "$o/kws_accel_model.h"
-gcc -O2 -w "$here/make_vectors.c" -o "$o/mkvec"; "$o/mkvec" "$n" > "$o/vectors.hex"
+if [ -f "$n" ]; then
+    rec="$n"; n=$(($(stat -c %s "$rec") / 502)); [ "$n" -gt 0 ] && [ $((n * 502)) = "$(stat -c %s "$rec")" ] || { echo "not whole records"; exit 2; }
+    if [ "${JOBS:-1}" -gt 1 ]; then
+        rm -f "$o"/part?; split -d -a 1 -b $(((n + JOBS - 1) / JOBS * 502)) "$rec" "$o/part"; pids=(); bad=0
+        for p in "$o"/part?; do JOBS=1 OUT="$p.d" "$0" "$mode" "$p" > "$p.txt" 2>&1 & pids+=($!); done
+        for p in "${pids[@]}"; do wait "$p" || bad=1; done
+        grep -hE "inferences,|FAIL|rror" "$o"/part?.txt || true
+        ran="$(awk '/ inferences, 0 of / {s += $1} END {print s + 0}' "$o"/part?.txt)"; echo "$ran of $n clips with all outputs right"
+        [ $bad = 0 ] && [ "$ran" = "$n" ] && echo "ALL TESTS PASSED"; exit
+    fi
+    od -An -v -tx1 -w1 "$rec" | tr -d ' ' > "$o/vectors.hex"
+else
+    gcc -O2 -w "$here/make_vectors.c" -o "$o/mkvec"; "$o/mkvec" "$n" > "$o/vectors.hex"
+fi
 riscv64-unknown-elf-gcc -march=rv32im -mabi=ilp32 $opt -w -nostdlib -nostartfiles -ffreestanding \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -D"${mode^^}" "${flags[@]}" ${CDEFS:-} -I"$o" \
     -DMBOX=$mbox -T "$ld" "$root/sw/coremark/crt0.S" "$here/kws_bench.c" -lgcc -o "$o/kws.elf"

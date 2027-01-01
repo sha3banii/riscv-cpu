@@ -5,6 +5,8 @@ MLPerf Tiny's visual wake words network (person or no person, 96x96 pixels) on t
 
 - `vww_model.py` leaves out the channels nothing depends on (`../nets/prune.py`), lays out the memory, writes the accelerator's operations, and runs
   them on a plain Python model of the accelerator first.
+- **Accuracy: 84.8%** on MLPerf's list of 1,000 test pictures (no person 93.4%, person 76.2%; its minimum is 80%). `coco_images.py` downloads and prepares
+  them, `run_many.sh <vww_96_int8.tflite> <images.npy>` runs them in 4 simulations at the same time (4 minutes): all 1,000 outputs equal TensorFlow Lite's.
 - On the whole Caravel chip: `../caravel/run_caravel_test.sh vww`, firmware `sw/caravel_fw/run_vww.c`. The images are plain RGB there.
 - `vww.c` is the program (669 words). `tb_vww.sv` drives the whole user design over Wishbone.
 

@@ -1,6 +1,6 @@
 # Plan for the remaining work (2027-01-01)
 
-**The layout with everything in it is finished (`m9`, 4KB + 64KB)** and better than `r11` for the goal, so steps 1 and 2 are done, except 1.5. Every step is judged by
+**The layout with everything in it is finished (`m9`, 4KB + 64KB)** and better than `r11` for the goal, so steps 1 and 2 are done. Every step is judged by
 speed per area and energy per inference; a step that only trades area for speed is dropped. Each result goes into docs/metrics.md.
 
 ## 1. Before a layout: simulation only
@@ -11,7 +11,7 @@ speed per area and energy per inference; a step that only trades area for speed 
 | 1.2 Fewer pauses and repeated reads in narrow layers: **done, kept** | | Visual wake words 1.56x faster per area, 137µJ instead of 173µJ; keyword spotting unchanged (docs/nn_accel.md) |
 | 1.3 The reduced network on NVDLA: **done** | | Ours has 7.6x its speed per mm² of logic, 5.0x with memory (docs/comparison.md) |
 | 1.4 Faster loading on Caravel: **done** | | One image loads in 15.4ms from Caravel's flash, close to what its one data line allows; visual wake words passes on the whole Caravel chip (docs/design-notes.md, 2026-12-31) |
-| 1.5 Accuracy on the official images | Only equality with TensorFlow Lite is shown, on other photos | Needs the test set, which can't be reached from here |
+| 1.5 Accuracy on the official test sets: **done** | | Visual wake words 84.8%, keyword spotting 90.1%, both on the simulated design (docs/design-notes.md, 2027-01-01) |
 
 **Decision A (owner): which memory goes into the next layout. Decided 2026-12-31: 4KB + 64KB.**
 
@@ -37,7 +37,7 @@ Nothing is sent to ChipFoundry without the owner's decision.
 1. **Decision B (owner): submit or not, and on which shuttle.** The one noted here (CI2612) was for December 2026, so the next dates have to be looked
    up. Known cost: $14,950 plus $2,500 for the SRAM.
 2. Two questions to ChipFoundry, once the owner agrees to ask: do they accept Magic's reports inside their own SRAM, and may the supply go below 1.62V?
-3. The owner chooses a license for the public repository.
+3. License: **done**, Apache-2.0.
 4. Final precheck with their current version, then submission of the user area's GDS.
 5. Before chips arrive: a bring-up plan and firmware for Caravel's evaluation board (load, self-test, both networks, clock sweep, power).
 

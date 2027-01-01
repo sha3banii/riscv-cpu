@@ -29,6 +29,7 @@ TFLite's `BUILTIN_REF` kernels (TensorFlow 2.22):
   - **≈37.4M cycles per inference** (149,714,329 for four): ≈537ms at
     69.6MHz (guaranteed), ≈210ms at 178MHz (typical). A first,
     unoptimized version.
+- On the chip's accelerator: `../kws_accel/run.sh accel test.bin` with the file `accuracy.py` writes (`JOBS=4` for 4 simulations at the same time).
 - **Accuracy** (`accuracy.py`, MLPerf's own pipeline: Speech Commands v2 test
   split → MFCC → MLPerf's input quantization; TFLite reference kernels):
   - **90.10% top-1** on MLPerf's 1,000-clip benchmark set (901/1000); its
@@ -41,9 +42,9 @@ TFLite's `BUILTIN_REF` kernels (TensorFlow 2.22):
     kws_ref.py check  <model.tflite> [n]
     kws_ref.py export <model.tflite> kws_model.h [n_tests]
     kws_ref.py vectors <model.tflite> vec.bin <n>; gcc -O2 -DHOST kws.c -o kws_host; ./kws_host vec.bin
-    accuracy.py <tiny/benchmark/training/keyword_spotting> <data_dir> <model.tflite> test.bin [y_labels.csv]; ./kws_host test.bin
+    accuracy.py <tiny/benchmark/training/keyword_spotting> <data_dir> <model.tflite> test.bin [y_labels.csv] [--test-only]; ./kws_host test.bin
     riscv64-unknown-elf-gcc -march=rv32im -mabi=ilp32 -O2 -nostdlib -nostartfiles -ffreestanding \
         -T ../../sw/coremark/link.ld ../../sw/coremark/crt0.S kws.c -lgcc -o kws.elf
 TensorFlow runs from a venv (`~/tools/kws_env`: Ubuntu's Python, pip via
-get-pip.py; the model comes from mlcommons/tiny,
+get-pip.py, with numpy below 2.4 and, for `accuracy.py`, tensorflow-datasets, matplotlib, pydub, importlib_resources; the model comes from mlcommons/tiny,
 `benchmark/training/keyword_spotting/trained_models/`).

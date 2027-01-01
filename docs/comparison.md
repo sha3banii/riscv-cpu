@@ -8,7 +8,7 @@ multiply-accumulates (counted on our design).
 
 | | Multipliers | Cycles per inference | Multipliers at work |
 |---|---|---|---|
-| **Ours** | 64 | **53,061** | **77%** |
+| **Ours** (mean of the test set) | 64 | **53,880** | **76%** |
 | Andes AnDLA I370 (on an FPGA, 60MHz) | 64 | 84,083 | 49% |
 | Asygn ColibryNPU | 16 (derived from 9.6 GOPS at 300MHz) | 170,354 | 96% |
 | Arm Ethos-U55 in Renesas RA8P1 | 256 | 54,500 | 19% |

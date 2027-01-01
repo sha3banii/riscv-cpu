@@ -58,28 +58,30 @@ More detail: [layout flow](docs/handoff_layout_flow.md),
 
 ## Benchmarks
 
-**Keyword spotting** (60 test inputs, all outputs correct):
+**Keyword spotting** (which of 10 words is spoken):
 
 | | |
 |---|---|
-| Cycles per inference | **53,061** |
-| Multipliers at work | **77%** |
-| Energy per inference | **93.7µJ** (typical, 1.80V, 25C) |
-| Clock speed, typical | 125MHz (1.80V, 25C), 0.42ms per inference |
-| Clock speed, slowest corner | 76MHz (1.60V, -40C), 0.70ms per inference |
+| Accuracy | **90.1%** on MLPerf Tiny's 1,000 test clips (its minimum: 90%) |
+| Cycles per inference | **53,880** (mean of all 4,890 clips in the test set) |
+| Multipliers at work | **76%** |
+| Energy per inference | **93.7µJ** (typical, 1.80V, 25C; measured on one input) |
+| Clock speed, typical | 125MHz (1.80V, 25C), 0.43ms per inference |
+| Clock speed, slowest corner | 76MHz (1.60V, -40C), 0.71ms per inference |
 | Idle power, clock stopped | 0.53mW (typical, 100MHz supplied) |
 | Area | 1.14mm² logic + 2.02mm² SRAM |
 
-**Visual wake words** (is a person in the picture; 60 photos, outputs equal to TensorFlow Lite's):
-162,800 cycles and 221µJ per picture, 1.30ms at 125MHz (typical, 1.80V, 25C).
+**Visual wake words** (is a person in the picture): **84.8%** accuracy on MLPerf Tiny's 1,000 test
+pictures (its minimum: 80%), shrunk to 96x96 by us. 162,800 cycles and 221µJ per picture, 1.30ms at 125MHz (typical, 1.80V, 25C).
 
+Accuracy is from simulating the design on every test input; all outputs equal TensorFlow Lite's.
 Clock, energy, power and area are of the finished layout with its extracted wires. The
 125MHz is the SRAM's own limit.
 
 **Core:** 2.44 CoreMark/MHz (RV32IM, -O2). For comparison, VexRiscv publishes
 2.30 to 2.57 for its full RV32IM versions. Compilers and settings may differ.
 
-**FPGA:** 72MHz after routing, or 0.74ms per inference, using 84 of 90 DSP blocks.
+**FPGA:** 72MHz after routing, or 0.75ms per inference, using 84 of 90 DSP blocks.
 
 All results: [`docs/metrics.md`](docs/metrics.md).
 
@@ -93,5 +95,7 @@ All results: [`docs/metrics.md`](docs/metrics.md).
 | `sw/` | Software that runs on the core |
 | `docs/` | [Accelerator](docs/nn_accel.md), [chip design](docs/caravel_soc.md), [decision log](docs/design-notes.md) |
 
-ChipFoundry's SRAM files are proprietary and not included. No license has been
-chosen yet.
+## License
+
+[Apache-2.0](LICENSE). Parts from other projects keep their own terms:
+[`THIRD_PARTY.md`](THIRD_PARTY.md). ChipFoundry's SRAM files are proprietary and not included.

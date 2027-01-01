@@ -5,7 +5,9 @@ input quantization (make_bin_files.py: int8(x / scale + zero_point),
 truncating), and TFLite's reference kernels (BUILTIN_REF), which kws.c
 matches bit for bit.
 
-  accuracy.py <mlperf keyword_spotting dir> <data_dir> <model.tflite> <out.bin> [y_labels.csv]
+  accuracy.py <mlperf keyword_spotting dir> <data_dir> <model.tflite> <out.bin> [y_labels.csv] [--test-only]
+
+--test-only downloads and prepares only the test clips (0.1GB), not the training set (2.3GB).
 
 Writes every test clip as a record for kws.c's host checker: 490 input bytes
 + TFLite's 12 outputs. Prints top-1 accuracy over MLPerf's 1,000-clip
@@ -16,6 +18,9 @@ set), also checks that the first 1,000 labels match it in order.
 import os
 import sys
 
+test_only = '--test-only' in sys.argv
+if test_only:
+    sys.argv.remove('--test-only')
 kws_dir, data_dir, model, out_path = sys.argv[1:5]
 labels_csv = sys.argv[5] if len(sys.argv) > 5 else None
 sys.path.insert(0, kws_dir)
@@ -25,6 +30,26 @@ import numpy as np
 import tensorflow as tf
 import get_dataset as kws_data
 import kws_util
+
+if test_only:       # the same dataset code, without the other two splits; get_dataset.py gets the test clips in their place, unused
+    import hashlib
+    import urllib.request
+    import tensorflow_datasets as tfds
+    builder = tfds.builder_cls('speech_commands')
+    url = sys.modules[builder.__module__]._TEST_DOWNLOAD_PATH_
+    archive = os.path.join(data_dir, 'speech_commands_test.tar.gz')
+
+    def only_test(self, dl):
+        if not os.path.exists(archive):
+            os.makedirs(data_dir, exist_ok=True)        # the same file over https
+            urllib.request.urlretrieve(url.replace('http://', 'https://storage.googleapis.com/'), archive)
+        with open(archive, 'rb') as f:
+            assert hashlib.file_digest(f, 'sha256').hexdigest() == self.url_infos[url].checksum, f'{archive}: wrong checksum'
+        return [tfds.core.SplitGenerator(name=tfds.Split.TEST, gen_kwargs={'archive': dl.iter_archive(archive), 'file_list': None})]
+
+    builder._split_generators = only_test
+    load = tfds.load
+    tfds.load = lambda name, split, data_dir, with_info: ([load(name, split='test', data_dir=data_dir)] * 3, None)
 
 Flags, _ = kws_util.parse_command()
 _, ds_test, _ = kws_data.get_training_data(Flags, val_cal_subset=True)

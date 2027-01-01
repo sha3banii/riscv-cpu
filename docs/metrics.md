@@ -443,3 +443,9 @@ Area:           logic **1.14mm²** (r11: 1.19mm²), SRAMs 2.02mm² (1.90mm²), t
 Correctness:    both networks bit-exact on the final gates (3 power-up states; two altered netlists fail); core and accelerator as in the updates above.
 Signoff:        LVS (fast_lvs, 460,027 cells), route DRC, antenna 0; hold met (+0.071ns) and 0 slew/load violations at SS (-40C, 100C), TT, FF; KLayout device layers 0; Magic 140 reports, all inside the vendor's SRAMs; 5,355 SRAM supply contacts right; supply drop 31mV on each rail at 190mW. ChipFoundry's precheck, run locally: 15 of 15 required checks pass (its optional Magic DRC skipped; Magic run separately, above).
 Notes:          docs/nn_accel.md ("Final layout (`m9`)"); docs/handoff_layout_flow.md items 29-34; design-notes.md 2027-01-01.
+
+## Update: accuracy on MLPerf Tiny's test sets — 2027-01-01
+RTL simulation, the design in `m9`; no change to the hardware.
+Keyword spotting: **90.10%** on MLPerf's 1,000 clips (minimum 90%), 91.62% on all 4,890 test clips. 0 of 58,680 outputs differ from TensorFlow Lite's.
+Visual wake words: **84.8%** on MLPerf's list of 1,000 pictures (minimum 80%): no person 93.4%, person 76.2%. 0 outputs differ. The pictures were shrunk to 96x96 by us, not MLPerf's own files. 162,797 cycles each.
+Cycles:         keyword spotting **53,880 per inference on real clips** (52,266 to 54,477), 1.5% more than the 53,061 on the 60 generated inputs used so far. 0.43ms at 125MHz (typical, 1.80V, 25C), 0.71ms at 76.2MHz (1.60V, -40C).

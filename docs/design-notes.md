@@ -4870,7 +4870,7 @@ as before. The only change to the logic is parameters (`IMEM_BANKS`, `DMEM_BANKS
 | Slowest path before layout, 1.60V, 100C | 10.76ns | 10.76ns, the same path |
 
 - **Checked:** 60 photos (CIFAR-10, enlarged) and more generated images: every output equals TensorFlow Lite's. Also with the slow-path check. Four planted
-  faults are caught: two paddings left out, two in the port rule. Not checked: accuracy on the real test set, which was not reachable. Energy: next entry.
+  faults are caught: two paddings left out, two in the port rule. Accuracy on the real test set: 2027-01-01. Energy: next entry.
 - **24% of the multipliers are at work** (3.89M multiplications). After removing channels the layers are narrow, and strips read some rows twice. The strips
   take 200,000 of the cycles; copying the rows that two passes share about 16,000 of them; collisions between the two ports 4% of a pass.
 - **The image is now the limit on Caravel:** 27,648 bytes per image take 15 to 26ms at the 1.07 to 1.88MB/s measured there, 1.2ms on an ideal 40MHz bus. The
@@ -4983,3 +4983,17 @@ Firmware only, simulated with Caravel's RTL (`bench/caravel/run_caravel_test.sh 
     and 0 routing violations in one round. Layout against netlist matches (459,113 cells), KLayout's device layers: 0 violations.
   - A round of edits through all routing steps: made once, 0 violations, 0 antenna nets.
 - **Don't delete cells from a routed database:** the router keeps access points for them and crashes when it writes its result. Delete the access points first.
+
+## 2027-01-01 — Accuracy on the official test sets; license
+
+- **Correction:** these notes and the plan said that the test pictures can't be reached from here. MLPerf's ready-made 96x96 files can't (silabs.com is blocked),
+  but its list names 1,000 photos of COCO 2014, and those can. All 1,000 were found.
+- **Visual wake words: 84.8%.** The way of shrinking matters little: whole picture, bilinear 84.8%, bicubic 83.6%; centre square 84.8%. So MLPerf's own files may give
+  a slightly different figure. The network misses a quarter of the people (76.2% found); that is the trained network's doing, not the chip's.
+- **Keyword spotting: 90.10%,** the same as on 2026-12-21, with MLPerf's labels in the same order. New: all 4,890 clips ran on the accelerator, not only 60 generated inputs.
+- **Real clips take 53,880 cycles on average, not 53,061.** The accelerator's part is the same for every input; the softmax on the core skips outputs far below the largest,
+  and the two sets differ there. Comparisons between versions of the design stay valid, since each used the same 60 inputs. Energy was measured on one
+  input, so it can be off by about as much.
+- **The check can fail:** one altered expected output among 5 clips was reported.
+- **License: Apache-2.0** (owner's decision), like OpenLane, Caravel and MLPerf Tiny. THIRD_PARTY.md lists what came from elsewhere. ChipFoundry's SRAM was never in the
+  repository's history and is not covered.
