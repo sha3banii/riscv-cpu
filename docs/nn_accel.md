@@ -48,7 +48,8 @@ The precheck's LVS log also warns about 2,150 floating gate inputs (1,898 for `r
 cell type from the final netlist, the numbers agree for every type, and no gate input lacks a driver. It also lists the SRAMs as a hierarchy difference, as for `r11`.
 
 **To repeat it:** the last two edit rounds are `asic/caravel_wrapper/routed_edits_accel64_1.txt` and `_2.txt`. The steps before them (unused gates out, placement tidied, diodes under finished
-wires) were run with scripts that are not in the repository, so `run_accel.sh` alone does not reproduce `m9`.
+wires) are in the flow since then (`run_accel.sh`, docs/handoff_layout_flow.md items 29 to 31). A new run follows the same recipe but need not give the same layout,
+and the edit files fit only `m9`'s.
 
 ## Partial sums (2026-12-30, after the final layout)
 
