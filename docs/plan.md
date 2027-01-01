@@ -34,11 +34,13 @@ All four steps passed. Against `r11`: keyword spotting 5.5% less energy, 6% fast
 
 Nothing is sent to ChipFoundry without the owner's decision.
 
-1. **Decision B (owner): submit or not, and on which shuttle.** The one noted here (CI2612) was for December 2026, so the next dates have to be looked
-   up. Known cost: $14,950 plus $2,500 for the SRAM.
-2. Two questions to ChipFoundry, once the owner agrees to ask: do they accept Magic's reports inside their own SRAM, and may the supply go below 1.62V?
+1. **Decision B (owner): submit or not, and on which shuttle.** Next with dates: CI2705, commit by 2027-03-20, tapeout 2027-05-19 (CLAUDE.md, "ChipFoundry").
+   Known cost: $14,950 plus $2,500 for the SRAM.
+2. Questions to ChipFoundry, once the owner agrees to ask: are the dates right; do they accept Magic's reports inside their own SRAM; what are its real
+   input gate areas (our antenna check assumes them); may the supply go below 1.62V; does the SRAM's fee apply, as their marketplace lists it as free; can they ship here?
 3. License: **done**, Apache-2.0.
-4. Final precheck with their current version, then submission of the user area's GDS.
+4. Their checklist also asks for a whole-chip simulation with the final gates; so far the gates ran as the user design alone, and the whole chip as RTL.
+   Then the project folder in their layout, a final precheck with their current version, and submission of the user area's GDS.
 5. Before chips arrive: a bring-up plan and firmware for Caravel's evaluation board (load, self-test, both networks, clock sweep, power).
 
 ## Optional, only on request

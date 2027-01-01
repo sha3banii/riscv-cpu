@@ -71,9 +71,12 @@ time; don't compare these with today's RV32IM figure.
 ChipFoundry (chipfoundry.io), checked 2026-11-21 on its own pages:
 - $14,950 per project for 100 QFN parts and one Caravel evaluation board;
   the CF_SRAM macro adds a flat $2,500 per project at tapeout (noted 2026-12-22).
-- $500 reservation, 50% at the commit deadline (60 days before submission),
-  the rest 14 days before.
-- Listed shuttle: CI2612 (Dec 2026, deadlines not published then).
+- $500 reservation (not refunded), 50% at the commit deadline (60 days before
+  submission), the rest 14 days before.
+- Shuttles, looked up 2027-01-01 through a web search, as their site is blocked
+  from the cloud session; confirm before paying: CI2705 commit 2027-03-20, tapeout 2027-05-19,
+  chips 2027-11-03; CI2709 commit 2027-07-24, tapeout 2027-09-22, chips
+  2028-03-08. CI2612 is past. A February 2027 one is "planned", no dates found.
 - Only the user area's GDS is submitted, checked with the precheck.
 
 Alternatives looked at: Cadence's SKY130 MPW service and wafer.space
