@@ -1,9 +1,7 @@
 `timescale 1ns / 1ps
 
-// Pipelined counterpart to tb_coremark.sv -- same program, same halt
-// convention, run against core_pipelined.sv instead of core.sv. See
-// tb_coremark.sv's own header for the CoreMark/MHz formula and why no
-// real timer is needed.
+// CoreMark on core_pipelined.sv. CoreMark/MHz = iterations * 1e6 / cycles, so
+// the cycle count is enough and no real timer is needed.
 module tb_coremark_pipelined #(
     // 1 = the FPGA build's core parameters (fpga_top_pipelined.sv):
     // behavioral adders, no keep_hierarchy duplication, distributed-RAM
@@ -89,10 +87,7 @@ module tb_coremark_pipelined #(
 
   // IPC tracking: retired_o here is an approximation (reg_we_wb, true
   // for most instruction types but not branches/stores/fence -- see
-  // core_pipelined.sv's header), but the identical proxy tb_coremark.sv
-  // uses for core.sv, so the cross-core comparison it supports is
-  // apples to apples even if neither absolute count is architecturally
-  // precise.
+  // core_pipelined.sv's header).
   longint retired_count;
   // Hazard-source breakdown: counting the RTL's own existing bubble
   // conditions directly (hierarchical refs, no RTL change), updated for

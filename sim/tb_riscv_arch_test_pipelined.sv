@@ -1,16 +1,7 @@
 `timescale 1ns / 1ps
 
-// Pipelined-core counterpart to tb_riscv_arch_test.sv: runs the same
-// riscv-arch-test ELFs (converted to hex via elf_to_hex.py) through
-// core_pipelined.sv instead of the single-cycle core.sv, as the first
-// real correctness check this pipeline has had against anything
-// besides its own two hand-written hazard test programs. Same runtime-
-// plusargs mechanism as the single-cycle version, adjusted for
-// core_pipelined's different hierarchy: no gen_dmem_ff wrapper (dmem
-// is instantiated directly as u_dmem), and no retired/load
-// instrumentation (core_pipelined has no load_stall/load_wait --
-// those belonged to the single-cycle core's stall mechanism, since
-// replaced by forwarding -- cycle count alone is reported here).
+// Runs riscv-arch-test ELFs (converted to hex via elf_to_hex.py) through
+// core_pipelined.sv, one per run, chosen with plusargs. Reports cycles.
 //
 // Usage: ./obj_dir/Vtb_riscv_arch_test_pipelined \
 //          +IMEM_HEX=path/to/test.imem.hex \

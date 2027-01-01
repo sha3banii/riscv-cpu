@@ -1,4 +1,4 @@
-# Arty A7-35T constraints for fpga_top/fpga_top_pipelined, matching
+# Arty A7-35T constraints for fpga_top_pipelined, matching
 # their clk_i/rst_ni/led_o[3:0] ports. Pin assignments and the 100MHz
 # period taken verbatim from Digilent's own official master XDC
 # (github.com/Digilent/digilent-xdc/blob/master/Arty-A7-35-Master.xdc),

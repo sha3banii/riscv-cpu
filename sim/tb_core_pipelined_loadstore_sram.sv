@@ -1,19 +1,7 @@
 `timescale 1ns / 1ps
 
-// Pipelined counterpart to tb_core_loadstore_sram.sv: same program,
-// same expected results, but through core_pipelined instead of
-// core.sv -- confirms USE_SRAM_DMEM(1) (added to core_pipelined.sv
-// alongside the first ASIC run for this core) actually works end to
-// end, not just that the default (dmem.sv) path still passes
-// regression. dmem_sram's external timing contract is identical to
-// dmem.sv's (both settle exactly one cycle after the address is
-// presented -- confirmed by core.sv's own tb_core_loadstore_sram.sv),
-// so the pipeline's MEM stage needs no changes at all; this test is
-// the confirmation that holds in practice, not just in theory.
-//
-// Extra cycles vs the single-cycle version (30 instead of 16): the
-// 5-stage pipeline needs a few more cycles for the same instruction
-// count to drain through to WB.
+// Loads and stores through core_pipelined with the chip's SRAM data memory
+// (USE_SRAM_DMEM), not the default dmem.sv.
 module tb_core_pipelined_loadstore_sram;
 
   logic clk;

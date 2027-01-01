@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Convert a riscv-arch-test self-checking ELF into two $readmemh-format
 hex files for this project's core: one for imem and one for dmem, both
-32-bit words (matching imem.sv's and, since 2026-10-18, dmem.sv's own
+32-bit words (matching imem_pipelined.sv's and, since 2026-10-18, dmem.sv's own
 mem[] element width -- dmem.sv switched from a byte array to a word
 array with byte-enable writes to let synthesis map it to real Block
 RAM; see dmem.sv's own header).

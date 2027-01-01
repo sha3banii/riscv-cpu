@@ -7,11 +7,11 @@
 // will do nothing (not something wrong) when it meets an instruction
 // it doesn't understand yet.
 //
-// LUI/AUIPC need their own writeback path in core.sv, not the ALU's:
+// LUI/AUIPC need their own writeback path in the core, not the ALU's:
 // U-type has no rs1 field at all (instr_i[19:15] is part of the
 // immediate here, not a register number), so letting the ALU use
 // rdata1 as its "a" operand the way JALR/LOAD/STORE do would read a
-// garbage register. core.sv instead writes imm_o directly for LUI,
+// garbage register. the core instead writes imm_o directly for LUI,
 // and pc+imm_o for AUIPC — see lui_o/auipc_o below.
 //
 // Branches reuse the ALU rather than a dedicated comparator: BEQ/BNE map
@@ -23,7 +23,7 @@
 // JALR's jump target (rs1 + imm) reuses the ALU too — it's exactly the
 // same ADD an ordinary I-type instruction would do, so alu_src_b_o/
 // alu_op_o are set the same way as ADDI. JAL needs no ALU at all (its
-// target is pc + imm, independent of any register) — core.sv computes
+// target is pc + imm, independent of any register) — the core computes
 // both jump targets, this module only decodes which case applies.
 //
 // LOAD/STORE's effective address (rs1 + imm) is the exact same ADD
@@ -239,7 +239,7 @@ module decoder (
       end
 
       OPCODE_JAL: begin
-        // Target = pc + imm_o (computed in core.sv); writes pc+4 into
+        // Target = pc + imm_o (computed in the core); writes pc+4 into
         // rd. The ALU is unused here — alu_src_b_o/alu_op_o stay at
         // their defaults above, same "don't care, left harmless"
         // situation as R-type's imm_o.
@@ -248,7 +248,7 @@ module decoder (
       end
 
       OPCODE_JALR: begin
-        // Target = (rs1 + imm_o) with bit 0 cleared; core.sv reads that
+        // Target = (rs1 + imm_o) with bit 0 cleared; the core reads that
         // sum straight off alu_result, since this is set up exactly
         // like an ordinary ADDI. Writes pc+4 into rd, same as JAL.
         if (funct3 == 3'b000) begin
@@ -292,7 +292,7 @@ module decoder (
 
       OPCODE_LUI: begin
         // Writes imm_o (already the full {imm[31:12], 12'b0} value)
-        // straight into rd — core.sv bypasses the ALU for this, since
+        // straight into rd — the core bypasses the ALU for this, since
         // rdata1 isn't a real register value here. alu_src_b_o/
         // alu_op_o stay at their defaults, same "don't care, left
         // harmless" situation as JAL's.
@@ -301,7 +301,7 @@ module decoder (
       end
 
       OPCODE_AUIPC: begin
-        // Writes pc+imm_o into rd — core.sv computes that sum
+        // Writes pc+imm_o into rd — the core computes that sum
         // directly (the same pc+imm adder already used for JAL/branch
         // targets), not through the ALU, for the same rdata1-isn't-
         // meaningful reason as LUI above.

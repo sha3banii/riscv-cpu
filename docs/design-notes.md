@@ -4997,3 +4997,17 @@ Firmware only, simulated with Caravel's RTL (`bench/caravel/run_caravel_test.sh 
 - **The check can fail:** one altered expected output among 5 clips was reported.
 - **License: Apache-2.0** (owner's decision), like OpenLane, Caravel and MLPerf Tiny. THIRD_PARTY.md lists what came from elsewhere. ChipFoundry's SRAM was never in the
   repository's history and is not covered.
+
+## 2027-01-01 — Files from before the chip removed
+
+Owner's request. The last commit that has them is `2eac1f0`; paths in older entries refer to it. 26MB less in a checkout (git's history keeps them).
+
+- **Removed:** the single-cycle core with its memories, tops and testbenches; the layouts of single blocks and of the core alone; the OpenRAM SRAMs with
+  their characterization; the gate simulation of the core alone; the F4PGA Makefile; `sw/examples`.
+- **Kept on purpose:** `alu.sv` and `regfile.sv`, the reference in `tb_ex_alu` and `tb_regfile_pipelined`; `dmem.sv`, still a memory option of the core;
+  `fpga_top_pipelined`, the core alone on the FPGA; `bench/refcores`; `asic/unit_timing`.
+- **Moved:** `magic_drc_bb.sh` to `asic/flow/`, now with the chip as its default top.
+- `run_arch_test_sweep.sh` now tests the pipelined core by default.
+- **Checked afterwards:** 18 testbenches, arch-test 47 of 52 as before, both networks, the whole user design, the clock switch, WFI, the accelerator against its model, and 60 random
+  programs with the same results and cycles as the old tree. In the RTL only comments changed.
+- **Found on the way:** `run_arch_test_sweep.sh`, `sim/Makefile` and the SRAM option of `tb_core_pipelined_misalign` didn't build any more, since the chip's SRAM came in. Fixed.

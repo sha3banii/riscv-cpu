@@ -34,7 +34,7 @@
 //
 // 0x8FFF8 = link.ld's DMEM_ORIGIN (0x80000) + DMEM_LENGTH (0xFFF8) --
 // the first byte past the linker-managed dmem region, within the real
-// (here, 64KB) capacity core.sv's DMEM_DEPTH_BYTES is overridden to
+// (here, 64KB) capacity core_pipelined.sv's DMEM_DEPTH_BYTES is overridden to
 // for this testbench. Must track link.ld's DMEM_ORIGIN/DMEM_LENGTH by
 // hand if either ever changes -- there's no way for this header to
 // read those linker constants directly.

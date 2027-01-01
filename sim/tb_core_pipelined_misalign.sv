@@ -3,19 +3,14 @@
 // Directed test for within-word misaligned loads/stores and for the
 // "crosses a word boundary -> not performed / reads 0" rule, run against
 // either data memory: USE_SRAM=0 is dmem.sv (the flip-flop model that
-// riscv-arch-test verifies), USE_SRAM=1 is dmem_sram.sv (the real ASIC
-// memory wrapper). arch-test can't cover the SRAM variant -- its memory
-// layout needs far more than the macro's 1KB -- so this is the check
-// that both variants implement the same semantics. Expected values
-// follow dmem.sv's documented behavior (see its header). Program:
+// riscv-arch-test verifies), USE_SRAM=1 is the chip's (dmem_banked.sv),
+// so both are checked for the same semantics. Expected values follow
+// dmem.sv's documented behavior (see its header). Program:
 // sim/progs/misalign_within_word_test.hex (assembly source reproduced
 // in docs/design-notes.md's 2026-10-25 entry).
 //
 // Flip-flop memory:  make run TB=tb_core_pipelined_misalign
-// SRAM macro memory needs the macro's behavioral model, so build it
-// by hand with the usual flags plus: -Wno-BLKSEQ -GUSE_SRAM=1 and
-// ../asic/dmem_sram/macro/sky130_sram_1kbyte_1rw1r_32x256_8.v
-// alongside ../rtl/*.sv (see docs/design-notes.md, 2026-10-25).
+// SRAM: add VFLAGS=-GUSE_SRAM=1
 module tb_core_pipelined_misalign #(
     parameter int USE_SRAM = 0
 );
@@ -25,7 +20,7 @@ module tb_core_pipelined_misalign #(
 
   core_pipelined #(
       .INIT_FILE     ("progs/misalign_within_word_test.hex"),
-      .USE_SRAM_DMEM (USE_SRAM != 0)
+      .USE_SRAM_DMEM(USE_SRAM), .LOAD_FMT_WB(USE_SRAM != 0)
   ) DUT (
       .clk_i  (clk),
       .rst_ni (rst_n)
@@ -55,7 +50,7 @@ module tb_core_pipelined_misalign #(
     rst_n = 1;
     repeat (120) @(posedge clk);
     #1;
-    $display("memory: %s", (USE_SRAM != 0) ? "dmem_sram.sv (ASIC SRAM macro)" : "dmem.sv (flip-flop model)");
+    $display("memory: %s", (USE_SRAM != 0) ? "dmem_banked.sv (the chip's SRAM)" : "dmem.sv (flip-flop model)");
     check("lhu  @+1 within word", 3, DUT.u_regfile.gen_regs[3].reg_inst.q_o, 32'h0000_2233);
     check("lh   @+1 within word", 4, DUT.u_regfile.gen_regs[4].reg_inst.q_o, 32'h0000_2233);
     check("lbu  @+3", 5, DUT.u_regfile.gen_regs[5].reg_inst.q_o, 32'h0000_0011);

@@ -141,7 +141,7 @@ module tb_decoder;
     check("SRAI x3,x1,4",  32'h4040D193, 1, 4, 3, 32'h00000404, 1, 1, ALU_SRA, 0, 1, 0, 0, 0, 0, 2'b10, 0, 0, 0);
 
     // U-type: LUI writes imm_o (={imm[31:12],12'b0}) straight to rd;
-    // AUIPC's actual pc+imm_o sum is computed in core.sv, not here —
+    // AUIPC's actual pc+imm_o sum is computed in the core, not here —
     // this just confirms auipc_o fires and imm_o decodes correctly.
     // rs1_o/rs2_o decode to whatever bits happen to overlap the
     // immediate field here (U-type has no real rs1/rs2) — same
@@ -175,7 +175,7 @@ module tb_decoder;
     check("reserved funct3=010", 32'h0020A463, 1, 2, 8, 32'h00000008, 0, 0, ALU_ADD, 0, 1, 0, 0, 0, 0, 2'b10, 0, 0, 0);
     check("reserved funct3=011", 32'h0020B463, 1, 2, 8, 32'h00000008, 0, 0, ALU_ADD, 0, 1, 0, 0, 0, 0, 2'b10, 0, 0, 0);
 
-    // J-type (JAL): target = pc + imm_o (computed in core.sv, not here).
+    // J-type (JAL): target = pc + imm_o (computed in the core, not here).
     // The ALU is unused, so alu_src_b/alu_op stay at their defaults
     // (0 / ALU_ADD) — same "don't care, harmless" situation as every
     // other field that doesn't apply to a given instruction.
@@ -186,7 +186,7 @@ module tb_decoder;
     check("JAL  x2,-1024", 32'hC01FF16F, 31, 1,  2, 32'hFFFFFC00, 1, 0, ALU_ADD, 0, 1, 1, 0, 0, 0, 2'b10, 0, 0, 0);
 
     // I-type (JALR): target = alu_result (rs1+imm_o) with bit 0 cleared,
-    // computed in core.sv — here we just confirm the ALU is set up
+    // computed in the core — here we just confirm the ALU is set up
     // exactly like an ordinary ADDI (alu_src_b=1, alu_op=ALU_ADD).
     check("JALR x1,4(x2)",  32'h004100E7, 2, 4,  1, 32'h00000004, 1, 1, ALU_ADD, 0, 1, 0, 1, 0, 0, 2'b10, 0, 0, 0);
     check("JALR x0,-4(x1)", 32'hFFC08067, 1, 28, 0, 32'hFFFFFFFC, 1, 1, ALU_ADD, 0, 1, 0, 1, 0, 0, 2'b10, 0, 0, 0);

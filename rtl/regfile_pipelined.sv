@@ -2,7 +2,7 @@
 
 // Register file for core_pipelined.sv: regfile.sv's storage, write port
 // and write-to-read bypass, plus an FPGA distributed-RAM mode. regfile.sv
-// itself is unchanged (core.sv and its testbenches use it); the storage
+// stays as the reference for tb_regfile_pipelined.sv; the storage
 // hierarchy here is identical (gen_regs[i].reg_inst), so testbenches that
 // peek at registers work against either.
 //

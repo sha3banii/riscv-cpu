@@ -6,24 +6,22 @@
 #
 # Usage: ./run_arch_test_sweep.sh [elfs_dir] [tb_name]
 #   elfs_dir defaults to ~/tools/riscv-arch-test/work/riscv-cpu-rv32i/elfs
-#   tb_name defaults to tb_riscv_arch_test (single-cycle core.sv);
-#     pass tb_riscv_arch_test_pipelined to run against core_pipelined.sv
-#     instead -- both testbenches share the same +IMEM_HEX/+DMEM_HEX/
-#     +TEST_NAME plusargs interface, so the driver logic is identical.
+#   tb_name defaults to tb_riscv_arch_test_pipelined (core_pipelined.sv)
 set -euo pipefail
 cd "$(dirname "$0")"
 
 export PATH="$HOME/tools/riscv32-gcc/bin:$PATH"
 
 ELFS_DIR="${1:-$HOME/tools/riscv-arch-test/work/riscv-cpu-rv32i/elfs}"
-TB="${2:-tb_riscv_arch_test}"
+TB="${2:-tb_riscv_arch_test_pipelined}"
 SWEEP_DIR="progs/arch_test_sweep"
 mkdir -p "$SWEEP_DIR"
 
 echo "Building $TB..."
-verilator --binary --timing --trace -Wall -Wno-DECLFILENAME -Wno-PINMISSING \
-  ${VFLAGS:-} -I../rtl ../rtl/*.sv "$TB.sv" --top-module "$TB" \
-  >${BUILD_LOG:-/tmp/arch_test_sweep_build.log} 2>&1 || { cat /tmp/arch_test_sweep_build.log; exit 1; }
+log="${BUILD_LOG:-/tmp/arch_test_sweep_build.log}"
+verilator --binary --timing -Wno-fatal -Wall -Wno-DECLFILENAME -Wno-PINMISSING \
+  ${VFLAGS:-} -I../rtl ../rtl/*.sv models/CF_SRAM_1024x32.v "$TB.sv" --top-module "$TB" \
+  > "$log" 2>&1 || { cat "$log"; exit 1; }
 
 BIN="./obj_dir/V$TB"
 RESULTS_FILE="$SWEEP_DIR/results.txt"

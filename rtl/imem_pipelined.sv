@@ -3,12 +3,7 @@
 // Pipeline-target instruction memory: registered read, same transition
 // dmem.sv already made (see its own header) -- addr_i presented THIS
 // cycle, instr_o valid the NEXT cycle, matching real BRAM/SRAM timing.
-// Separate module from imem.sv (not a parameter on it) so core.sv's
-// existing single-cycle design and every testbench that relies on its
-// combinational read keeps working completely unchanged; only
-// core_pipelined.sv uses this one. Read-only (no write path needed --
-// imem is never written at runtime in this design, now or in the
-// single-cycle core).
+// Read-only: nothing writes it at runtime.
 module imem_pipelined #(
     parameter int DEPTH_WORDS = 256,
     parameter     INIT_FILE   = "progs/basic_test.hex",
@@ -103,8 +98,8 @@ module imem_pipelined #(
   // for this array instead of discrete flip-flops+LUT-mux logic.
   // Trying this because a registered read alone wasn't sufficient --
   // "Number of memories: 0" in the synth log either way, same dual-
-  // sided dead-code-elimination/LUT-mux-explosion problem core.sv's
-  // own imem.sv had -- see docs/design-notes.md's 2026-10-17 entries.
+  // sided dead-code-elimination/LUT-mux-explosion problem the first
+  // core's instruction memory had -- see docs/design-notes.md's 2026-10-17 entries.
   (* ram_style = "block" *)
   /* verilator lint_off UNUSEDSIGNAL */   // unused with USE_SRAM
   logic [31:0] mem [0:DEPTH_WORDS-1];

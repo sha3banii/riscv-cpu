@@ -5,7 +5,7 @@
 // early and the part that sees the SRAM's output is a single AND-OR.
 //
 // Why: the SRAM macro launches dout0 from the FALLING clock edge (see
-// dmem_sram.sv / its liberty), so everything between dout0 and the
+// its liberty), so everything between dout0 and the
 // wdata_wb register has half a cycle -- ~2ns at 200MHz. The previous
 // formatting (byte-lane mux4 -> halfword mux2 -> size/sign mux ->
 // sign-bit fanout -> final load/non-load mux) was ~1.8ns of that.

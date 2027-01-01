@@ -1,26 +1,8 @@
 `timescale 1ns / 1ps
 
-// Pipelined counterpart to fpga_top.sv -- same purpose (give a core
-// with no real board I/O something synthesis-visible to do, via
-// retired_o/pc_o debug ports, so Yosys can't prove the logic has no
-// effect and delete it), wrapping core_pipelined.sv instead of
-// core.sv. See fpga_top.sv's own header for why this is deliberately
-// NOT the eventual Caravel wrapper.
-//
-// This is also the actual test of the hypothesis that started the
-// whole pipelining effort: fpga_top.sv's own history (see its header
-// and docs/design-notes.md's 2026-10-17 entries) found that core.sv's
-// imem.sv never maps to real BRAM because its read is purely
-// combinational, forcing a choice between a trivial program (Yosys
-// proves most decode logic unreachable and deletes it, LUT count
-// collapses to near-nothing) and a diverse one (Yosys has no BRAM
-// primitive available, so it builds the 256-entry lookup as a literal
-// LUT-based mux instead, LUT count explodes). imem_pipelined.sv's read
-// is registered specifically to let BRAM inference succeed -- using
-// the SAME trivial basic_test.hex that broke core.sv's version is the
-// direct way to check whether that actually worked: if it did, this
-// shouldn't collapse the same way, since a real BRAM's stored content
-// is opaque to logic optimization regardless of how sparse it is.
+// FPGA top for core_pipelined.sv alone: gives a core with no board I/O
+// something synthesis-visible to do (retired_o/pc_o on the LEDs), so the
+// tools can't delete its logic. The chip's wrapper is user_project_wrapper.sv.
 module fpga_top_pipelined #(
     // Core clock from the Arty's 100MHz oscillator through an MMCM:
     // f_core = 100MHz * CLK_MULT / CLK_DIV, with the VCO (100MHz *
@@ -95,9 +77,6 @@ module fpga_top_pipelined #(
       .rst_no (rst_sync_n)
   );
 
-  // Absolute path for the same reason as fpga_top.sv's own core
-  // instantiation -- symbiflow_synth's working directory isn't this
-  // repo.
   core_pipelined #(
       // CoreMark, with memories sized to what it needs (2026-11-07): 16KB
       // instruction memory (11.8KB of code) and 16KB data memory (its

@@ -21,12 +21,7 @@
 #   tighter than the design achieves. Results then go to
 #   fpga/vivado_runs/<top>_p<period_ns>. Running the board above 100MHz
 #   additionally needs a clock synthesizer (MMCM) in the top level.
-#   <top> is fpga_top, fpga_top_pipelined or fpga_top_kws -- the file lists below
-#   mirror the Makefile's own SRC_fpga_top/SRC_fpga_top_pipelined
-#   exactly, kept as an explicit mapping (not a glob over rtl/*.sv) for
-#   the same reason the Makefile's own comment gives: blindly including
-#   every file would pull in core.sv's/core_pipelined.sv's co-existing
-#   variants and other modules with no business in this build.
+#   <top> is fpga_top_pipelined or fpga_top_kws, or a reference core (bench/refcores)
 #
 # Runs the FULL implementation flow (synth -> opt -> place -> route),
 # not just synthesis -- post-route timing is what's actually credible
@@ -43,16 +38,12 @@ set outdir "$root/fpga/vivado_runs/$top"
 if {$period ne ""} { set outdir "${outdir}_p$period" }
 if {$strategy ne ""} { set outdir "${outdir}_$strategy" }
 
-if {$top eq "fpga_top"} {
-    set srcs [list "$rtl/d_ff.sv" "$rtl/alu.sv" "$rtl/decoder.sv" \
-                    "$rtl/regfile.sv" "$rtl/imem.sv" "$rtl/dmem.sv" \
-                    "$rtl/core.sv" "$rtl/fpga_top.sv"]
-} elseif {$top eq "fpga_top_pipelined" || $top eq "fpga_top_kws"} {
-    # Every module of the design, but for other tops and the older core: as fpga/synth.sh.
+if {$top eq "fpga_top_pipelined" || $top eq "fpga_top_kws"} {
+    # Every module of the design, but for other tops: as fpga/synth.sh.
     set srcs {}
     foreach f [lsort [glob "$rtl/*.sv"]] {
         set m [file rootname [file tail $f]]
-        if {[string match "fpga_top*" $m] ? $m ne $top : [regexp {^(asic_.*|riscv_soc|user_project.*|core|dmem_sram|imem)$} $m]} continue
+        if {[string match "fpga_top*" $m] ? $m ne $top : [regexp {^(riscv_soc|user_project.*)$} $m]} continue
         lappend srcs $f
     }
 } elseif {$top eq "fpga_top_picorv32" || $top eq "fpga_top_picorv32_bs"} {
@@ -69,7 +60,7 @@ if {$top eq "fpga_top"} {
     set srcs [list $vex "$root/bench/refcores/vexriscv_bram_sys.sv" \
                    "$rtl/rst_sync.sv" "$root/bench/refcores/fpga_top_vexriscv.sv"]
 } else {
-    puts "ERROR: unknown top '$top'. Expected fpga_top, fpga_top_pipelined, fpga_top_kws, fpga_top_picorv32[_bs] or fpga_top_vexriscv_sp/_mp."
+    puts "ERROR: unknown top '$top'. Expected fpga_top_pipelined, fpga_top_kws, fpga_top_picorv32[_bs] or fpga_top_vexriscv_sp/_mp."
     exit 1
 }
 
@@ -96,9 +87,7 @@ if {$period ne ""} {
 # CoreMark/sec back to within 0.6% of the pre-regression baseline.
 # Zero RTL risk: retiming/placement are tool-verified functionally
 # equivalent optimizations, not RTL changes, so no re-verification
-# beyond the usual post-route timing report is needed. fpga_top
-# (core.sv) keeps the plain default strategy -- this hasn't been
-# measured there and core.sv's own reference numbers predate it.
+# beyond the usual post-route timing report is needed.
 #
 # The extra phys_opt_design passes after place/route (2026-10-24,
 # same session as the load-use stall) are a second, separate zero-RTL-

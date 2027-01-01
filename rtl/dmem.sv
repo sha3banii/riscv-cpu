@@ -3,13 +3,13 @@
 // Data memory: byte-addressable, synchronous read AND synchronous write
 // — both take effect on the clock edge, matching how real SRAM actually
 // behaves (confirmed directly against a real OpenRAM-generated sky130
-// macro's behavioral model when building rtl/dmem_sram.sv: its read is
+// macro's behavioral model: its read is
 // registered too, `dout0 <= mem[addr0]` on posedge clk0, not
 // combinational).
 //
 // Because the read is registered, a LOAD's result isn't valid until one
-// cycle after its address is presented — core.sv has to stall for
-// exactly one cycle on every load. See core.sv's load_wait. This
+// cycle after its address is presented — the core has to stall for
+// exactly one cycle on every load. See the core's load_wait. This
 // rewrite (2026-10-18) does not change that latency contract at all —
 // still exactly one cycle, same as before — only the internal storage
 // layout changed, specifically to let synthesis map it to real Block
@@ -62,14 +62,14 @@ module dmem #(
 ) (
     input  logic        clk_i,
     /* verilator lint_off UNUSEDSIGNAL */
-    input  logic [31:0] addr_i,   // byte address; see imem.sv for why
+    input  logic [31:0] addr_i,   // byte address; the top bits are unused
     /* verilator lint_on UNUSEDSIGNAL */
     input  logic        we_i,
     input  logic [31:0] wdata_i,
     input  logic [1:0]  size_i,   // 00=byte, 01=halfword, 10=word
     output logic [31:0] rdata_o,  // raw bits, zero-filled upper bits;
                                    // sign-extension (if needed) is an
-                                   // ISA-level decision made in core.sv,
+                                   // ISA-level decision made in the core,
                                    // not something memory should know
     output logic [31:0] rdata_word_o  // the whole addressed word, unformatted
                                        // -- for a core that does its own

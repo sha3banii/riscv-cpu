@@ -26,7 +26,7 @@ module tb_regfile;
   );
 
   // Second instance with the bypass disabled — the configuration
-  // core.sv actually uses, since a single-cycle core has no pipeline
+  // for a single-cycle core: it has no pipeline
   // overlap and forwarding wdata_i combinationally would create a loop
   // whenever rd==rs1/rs2 (see rtl/regfile.sv's BYPASS_EN comment).
   // Driven by the exact same stimulus as DUT above.

@@ -1,7 +1,7 @@
 /* link.ld for this project's RV32I core.
  *
  * Harvard-aware, unlike the standard single-"ram"-region template most
- * DUTs (including PicoRV32) use: imem.sv and dmem.sv are two entirely
+ * DUTs (including PicoRV32) use: imem_pipelined.sv and dmem.sv are two entirely
  * separate modules with two separate address spaces (a fetch always
  * goes to imem via the PC, a load/store always goes to dmem via
  * alu_result -- there is no shared decoder checking address ranges,
@@ -21,8 +21,8 @@
  * riscv-arch-test tests instruction SEMANTICS, which doesn't depend
  * on real memory size at all; a bigger simulated memory here is
  * purely compliance-testing infrastructure, same spirit as using a
- * real SRAM macro for dmem_sram.sv elsewhere being a separate,
- * ASIC-specific concern from what simulation needs. core.sv's
+ * real SRAM macro for the chip being a separate,
+ * ASIC-specific concern from what simulation needs. core_pipelined.sv's
  * DMEM_DEPTH_BYTES parameter (added alongside this config) defaults
  * to dmem.sv's normal 1024 everywhere else; only this testbench
  * overrides it to match DMEM_LENGTH below.
@@ -40,12 +40,12 @@
  * program compute. This is purely about keeping Sail's flat view
  * non-overlapping; it changes nothing about what the real core does. */
 IMEM_ORIGIN = 0x00000000;
-/* 256KB, not imem.sv's normal 1024-byte depth: a self-checking test's
+/* 256KB, not imem_pipelined.sv's normal 1024-byte depth: a self-checking test's
  * actual compiled code varies a lot by instruction (I-jal-00's alone
  * needed over 128KB -- far more than I-add-00's or I-lui-00's), so
  * this is generously sized rather than tuned to any one test. Same
  * "compliance-testing infrastructure, not a hardware target"
- * reasoning as DMEM_LENGTH below -- core.sv's IMEM_DEPTH_BYTES
+ * reasoning as DMEM_LENGTH below -- core_pipelined.sv's IMEM_DEPTH_BYTES
  * parameter is overridden to match, only for this testbench. */
 IMEM_LENGTH = 0x40000;
 /* 0x10000, not 0x1000: now that IMEM_LENGTH is 0x8000, DMEM_ORIGIN

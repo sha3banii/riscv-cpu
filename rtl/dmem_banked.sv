@@ -5,8 +5,8 @@
 //
 // The core's side takes the EX-stage address, store data and
 // size at the EX/MEM edge, like dmem.sv. Stores use the macro's byte
-// write mask; lane placement is dmem_sram.sv's (within-word misaligned
-// halfwords; a halfword or word crossing a word boundary is not
+// write mask; lane placement is dmem.sv's (within-word misaligned
+// accesses; a halfword or word crossing a word boundary is not
 // performed, as in every memory of this core, see CLAUDE.md). The read
 // returns the raw word for the core to format (LOAD_FMT_WB):
 // sram_banks selects the bank and registers the word at the MEM/WB edge,

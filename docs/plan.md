@@ -46,6 +46,5 @@ Nothing is sent to ChipFoundry without the owner's decision.
 - FPGA: run the finished build on an Arty A7-35T; needs the board.
 - Image classification: needs 95KB or more, or 4-bit weights with retraining.
 - Anomaly detection without reloading: needs about 280KB, or a faster way to load.
-- Deleting the old files from before the chip design.
 
 Not planned: BF16, softmax in hardware, attention, RadioML, and trap support for the 5 architecture tests that fail by design.

@@ -30,7 +30,7 @@ cellname delete selftest
 gds read $out/selftest.gds
 load selftest"
 else
-  run="$(cd "$1" && pwd)"; out="$run/magic_drc_bb"; top="${TOP:-asic_core_sram_top}"; mkdir -p "$out"
+  run="$(cd "$1" && pwd)"; out="$run/magic_drc_bb"; top="${TOP:-user_project_wrapper}"; mkdir -p "$out"
   abstract="lef read ${SRAM_LEF:-$here/../cf_sram/vendor/lef/CF_SRAM_1024x32.lef}
 gds noduplicates true"
   # REAL=1: the macro's own GDS instead. For CF_SRAM_1024x32 that is the one to

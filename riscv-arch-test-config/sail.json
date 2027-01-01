@@ -1,5 +1,5 @@
 // Sail reference-model configuration for this project's RV32I core
-// (rtl/core.sv + rtl/decoder.sv + rtl/alu.sv + rtl/regfile.sv).
+// (rtl/core_pipelined.sv).
 // Adapted from config/cores/picorv32/picorv32-rv32imc/sail.json (also a
 // CSR-less, unprivileged-only DUT) -- comments that still cite PicoRV32
 // source describe boilerplate that happens to be identical for both
