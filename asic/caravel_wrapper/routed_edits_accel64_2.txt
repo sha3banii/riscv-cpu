@@ -1,0 +1,1 @@
+place u_soc.u_core.gen_dmem_sram.u_dmem.u_banks.genblk1.g_dec.g_cs\[5\].genblk1.u_cs/_2__10569 conb_1 1075020

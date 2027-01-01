@@ -256,6 +256,18 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
 27. **Hand-placed cells must be on the sites** (every 0.46um). Two were 0.10 and 0.22um off. Router, LVS and timing did not notice; KLayout's
     device layers did, with 14 violations. `routed_edits.tcl` and `check_neighbours.py` check it now.
 28. **Supply drop with real supply points** (item 23) is `asic/flow/supply_drop.sh`: 32mV on each rail at 185mW.
+29. **Remove gates nothing reads.** OpenLane puts a buffer behind every second name of a signal (`SYNTH_DIRECT_WIRE_BUFFERING`), also when nothing
+    reads it: 5,033 buffers, and with the gates behind them 7,892, 3.4% of the logic. `r11` has them too. Turning the setting off leaves `assign` lines, which
+    OpenLane then refuses. Taking them out of the placed design works; clear the route guides of nets left with one pin (`DRT-0222` otherwise).
+30. **Tidy the placement after timing repair:** OpenROAD's `improve_placement`, half a minute, registers and clock cells fixed. Repairs add
+    thousands of cells wherever there is room. Tracks over the limit in a quick route went from 195 to 49, planned wire fell by 5%.
+    Spreading a crowded spot by pin count made it worse (1,657).
+31. **Leave out the diodes before routing, and fix antennas under the finished wires.** `repair_antennas` deletes the whole wire of each violating net:
+    253 of 367 minutes on the first try, and it turned 0 violations into 81. Diodes placed under the wires left 120 of 1,950 nets for it, in 42 seconds, and both reached 0.
+32. **A cut-out of the crowded area shows how hard it will be,** but not whether it ends at 0: 1,099 violations after 6 passes there, and the full routing was clean in 65 minutes.
+33. **Look at long steps every 15 minutes.** Found that way: a global route retrying one spot, and KLayout stuck for 25 minutes at a rule that takes
+    2 seconds (it passed when started again). OpenROAD's log lags by 8KB, so a quiet log alone means nothing.
+34. **A search can use up hold margin for nothing.** The second round gained no speed and took hold from +0.071 to +0.030ns. It was dropped.
 
 **Clock gates and `-balance_levels`:** with clock gates in the design, the CTS step
 could balance levels across them. It added 2,312 buffers and 51uJ per inference

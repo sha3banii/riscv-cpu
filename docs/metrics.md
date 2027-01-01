@@ -430,3 +430,16 @@ Correctness:    4,800 random operation lists, and variants; a rare fault of the 
 ## Update: visual wake words on the whole Caravel chip — 2026-12-31
 Simulation, Caravel's RTL, RTL after `r11` with `DATA_64K`, all at 40MHz: one photo right, **19.5ms from image to answer**: 15.4ms writing the image from Caravel's flash, 4.1ms (162,800 cycles) computing.
 Program and network: 25.3ms, once. Keyword spotting with the new firmware: one input, 0 wrong, 58,875 cycles.
+
+## Milestone: final full-chip layout with 4KB + 64KB — 2027-01-01
+Layout:         asic/caravel_wrapper runs/m9: RV32IM core, 4KB instruction + 64KB data memory (17 x CF_SRAM_1024x32), the 64-multiplier accelerator with partial sums, gap setting and narrow layers without pauses. Replaces `r11`.
+Keyword spotting: **53,061 cycles per inference** (mean of 60 inputs, 0 of 720 outputs wrong), was 53,153. 0.70ms at 76.2MHz, 0.42ms at 125MHz.
+Visual wake words: **162,800 cycles per image**, 1.30ms at 125MHz. `r11` can't run it.
+Clock (ASIC):   125MHz typical (TT, 1.80V, 25C: the SRAM's limit). Slow corner at 1.60V: **76.2MHz at -40C, 86.2MHz at 100C** (r11: 72.0 and 83.5), with 5% on-chip variation.
+Energy:         typical, 1.80V, 25C, final wires, with glitches: keyword spotting **93.7µJ** (r11: 99.2µJ), visual wake words **221µJ**. Without glitches 80.7µJ (83.5µJ) and 199µJ.
+Power:          keyword spotting 124mW at 71.5MHz, 217mW at 125MHz; visual wake words 97 and 170mW.
+Idle power:     **0.53mW** at 100MHz with the core stopped (r11: 0.55mW).
+Area:           logic **1.14mm²** (r11: 1.19mm²), SRAMs 2.02mm² (1.90mm²), together +2%. 7,892 gates whose outputs nothing read (0.041mm²) are out.
+Correctness:    both networks bit-exact on the final gates (3 power-up states; two altered netlists fail); core and accelerator as in the updates above.
+Signoff:        LVS (fast_lvs, 460,027 cells), route DRC, antenna 0; hold met (+0.071ns) and 0 slew/load violations at SS (-40C, 100C), TT, FF; KLayout device layers 0; Magic 140 reports, all inside the vendor's SRAMs; 5,355 SRAM supply contacts right; supply drop 31mV on each rail at 190mW. ChipFoundry's precheck, run locally: 15 of 15 required checks pass (its optional Magic DRC skipped; Magic run separately, above).
+Notes:          docs/nn_accel.md ("Final layout (`m9`)"); docs/handoff_layout_flow.md items 29-34; design-notes.md 2027-01-01.

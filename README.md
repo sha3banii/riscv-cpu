@@ -8,13 +8,13 @@ platform on the SkyWater 130nm process (sky130). An FPGA build of the same
 design is the second target.
 
 The goal is a small chip that runs a real ML workload well for its area and
-energy: keyword spotting from the MLPerf Tiny benchmark.
+energy: keyword spotting and visual wake words from the MLPerf Tiny benchmark.
 
 - **Core:** pipelined RV32IM with branch prediction. It sleeps while the
   accelerator works.
 - **Accelerator:** 64 INT8 multipliers on the core's data memory. It runs the
   whole network from one start command, with results identical to TensorFlow Lite's.
-- **Memory:** 16KB program and 48KB data, in ChipFoundry's SRAM blocks.
+- **Memory:** 4KB program and 64KB data, in ChipFoundry's SRAM blocks.
 - **System:** loaded, started and read over Caravel's Wishbone bus. The clock
   to the core, accelerator and memory stops when idle.
 
@@ -62,13 +62,16 @@ More detail: [layout flow](docs/handoff_layout_flow.md),
 
 | | |
 |---|---|
-| Cycles per inference | **53,153** |
+| Cycles per inference | **53,061** |
 | Multipliers at work | **77%** |
-| Energy per inference | **99.2µJ** (typical, 1.80V, 25C) |
-| Clock speed, typical | 125MHz (1.80V, 25C), 0.43ms per inference |
-| Clock speed, slowest corner | 72MHz (1.60V, -40C), 0.74ms per inference |
-| Idle power, clock stopped | 0.55mW (typical, 100MHz supplied) |
-| Area | 1.19mm² logic + 1.90mm² SRAM |
+| Energy per inference | **93.7µJ** (typical, 1.80V, 25C) |
+| Clock speed, typical | 125MHz (1.80V, 25C), 0.42ms per inference |
+| Clock speed, slowest corner | 76MHz (1.60V, -40C), 0.70ms per inference |
+| Idle power, clock stopped | 0.53mW (typical, 100MHz supplied) |
+| Area | 1.14mm² logic + 2.02mm² SRAM |
+
+**Visual wake words** (is a person in the picture; 60 photos, outputs equal to TensorFlow Lite's):
+162,800 cycles and 221µJ per picture, 1.30ms at 125MHz (typical, 1.80V, 25C).
 
 Clock, energy, power and area are of the finished layout with its extracted wires. The
 125MHz is the SRAM's own limit.

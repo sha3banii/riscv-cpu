@@ -1,6 +1,6 @@
-# Plan for the remaining work (2026-12-31)
+# Plan for the remaining work (2027-01-01)
 
-A finished layout exists (`r11`): keyword spotting, 16KB + 48KB. Everything below is about the RTL after it. Every step is judged by
+**The layout with everything in it is finished (`m9`, 4KB + 64KB)** and better than `r11` for the goal, so steps 1 and 2 are done, except 1.5. Every step is judged by
 speed per area and energy per inference; a step that only trades area for speed is dropped. Each result goes into docs/metrics.md.
 
 ## 1. Before a layout: simulation only
@@ -13,7 +13,7 @@ speed per area and energy per inference; a step that only trades area for speed 
 | 1.4 Faster loading on Caravel: **done** | | One image loads in 15.4ms from Caravel's flash, close to what its one data line allows; visual wake words passes on the whole Caravel chip (docs/design-notes.md, 2026-12-31) |
 | 1.5 Accuracy on the official images | Only equality with TensorFlow Lite is shown, on other photos | Needs the test set, which can't be reached from here |
 
-**Decision A (owner): which memory goes into the next layout. Decided 2026-12-31: 4KB + 64KB. The layout is running.**
+**Decision A (owner): which memory goes into the next layout. Decided 2026-12-31: 4KB + 64KB.**
 
 | | Area against `r11` | Runs |
 |---|---|---|
@@ -21,9 +21,9 @@ speed per area and energy per inference; a step that only trades area for speed 
 | 4KB + 48KB | about -12% | keyword spotting only |
 | 4KB + 64KB | about +4% | keyword spotting and visual wake words |
 
-## 2. One layout with everything in it
+## 2. One layout with everything in it: done
 
-Only after decision A, with the RTL frozen: partial sums, the gap setting, the chosen memory and the changes of 1.2, in a single run.
+All four steps passed. Against `r11`: keyword spotting 5.5% less energy, 6% faster at -40C and 1.60V, 2% more area, and visual wake words runs (docs/nn_accel.md).
 
 1. New floorplan (13 or 17 SRAM blocks instead of 16), checked with the early timing estimate before the long run.
 2. Layout, then timing at all corners, from -40C to 100C.

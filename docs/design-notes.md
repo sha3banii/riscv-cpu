@@ -4957,3 +4957,17 @@ Firmware only, simulated with Caravel's RTL (`bench/caravel/run_caravel_test.sh 
 | **A** | **14.1ns** | **+0.04ns** | **8.95m** |
 | T | 18.5ns | +0.07ns | 9.43m |
 | `r11` at this stage | 15.1ns | -0.25ns | 8.53m |
+
+## 2027-01-01 — Final layout with 4KB + 64KB (`m9`)
+
+- **Result:** better than `r11` for the goal, so it takes its place: 5.5% less energy per keyword, 6% faster in the slowest corner, 2% more area with a third more
+  data memory, and visual wake words runs. All sign-off checks pass. Figures: docs/nn_accel.md, "Final layout (`m9`)".
+- **The first routing of floorplan A failed** at one crowded spot: antenna repair turned a clean layout into one with 81 violations, and a repair round of 555 edits
+  crashed the router (diodes deleted while the router still pointed at them). Patching it was the wrong tool.
+- **What worked was done before routing:** gates nothing reads removed, placement tidied, no diodes in advance. Estimated slowest path 13.3ns, 13.07ns on the real
+  wires. The attempt before was estimated at 13.7ns and came out at 15.9ns.
+- **Antennas:** a sub-agent, asked for an approach outside the flow, wrote a tool that puts diodes under finished wires and moves no other wire. Checked on the whole chip by LVS,
+  device layers, metal rules and timing. The old repair did the rest.
+- **One repair round** fixed all 57 slow edges and 14 overloaded outputs (15 buffers, 69 edits, 98 straightened wires). A tie cell too close to an `and3_1` was moved by one site;
+  turning it round had not helped.
+- **Power measurement corrected:** `chip_power.sh` let latches change at the clock edge itself, and visual wake words got a wrong output. The gates were right, the script was not.

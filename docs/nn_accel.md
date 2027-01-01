@@ -5,9 +5,50 @@ memory's port: RTL, simulation, and sky130 layouts of the accelerator alone and
 of the whole user area with it (80KB SRAM), first with core `c9`, then with a
 faster core that sleeps while the accelerator works (**`j3`**).
 
-**The final layout is `r11`** ("Final layout" below, 2026-12-30): 64 multipliers, 53,153 cycles and 99.2µJ per
-inference. The sections after it are the steps on the way, newest first. "Result" and the later layout and
+**The final layout is `m9`** ("Final layout (`m9`)", next, 2027-01-01): 64 multipliers, 4KB + 64KB, 53,061 cycles and 93.7µJ per
+keyword. It has everything below that is marked "not in a layout", which was true for `r11` (2026-12-30). The sections after `r11`'s are the steps on the way, newest first. "Result" and the later layout and
 power sections are about the 16-multiplier version.
+
+## Final layout (`m9`, 2027-01-01)
+
+From the routed design with its extracted wires, by the same rules as `r11`'s (5% variation allowance, 0.25ns clock uncertainty, OpenSTA 3.2).
+
+| | `r11` (48KB data) | **`m9` (64KB data)** | |
+|---|---|---|---|
+| Keyword spotting, cycles, mean of 60 inputs | 53,153 | **53,061** | |
+| Keyword spotting, energy, typical, 1.80V, 25C, with glitches | 99.2µJ | **93.7µJ** | 5.5% less |
+| Visual wake words, cycles and energy, same conditions | doesn't fit | **162,800, 221µJ** | |
+| Shortest cycle, slow, 1.60V, -40C | 13.89ns (72.0MHz) | **13.12ns (76.2MHz)** | 6% faster |
+| Shortest cycle, slow, 1.60V, 100C | 11.98ns (83.5MHz) | **11.60ns (86.2MHz)** | 3% faster |
+| Typical, 1.80V, 25C | 125MHz, the SRAM's limit | 125MHz, the SRAM's limit | |
+| Hold, worst of the four corners | +0.024ns | **+0.071ns** | |
+| Logic area (without fill and taps) | 1.19mm² | **1.14mm²** | 4% less |
+| SRAMs | 1.90mm² | 2.02mm² | one block more |
+| Idle power, core stopped, 100MHz supplied | 0.55mW | 0.53mW | |
+
+- **Where the gain comes from:** 7,892 gates that nothing read are gone, the placement was tidied after the timing repair (planned wire 8.94 to 8.25m), and
+  2,659 antenna diodes instead of 11,689 (docs/handoff_layout_flow.md, items 29 to 32).
+- **What limits the clock now:** one path through the multipliers' adder tree. Without it the cycle would be about 12.9ns; the search found no cheap way.
+- **Energy by part,** keyword spotting: data path logic 48%, SRAMs 24%, registers 16%, clock 12%.
+
+| Check | Result |
+|---|---|
+| Final netlist, 3 random power-up states: keyword spotting (4 inferences) and visual wake words (1 image) | 0 wrong |
+| The same with one altered gate, twice | both fail, as they must |
+| Slew and load limits, 4 corners; routing; antennas | 0 violations |
+| Layout against netlist (`fast_lvs.py`) | match: 460,027 cells, 97,877 nets |
+| SRAM supply contacts on the real GDS | 5,355 checked, 0 findings (1,173 with planted errors) |
+| KLayout, device layers | 0 violations |
+| Magic, all rules | 140 `nwell.5a`, all inside the vendor's SRAMs, 0 outside |
+| Supply drop, four supply points on the ring, 190mW | 31mV on each rail |
+| ChipFoundry's precheck, run locally, nothing submitted | all 15 required checks pass, its own LVS included; its optional Magic DRC was skipped (Magic run separately, above) |
+| Both networks in the whole Caravel chip (RTL) | 0 wrong (docs/design-notes.md, 2026-12-31) |
+
+The precheck's LVS log also warns about 2,150 floating gate inputs (1,898 for `r11`). All are inputs fed by an SRAM output, and the SRAMs are black boxes there: counted per
+cell type from the final netlist, the numbers agree for every type, and no gate input lacks a driver. It also lists the SRAMs as a hierarchy difference, as for `r11`.
+
+**To repeat it:** the last two edit rounds are `asic/caravel_wrapper/routed_edits_accel64_1.txt` and `_2.txt`. The steps before them (unused gates out, placement tidied, diodes under finished
+wires) were run with scripts that are not in the repository, so `run_accel.sh` alone does not reproduce `m9`.
 
 ## Partial sums (2026-12-30, after the final layout)
 

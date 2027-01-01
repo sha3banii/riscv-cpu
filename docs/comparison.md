@@ -1,4 +1,4 @@
-# How the chip compares (2026-12-30)
+# How the chip compares (2027-01-01)
 
 Our figures: the final layout (`docs/nn_accel.md`), **simulated, not silicon**. The others: measured chips, unless noted.
 All MLPerf Tiny rows run the same keyword-spotting task (accuracy at least 90%); the network has about 2.62M
@@ -8,7 +8,7 @@ multiply-accumulates (counted on our design).
 
 | | Multipliers | Cycles per inference | Multipliers at work |
 |---|---|---|---|
-| **Ours** | 64 | **53,153** | **77%** |
+| **Ours** | 64 | **53,061** | **77%** |
 | Andes AnDLA I370 (on an FPGA, 60MHz) | 64 | 84,083 | 49% |
 | Asygn ColibryNPU | 16 (derived from 9.6 GOPS at 300MHz) | 170,354 | 96% |
 | Arm Ethos-U55 in Renesas RA8P1 | 256 | 54,500 | 19% |
@@ -20,13 +20,13 @@ reference network's operation count. Theirs include their system's overheads, su
 
 ## Energy per inference
 
-"Ours, scaled" divides 99.2µJ by DeepScaleTool's energy factor from 130nm (power x delay: 4.5 to 40nm, 8.4 to 22nm).
+"Ours, scaled" divides 93.7µJ by DeepScaleTool's energy factor from 130nm (power x delay: 4.5 to 40nm, 8.4 to 22nm).
 
 | | Process, core voltage | Measured | Ours, scaled to that process |
 |---|---|---|---|
-| **Ours** | 130nm, 1.8V | **99.2µJ** (simulated, with glitches) | |
-| Syntiant NDP120 | 40nm, 0.9V / 1.1V | 31.5 / 43.8µJ | about 22µJ |
-| GreenWaves GAP9 | 22nm, 0.65V / 0.8V | 18.6 / 26.7µJ | about 12µJ |
+| **Ours** | 130nm, 1.8V | **93.7µJ** (simulated, with glitches) | |
+| Syntiant NDP120 | 40nm, 0.9V / 1.1V | 31.5 / 43.8µJ | about 21µJ |
+| GreenWaves GAP9 | 22nm, 0.65V / 0.8V | 18.6 / 26.7µJ | about 11µJ |
 | Asygn ColibryNPU (preview) | not published, 0.76V / 1.2V | 8.1 / 17.8µJ | |
 | ST STM32U385, no accelerator | Cortex-M33, 96MHz | 245 to 252µJ | |
 | ST STM32L4R5, no accelerator | Cortex-M4, 120MHz | 1,364 to 1,431µJ | |
@@ -123,16 +123,15 @@ Energy per inference, as published, against ours:
 | ST STM32U385, no accelerator | 966µJ | 519µJ | 32µJ |
 | **Ours, 130nm, computing only, estimated** | 470 to 690µJ | 280 to 510µJ | about 10µJ |
 | Ours scaled to 40nm / 22nm | 105 to 150 / 56 to 82µJ | 63 to 114 / 34 to 61µJ | 2 / 1µJ |
-| **Ours, reduced network in 64KB**: 137µJ simulated before layout, about 257µJ expected after | | scaled: about 58 / 31µJ | |
+| **Ours, reduced network in 64KB**: 221µJ from the final layout, simulated | | scaled: about 49 / 26µJ | |
 
 - **Keyword spotting is where we lead** (53,153 cycles, against 84,000 for Andes and about 106,000 for NVDLA). On image classification, NVDLA and Andes are
   ahead in cycles: 3x3 layers with few channels suit them, and we have no memory for sums inside the accelerator. Per area ours is still ahead of NVDLA (above).
 - **On a real board ours would be far slower on these three:** the weights don't fit and Caravel loads them at 1 to 2MB/s, 43ms for image classification
   (docs/design-notes.md, 2026-12-30). The others hold them in their own or faster memory.
-- **Our energy is a range:** by multiplications (37.9pJ each) or by cycles (1.87nJ each), both from keyword spotting's layout figure at 1.80V, 25C, without reading the
+- **Our energy is a range:** by multiplications (37.9pJ each) or by cycles (1.87nJ each), both from `r11`'s figure for keyword spotting at 1.80V, 25C, without reading the
   weights from outside, which would cost about as much again or more.
 - **The reduced network** gives the same outputs with 52% of the multiplications; the other chips' figures are for the full one, and could gain from it too.
-  After layout is an estimate: keyword spotting went from 53.0 to 99.2µJ, and visual wake words is assumed to grow by the same factor.
 - NVDLA's figures use 1.485 cycles per output or 1.06 per 64 multiplications, whichever is more (1.56 per output in depthwise layers), from 7 simulated shapes with no wrong output.
 
 ## Chips built only for keyword spotting
