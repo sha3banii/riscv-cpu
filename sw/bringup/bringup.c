@@ -113,6 +113,7 @@ static int memory(volatile unsigned *m, unsigned words) {
 static int core(void) {                          // bench/caravel/soc_smoke/soc_smoke.S: a loop, multiply, divide
     static const unsigned want[] = {5050, 7006652, 142857, 0xFFFFFFFE, 0x40000000, 0xFFFFFFFF};
     copy(IMEM, smoke_imem, SMOKE_I);
+    for (int i = 0; i < 6; i++) RESULT[i] = 0x55555555;
     unsigned st = run();
     int bad = st != 0;
     for (int i = 0; i < 6; i++) bad += RESULT[i] != want[i];
@@ -121,6 +122,7 @@ static int core(void) {                          // bench/caravel/soc_smoke/soc_
 static void kws_load(unsigned runs) {
     copy(IMEM, kws_imem, KWS_I); copy(DATA(0), kws_dmem, KWS_D);
     RESULT[3] = runs;
+    RESULT[0] = RESULT[1] = ~0u;                 // an earlier run's results must not pass for this one's
 }
 // The result of `runs` inferences. Our clock must be slow again.
 static int kws_result(unsigned st, unsigned runs) {
@@ -150,7 +152,11 @@ static int vww(void) {
     const unsigned *s = images[0];
     for (int k = 0; k < IMAGES; k++) {
         copy(DATA(XS), s, 72); s += 72;
-        for (int part = 0; part < 12; part++) { s = rows(s, part < 11 ? 8 : 7); bad |= run(); }
+        for (int part = 0; part < 12; part++) {
+            s = rows(s, part < 11 ? 8 : 7);
+            if (part == 11) *RESULT = ~0u;       // as in kws_load
+            bad |= run();
+        }
         unsigned got = *RESULT & 0xFFFF;
         say(got == (want[k] & 0xFFFF) ? "right " : "wrong ");
         bad |= got != (want[k] & 0xFFFF);
