@@ -19,6 +19,8 @@ open(sys.argv[2], 'w').write(s)
 P
 cells=$(grep -oE '^ *sky130_fd_sc_hd__\w+' $w/sim.v | sort -u | tr -d ' ' | grep -v dlclkp | tr '\n' ' ')
 "${YOSYS:-yowasp-yosys}" -q -p "read_liberty -ignore_miss_func $L; select -set u $cells; delete =* @u %d; write_verilog -noattr $w/cells.v" 2> /dev/null
+# Latches change when their clock falls, as in sim.sh. Without this a visual wake words layer read a new value a cycle early.
+sed -i -E '/^  always @\*$/{N;s/always @\*\n    if \((.*)\) (\S+) = /always @(negedge \1)\n    \2 <= /}' $w/cells.v
 : > $w/gates.v; for s in 1 2 4; do sed "s/dlclkp_2/dlclkp_$s/" asic/power/dlclkp_model.v >> $w/gates.v; done
 cat > $w/shim.v <<'V'
 module riscv_soc (input wb_clk_i, wb_rst_i, wbs_stb_i, wbs_cyc_i, wbs_we_i, input [3:0] wbs_sel_i, input [31:0] wbs_adr_i, wbs_dat_i,
