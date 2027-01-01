@@ -5022,5 +5022,8 @@ Owner's request. The last commit that has them is `2eac1f0`; paths in older entr
     to 0 in simulation only. In gates an unknown address never clears. Not a fault of the chip: with random power-up values it runs on, as in `bench/gls`, and the new test uses those.
 - **First-test program for the evaluation board** (`sw/bringup`, docs/bringup.md): memories, core, both networks, speed at 1.8V, power. Simulation found that it
   would have trapped at start: short texts landed in a section the linker file leaves out, which put the initial data at an odd address. The build now checks that.
+  Simulation also found: Caravel's clock divider stops until a reset when set to 1 (undivided is 0), so every speed from 110MHz would have hung; a failed run
+  could have passed on an earlier run's results. With a planted stuck address bit the program reports the wrong words and fails the later steps.
+  In Caravel's simulation model the clock generator makes only 169 to 214MHz; below that it runs at 169, whatever is asked. So measure the clock, don't trust the setting.
 - **Submission folder** (`make_submission.sh`, docs/submission.md), checked with ChipFoundry's upload tool's own code, offline. Their newest checker crashes on a compressed
   layout, so the folder has it uncompressed.

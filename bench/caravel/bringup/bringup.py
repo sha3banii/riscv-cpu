@@ -13,13 +13,15 @@ FAULT = bool(os.environ.get("FAULT"))
 async def bringup(dut):
     env = await test_configure(dut, timeout_cycles=8_000_000)
     w = dut.uut.chip_core.mprj
-    text = [""]; mhz = []
+    text = [""]; speeds = {}                     # {intended MHz: [measured while our clock comes from the clock generator]}
     async def clock():
         while True:
             await Timer(20, "us")
             a = get_sim_time("ps")
             for _ in range(32): await RisingEdge(w.user_clock2)
-            mhz.append(32e6 / (get_sim_time("ps") - a))
+            f = 32e6 / (get_sim_time("ps") - a)
+            m = re.match(r"SPEED (\d+)MHz start", text[-2]) if len(text) > 1 and not text[-1] else None
+            if m and f > 45: speeds.setdefault(int(m[1]), []).append(f)        # the board's clock is 40MHz here
     cocotb.start_soon(clock())
     while "END" not in text:
         await RisingEdge(w.wbs_ack_o)
@@ -28,9 +30,10 @@ async def bringup(dut):
             if c == "\n": cocotb.log.info(f"[TEST] {text[-1]}"); text.append("")
             else: text[-1] += c
     t = "\n".join(text)
-    cocotb.log.info(f"[TEST] our clock was between {min(mhz):.1f} and {max(mhz):.1f}MHz")
+    for m, f in speeds.items(): cocotb.log.info(f"[TEST] meant {m}MHz: measured {min(f):.1f} to {max(f):.1f}MHz, {len(f)} times")
     steps = ("registers", "program memory", "data memory", "core", "keyword spotting")
     good = all(re.search(rf"^{s}: (status 00000000, wrong outputs 0, cycles \d+: )?ok$", t, re.M) for s in steps) \
-        and "steps failed: 0" in t and len(re.findall(r"MHz end, .*ok", t)) == 2 and 115 < max(mhz) < 125
+        and "steps failed: 0" in t and len(re.findall(r"MHz end, .*ok", t)) == 2 \
+        and list(speeds) == [100, 200] and all(len(f) > 5 and abs(x / m - 1) < 0.05 for m, f in speeds.items() for x in f)
     if FAULT: good = not good and "wrong words" in t and "steps failed: 0" not in t and "registers: ok" in t
     if not good: cocotb.log.error("[TEST] wrong")

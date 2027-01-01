@@ -166,7 +166,8 @@ static int vww(void) {
 #endif
 
 // Caravel's clock generator: XCLK times `mul`, divided by `mgmt` for the management core (at most 40MHz) and by `ours`
-// for our core. While it is on, the UART has the wrong speed, and the board's clock is no longer there to compare with:
+// for our core: 2 to 7, or 0 for undivided. Never 1: the divider's output then stops until a reset (Caravel's
+// clock_div.v). While it is on, the UART has the wrong speed, and the board's clock is no longer there to compare with:
 // bench/caravel/bringup in simulation, the host's watch (host.py) or a scope on GPIO 15 on the board.
 static void fast(int mul, int mgmt, int ours) {
     reg_hkspi_pll_divider = mul;
@@ -182,10 +183,10 @@ static void speed(void) {
     // {multiplier, divider of the management core, our divider}; with 10MHz: 50, 60, 70, 75 ... 150MHz
     static const unsigned char t[][3] = {
 #ifdef SIM
-        {3, 4, 2}, {3, 4, 1},
+        {5, 6, 2}, {5, 6, 0},                       // the simulated generator makes 169 to 214MHz
 #else
         {10, 3, 2}, {12, 4, 2}, {14, 4, 2}, {15, 4, 2}, {16, 4, 2}, {17, 5, 2}, {18, 5, 2}, {19, 5, 2},
-        {20, 5, 2}, {21, 6, 2}, {11, 3, 1}, {12, 4, 1}, {13, 4, 1}, {14, 4, 1}, {15, 4, 1},
+        {20, 5, 2}, {21, 6, 2}, {11, 3, 0}, {12, 4, 0}, {13, 4, 0}, {14, 4, 0}, {15, 4, 0},
 #endif
     };
     int top = 0;
