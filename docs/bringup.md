@@ -43,7 +43,8 @@ GPIO 15 for an oscilloscope.
 
 - Expected from the layout: 125MHz typical (1.80V, 25C), and the SRAM's own limit.
 - **The board may stop before the chip does.** Caravel's clock generator makes 90 to 214MHz in its designers' simulation,
-  but ChipFoundry's board guide gives about 100MHz as its maximum. Our clock can use its output undivided.
+  but ChipFoundry's board guide gives about 100MHz as its maximum. Our clock can use its output undivided. Asked for a speed it
+  can't make, it runs at the nearest one: trust the measured clock only.
 - After a failure press reset. At a speed that is too high our part can stop answering the bus; the last line then
   says which speed it was.
 
@@ -74,5 +75,10 @@ ChipFoundry has to confirm that the SRAM may run below 1.62V.
 
 ## Tested before the chip exists
 
-`bench/caravel/run_caravel_test.sh bringup` runs the program, shortened, on the whole chip in simulation (see
-`docs/caravel_soc.md`): result pending (running 2027-01-01).
+`bench/caravel/run_caravel_test.sh bringup` runs the program, shortened, on the whole chip in simulation (RTL, no wire delays; 2027-01-01):
+
+- **Healthy chip: pass.** Every step ok, keyword spotting with 0 wrong outputs in 58,924 cycles, also with the clock generator at 100MHz and, undivided,
+  at 200MHz. The measured clocks were within 4% of the intended ones. 200MHz says something about the program, nothing about the chip's speed.
+- **With a stuck address bit (`FAULT=1`): found.** It lists the wrong addresses; the later steps and the speed test fail too.
+- **Not simulated:** visual wake words in this program (the same loading code as `run_vww.c`, which passed on the whole chip), the serial port's text
+  (the program writes it to an unused address instead), the power loops. `host.py` was tried on a pretend serial port.
