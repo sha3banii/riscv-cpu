@@ -4,7 +4,7 @@
 # meta.substituting_steps.
 import os
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from openlane.steps import Step
 from openlane.steps.openroad import CTS
@@ -97,7 +97,9 @@ class AllCornerRepairDesignPostGRT(RepairDesignPostGRT):
 
 
 # --- Post-route antenna repair -------------------------------------------
-from openlane.steps.openroad import DetailedRouting
+from openlane.common import Path
+from openlane.state import DesignFormat
+from openlane.steps.openroad import DetailedRouting, OpenROADStep
 
 _drt_antenna_iters = Variable(
     "DRT_ANTENNA_REPAIR_ITERS",
@@ -125,7 +127,95 @@ class DetailedRoutingAntennaRepair(DetailedRouting):
     def run(self, state_in, **kwargs):
         kwargs, env = self.extract_env(kwargs)
         env["ROUTED_EDITS_SCRIPT"] = os.path.join(os.path.dirname(__file__), "routed_edits.tcl")
+        if "diodesunderwires" in str(state_in[DesignFormat.ODB]):
+            # RiscvCpu.DetailedRouting, two steps earlier, has made these edits
+            env["ROUTED_EDITS"] = env["ECO_SWAP"] = ""
         return super().run(state_in, env=env, **kwargs)
+
+
+@Step.factory.register()
+class DetailedRoutingOnly(DetailedRoutingAntennaRepair):
+    """
+    The same routing, with ROUTED_EDITS and ECO_SWAP, without the antenna
+    repair: RiscvCpu.DiodesUnderWires comes next, then
+    RiscvCpu.DetailedRoutingAntennaRepair for what is left.
+    """
+
+    id = "RiscvCpu.DetailedRouting"
+    name = "Detailed Routing (antennas later)"
+
+    def run(self, state_in, **kwargs):
+        kwargs, env = self.extract_env(kwargs)
+        env["SKIP_ANTENNA_REPAIR"] = "1"
+        return super().run(state_in, env=env, **kwargs)
+
+
+@Step.factory.register()
+class DiodesUnderWires(OpenROADStep):
+    """
+    Antenna repair that moves no other wire (diodes_under_wires.py). Only the
+    layout database changes; the next step writes the other views again.
+    """
+
+    id = "RiscvCpu.DiodesUnderWires"
+    name = "Antenna Diodes Under Finished Wires"
+    outputs = [DesignFormat.ODB]
+
+    def get_script_path(self):
+        return os.path.join(os.path.dirname(__file__), "antenna_report.tcl")
+
+    def run(self, state_in, **kwargs):
+        kwargs, env = self.extract_env(kwargs)
+        here = lambda name: os.path.join(self.step_dir, name)
+        # Step's own: OpenROADStep's moves the environment into a file for OpenLane's Tcl
+        run = lambda *args, **more: Step.run_subprocess(self, *args, **more)
+        odb_in, odb_out = str(state_in[DesignFormat.ODB]), here(f"{self.config['DESIGN_NAME']}.odb")
+        lefs = [*self.config["CELL_LEFS"], *self.toolbox.get_macro_views(self.config, DesignFormat.LEF)]
+        env["LEFS"] = " ".join(str(lef) for lef in lefs)
+
+        def count(odb, when):
+            more = {"CURRENT_ODB": odb, "ANT_WHEN": when, "ANT_REPORT": here(f"antennas_{when}.rpt")}
+            run(self.get_command(), env={**env, **more}, log_to=here(f"antennas_{when}.log"), **kwargs)
+            return more["ANT_REPORT"]
+
+        report = count(odb_in, "before")
+        command = ["openroad", "-exit", "-no_splash", "-python", os.path.join(os.path.dirname(__file__), "diodes_under_wires.py")]
+        run([*command, odb_in, report, odb_out], env=env, log_to=here("diodes_under_wires.log"), **kwargs)
+        count(odb_out, "after")
+        return {DesignFormat.ODB: Path(odb_out)}, {}
+
+
+# --- Cleaning up before the routes are planned, and before they are laid -----
+class _PlacementCleanup(OpenROADStep):
+    def run(self, state_in, **kwargs):
+        kwargs, env = self.extract_env(kwargs)
+        env["UNREAD_GATES_SCRIPT"] = os.path.join(os.path.dirname(__file__), "unread_gates.tcl")
+        return super().run(state_in, env=env, **kwargs)
+
+
+@Step.factory.register()
+class TidyPlacement(_PlacementCleanup):
+    """
+    Before global routing: removes unread gates and early antenna diodes, then
+    OpenROAD's improve_placement (tidy_placement.tcl).
+    """
+
+    id = "RiscvCpu.TidyPlacement"
+    name = "Tidy Placement"
+
+    def get_script_path(self):
+        return os.path.join(os.path.dirname(__file__), "tidy_placement.tcl")
+
+
+@Step.factory.register()
+class RemoveUnreadGates(_PlacementCleanup):
+    """Before detailed routing: removes unread gates (unread_gates.tcl)."""
+
+    id = "RiscvCpu.RemoveUnreadGates"
+    name = "Remove Unread Gates"
+
+    def get_script_path(self):
+        return os.path.join(os.path.dirname(__file__), "remove_unread_gates.tcl")
 
 
 # --- Hold repair without setup repair --------------------------------------

@@ -4,7 +4,7 @@
 # netlist came out 1.2ns apart (13.83 and 15.03ns estimated), and repairs based on one
 # don't hold in the next.
 #   STA=<OpenSTA 3.x> PDK_ROOT=<dir with sky130A> routed_eco.sh <routed run> <edits file> [seconds]
-# Then ROUTED_EDITS=/work/<edits file> run_accel.sh --from RiscvCpu.DetailedRoutingAntennaRepair
+# Then ROUTED_EDITS=/work/<edits file> run_accel.sh --from RiscvCpu.DetailedRouting
 #   --with-initial-state <that run's detailedroutingantennarepair/state_out.json> ...
 # routes the touched nets again, and signoff_sta.sh measures the result.
 #   BUFS=<file>   new buffers behind outputs over their load limit (routed_eco_sites.py)

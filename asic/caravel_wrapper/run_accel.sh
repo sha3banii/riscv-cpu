@@ -11,7 +11,15 @@
 #       -c MAX_CAPACITANCE_CONSTRAINT=1.0 -c GRT_DESIGN_REPAIR_MAX_SLEW_PCT=0 -c GRT_DESIGN_REPAIR_MAX_CAP_PCT=0 \
 #       -c GRT_RESIZER_HOLD_SLACK_MARGIN=0.2 --to RiscvCpu.TimingPostGRT
 #   run_accel.sh --run-tag z --from OpenROAD.STAMidPNR-3 --with-initial-state <y's timingpostgrt> -c MAX_...=(as above)
-# The final layout (j3) had two more passes before z: setup and hold with the real limits
+# As for the final layout (m9), continue from y's timingpostgrt instead of z, KEEP_BUFFERS=1, limits as above:
+#   --run-tag p --from RiscvCpu.TidyPlacement --skip OpenROAD.RepairAntennas \
+#       --skip RiscvCpu.AllCornerRepairDesignPostGRT -c GRT_RESIZER_HOLD_SLACK_MARGIN=0.13 --to RiscvCpu.TimingPostGRT
+#   --run-tag z --from OpenROAD.STAMidPNR-3 --with-initial-state <p's timingpostgrt>
+# z takes out gates that drive nothing (RemoveUnreadGates), routes (DetailedRouting), puts antenna diodes under the
+# finished wires (DiodesUnderWires), and gives what is left to the old loop (DetailedRoutingAntennaRepair).
+# x and y start with RiscvCpu.TidyPlacement too; m9 was made without it there: --skip RiscvCpu.TidyPlacement.
+# Rounds of edits on a routed layout: ROUTED_EDITS=<file> ... --from RiscvCpu.DetailedRouting (asic/flow/routed_eco.sh).
+# The layout before (j3) had two more passes before z: setup and hold with the real limits
 # (y's options, without HOLD_ONLY, --from and --to RiscvCpu.TimingPostGRT), then y again.
 # CTS_BALANCE=1 evens out the clock levels across the clock gates: 2,300 more
 # buffers and 18% more chip energy for nothing (docs/nn_accel.md).

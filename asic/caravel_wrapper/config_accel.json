@@ -141,7 +141,11 @@
         "substituting_steps": {
             "OpenROAD.RepairDesignPostGPL": "RiscvCpu.AllCornerRepairDesignPostGPL",
             "OpenROAD.RepairDesignPostGRT": "RiscvCpu.AllCornerRepairDesignPostGRT",
-            "OpenROAD.DetailedRouting": "RiscvCpu.DetailedRoutingAntennaRepair",
+            "-OpenROAD.GlobalRouting": "RiscvCpu.TidyPlacement",
+            "-OpenROAD.DetailedRouting": "RiscvCpu.RemoveUnreadGates",
+            "OpenROAD.DetailedRouting": "RiscvCpu.DetailedRouting",
+            "+RiscvCpu.DetailedRouting": "RiscvCpu.DiodesUnderWires",
+            "+RiscvCpu.DiodesUnderWires": "RiscvCpu.DetailedRoutingAntennaRepair",
             "OpenROAD.CTS": "RiscvCpu.SRAMClockCTS",
             "OpenROAD.ResizerTimingPostGRT": "RiscvCpu.TimingPostGRT"
         }

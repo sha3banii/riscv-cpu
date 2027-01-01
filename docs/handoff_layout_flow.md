@@ -202,7 +202,7 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
     of these rounds from nearly the same netlist were estimated 1.2ns apart (13.83 and 15.03ns).
 
 21. **Repair the routed layout itself, and route only what changed** (`asic/flow/routed_eco.sh`, then
-    `ROUTED_EDITS=<file> run_accel.sh --from RiscvCpu.DetailedRoutingAntennaRepair`; the usage is in the
+    `ROUTED_EDITS=<file> run_accel.sh --from RiscvCpu.DetailedRouting`; the usage is in the
     script). On the extracted wires it exchanges cells on the slow paths in place, in the cold slow and the
     fast corner at once: delay cells that hold repair left on slow paths (1.5ns each), sizes that fit
     the free sites, delays in the clock tree. New buffers, split nets and clock taps are given by hand. 10 minutes of
@@ -258,12 +258,14 @@ What the chip layout needed beyond section 1 (`run_accel.sh`, `config_accel.json
 28. **Supply drop with real supply points** (item 23) is `asic/flow/supply_drop.sh`: 32mV on each rail at 185mW.
 29. **Remove gates nothing reads.** OpenLane puts a buffer behind every second name of a signal (`SYNTH_DIRECT_WIRE_BUFFERING`), also when nothing
     reads it: 5,033 buffers, and with the gates behind them 7,892, 3.4% of the logic. `r11` has them too. Turning the setting off leaves `assign` lines, which
-    OpenLane then refuses. Taking them out of the placed design works; clear the route guides of nets left with one pin (`DRT-0222` otherwise).
-30. **Tidy the placement after timing repair:** OpenROAD's `improve_placement`, half a minute, registers and clock cells fixed. Repairs add
+    OpenLane then refuses. So `RiscvCpu.TidyPlacement` and `RiscvCpu.RemoveUnreadGates` take them out of the placed design and clear the route guides of
+    nets left with one pin (`DRT-0222` otherwise).
+30. **Tidy the placement after timing repair** (`RiscvCpu.TidyPlacement`, before global routing): OpenROAD's `improve_placement`, half a minute, registers and clock cells fixed. Repairs add
     thousands of cells wherever there is room. Tracks over the limit in a quick route went from 195 to 49, planned wire fell by 5%.
     Spreading a crowded spot by pin count made it worse (1,657).
 31. **Leave out the diodes before routing, and fix antennas under the finished wires.** `repair_antennas` deletes the whole wire of each violating net:
     253 of 367 minutes on the first try, and it turned 0 violations into 81. Diodes placed under the wires left 120 of 1,950 nets for it, in 42 seconds, and both reached 0.
+    It is the step `RiscvCpu.DiodesUnderWires` (`diodes_under_wires.py`), between the routing and the old repair. Needs the free sites, so before filler; made for sky130.
 32. **A cut-out of the crowded area shows how hard it will be,** but not whether it ends at 0: 1,099 violations after 6 passes there, and the full routing was clean in 65 minutes.
 33. **Look at long steps every 15 minutes.** Found that way: a global route retrying one spot, and KLayout stuck for 25 minutes at a rule that takes
     2 seconds (it passed when started again). OpenROAD's log lags by 8KB, so a quiet log alone means nothing.

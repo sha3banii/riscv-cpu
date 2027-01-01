@@ -92,6 +92,11 @@ run_drt $min_layer $max_layer
 # always kept: antenna repair can stall for an hour, and this is hours of routing
 write_db $::env(STEP_DIR)/before_antenna_repair.odb
 
+if { [info exists ::env(SKIP_ANTENNA_REPAIR)] } {
+    write_views
+    exit
+}
+
 set diode_split [split $::env(DIODE_CELL) "/"]
 set iter 0
 # Every round takes about 0.7GB more memory, so stop when two in a row fix nothing: diodes can't
