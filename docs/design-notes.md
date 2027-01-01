@@ -4980,6 +4980,6 @@ Firmware only, simulated with Caravel's RTL (`bench/caravel/run_caravel_test.sh 
   - Tidy, on the placement before `m9`'s: 7,866 unread gates and 9,854 early diodes out, half-perimeter wire 4.5% shorter. No kept cell changed type or net, none reads a
     removed gate, no register, clock cell or SRAM moved. Global routing after it: 0 tracks over the limit.
   - Diodes, on `m9` without its 2,659: 1,501 antenna nets to 26 in 51 seconds, the same 1,538 edits as the original script. The old repair then reached 0 antenna nets
-    and 0 routing violations in one round.
+    and 0 routing violations in one round. Layout against netlist matches (459,113 cells), KLayout's device layers: 0 violations.
   - A round of edits through all routing steps: made once, 0 violations, 0 antenna nets.
 - **Don't delete cells from a routed database:** the router keeps access points for them and crashes when it writes its result. Delete the access points first.
