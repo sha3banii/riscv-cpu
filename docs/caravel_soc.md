@@ -174,3 +174,8 @@ design: Yosys finds no combinational loops in the synthesized gates, which also 
 `soc_smoke`, on the design without the accelerator, passes on the present RTL.
 
 Without Docker: `NATIVE=1` uses Icarus Verilog 12 on this machine (settings at the top of the script).
+
+**The whole chip with its final gates** (2027-01-01, `GL=1 NETLIST=<final netlist> bench/caravel/run_caravel_test.sh gates`): the layout's netlist of our
+part and Caravel's own netlists, management core included. **PASS:** `soc_smoke`, loaded from flash by Caravel's core, all six results right, 452 cycles; keyword
+spotting, one input, **0 outputs wrong, 58,875 cycles. Both the same as the source in the same test.** 1 hour 45 minutes. No wire delays: timing is checked by OpenSTA. Keyword spotting's program is put
+into the SRAM models directly; loading it over the bus is covered by the RTL runs above. Our flip-flops start with random values (`docs/design-notes.md`).

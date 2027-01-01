@@ -19,7 +19,7 @@ not be on a public repository.
 | Item | State |
 |---|---|
 | Top is named `user_project_wrapper`, pins as in their template | yes (precheck) |
-| Whole-chip simulation with the source and with the gates | running |
+| Whole-chip simulation with the source and with the gates | both pass (`docs/caravel_soc.md`) |
 | Layout matches the netlist, design rules | yes, except their optional Magic check, which reports 140 places, all inside their SRAM |
 | Precheck | passes on this folder: 15 of 15 required checks (cf-precheck 1.4.0, 2027-01-01) |
 | README for the project | written by the script |
