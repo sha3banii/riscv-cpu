@@ -25,7 +25,10 @@ def strip(path):
     print(f"{path.split('/')[-1]}: {n} cells without a function left out, {len(re.findall(r'^ sky130_', s, re.M))} kept")
     return s
 
-open(f"{out}/user_project_wrapper.v", "w").write(strip(ours))
+# Plain names for our SRAMs (sram_i, sram_0 ... sram_15), which gates.py fills.
+s, n = re.subn(r"\\u_soc\.u_core\.\S*u_(i|d)mem\.\S*g_bank\[(\d+)\]\.u_macro ", lambda m: f"sram_{'i' if m[1] == 'i' else m[2]} ", strip(ours))
+assert n == 17, n
+open(f"{out}/user_project_wrapper.v", "w").write(s)
 
 for r in ("RAM128", "RAM256"): open(f"{out}/{r}.v", "w").write(strip(f"{rams}/{r}.v"))
 
