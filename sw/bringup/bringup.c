@@ -5,7 +5,7 @@
 // Each step says what it does before it does it: if the chip hangs, the last line says where.
 // The management GPIO (LED) ends at 1 if everything up to the speed test passed.
 // SIM: short version for bench/caravel/bringup, which reads the text from writes to an unused address. With SIM_VWW
-// (visual wake words) or SIM_POWER (the last loop) the text goes over the UART, as on the board.
+// (visual wake words), SIM_SPEED or SIM_POWER (the last loop) the text goes over the UART, as on the board.
 #include <defs.h>
 #include "fast_flash.h"
 // The three programs: each header defines the same names.
@@ -51,7 +51,7 @@ enum { XCLK_MHZ = 10, KWS_RUNS = 4, FAST_RUNS = 4000, LOCK = 20000, TIMEOUT = 20
        PAUSE = 30000000, LOOP_SLOW = 10000, LOOP_FAST = 40000, LOOP_MUL = 15, LOOP_MGMT = 4 };
 #endif
 
-#if !defined SIM || defined SIM_VWW || defined SIM_POWER
+#if !defined SIM || defined SIM_VWW || defined SIM_SPEED || defined SIM_POWER
 #define USE_UART
 #endif
 static void out(char c) {
@@ -75,6 +75,12 @@ static void dec(unsigned v) {                    // no divide instruction here
     }
 }
 static void wait(int n) { while (n--) asm volatile("nop"); }
+static void sent(void) {                         // the UART stores 16 characters: all out, before the clock changes
+#ifdef USE_UART
+    while (!uart_txempty_read()) {}
+    wait(4000);                                  // the last one takes 10,400 cycles
+#endif
+}
 static int errors;
 static void verdict(int bad) { say(bad ? "FAIL\n" : "ok\n"); errors += bad != 0; }
 
@@ -201,7 +207,7 @@ static void speed(void) {
         for (int k = 0; k < t[i][0]; k++) mhz += XCLK_MHZ;
         if (t[i][2] == 2) mhz >>= 1;
         kws_load(FAST_RUNS);
-        say("SPEED "); dec(mhz); say("MHz start\n"); wait(2000);
+        say("SPEED "); dec(mhz); say("MHz start\n"); sent();
         fast(t[i][0], t[i][1], t[i][2]);
         unsigned st = run();
         slow();
@@ -223,7 +229,7 @@ static void power(void) {                        // the current into vccd1: docs
         say("POWER keyword spotting without a pause, at the board's clock\n");
         kws_result(run(), LOOP_SLOW); say("\n");
         kws_load(LOOP_FAST);
-        say("POWER keyword spotting without a pause, at 75MHz\n"); wait(2000);
+        say("POWER keyword spotting without a pause, at 75MHz\n"); sent();
         fast(LOOP_MUL, LOOP_MGMT, 2);
         unsigned st = run();
         slow();
@@ -249,7 +255,7 @@ void main() {
 #ifdef SIM
     fast_flash(kws_dmem);                        // saves half of the simulation
 #endif
-#ifndef SIM_POWER
+#if !defined SIM_POWER && !defined SIM_SPEED
     say("\nriscv-cpu bring-up\nregisters: ");  verdict(registers());
     say("program memory: ");                    verdict(memory(IMEM, 1024));
     say("data memory: ");                       verdict(memory(DATA(0), 16384));

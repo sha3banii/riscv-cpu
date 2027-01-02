@@ -1,6 +1,6 @@
 # The board's first-test program (sw/bringup/bringup.c, its short SIM version) on the whole chip. Collects the text it
 # writes to an unused address of ours, and measures our real clock in the speed test.
-# PART=vww or power: visual wake words, or the loop for the ammeter, with the text read from the UART's pin.
+# PART=vww, speed or power: visual wake words, the speed test, or the loop for the ammeter, with the text read from the UART's pin.
 # FAULT=1 (run_caravel_test.sh): one address bit of our loader is stuck, and the program has to say so.
 import os, re
 import cocotb
@@ -13,6 +13,8 @@ RUN = r"status 00000000, wrong outputs 0, cycles 5\d{4}: "
 WANT = {
     "vww": ["", "riscv-cpu bring-up", "registers: ok", "program memory: ok", "data memory: ok", "core: ok", "flash: fast",
             "visual wake words: right ok", "steps failed: 0", "END"],
+    "speed": ["SPEED 100MHz start", f"SPEED 100MHz end, {RUN}ok", "SPEED 200MHz start", f"SPEED 200MHz end, {RUN}ok",
+              "fastest with all outputs right: 200MHz", "END"],
     "power": ["POWER our clock stopped, 20s", "POWER keyword spotting without a pause, at the board's clock", RUN,
               "POWER keyword spotting without a pause, at 75MHz", RUN, "POWER our clock stopped, 20s"],
 }

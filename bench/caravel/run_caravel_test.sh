@@ -20,7 +20,7 @@
 # sky130A; SV2V: sv2v's path. A test folder without a .S is the keyword-spotting program
 # (bench/kws_accel, on the design with the accelerator); INPUTS: how many of its 4 inputs it classifies.
 # vww: visual wake words (bench/vww) with 4KB + 64KB of memory; VWW: the .tflite file, IMAGES: as bench/vww/run.sh.
-# bringup: the board's first-test program (sw/bringup), shortened; FAULT=1: with a planted fault. PART=vww or power: the
+# bringup: the board's first-test program (sw/bringup), shortened; FAULT=1: with a planted fault. PART=vww, speed or power: the
 # parts left out of that, with the text over the UART.
 # gates: soc_smoke and one keyword-spotting inference in 2ms of simulated time, for GL=1.
 # GL=1 NETLIST=<our final netlist with supplies, *.pnl.v>: gates instead of RTL, for our design and for all of Caravel
@@ -122,7 +122,7 @@ t="$proj/verilog/dv/cocotb/$test"
 mkdir -p "$t"
 cp "$src/$test.py" "$src/$test.yaml" "$repo/sw/caravel_fw/fast_flash.h" "$t/"
 if [ "$test" = bringup ]; then
-case "${PART:-}" in vww) set -- "#define SIM_VWW";; power) set -- "#define SIM_POWER" "#define NO_VWW";; *) set -- "#define NO_VWW";; esac
+case "${PART:-}" in vww) set -- "#define SIM_VWW";; speed) set -- "#define SIM_SPEED" "#define NO_VWW";; power) set -- "#define SIM_POWER" "#define NO_VWW";; *) set -- "#define NO_VWW";; esac
 VWW="$([ "${PART:-}" != vww ] || echo "${VWW:?the visual wake words .tflite file}")" IMAGES="${IMAGES:-1}" "$repo/sw/bringup/images.sh" "$t"
 { echo "#define SIM"; printf '%s\n' "$@"; cat "$repo/sw/bringup/bringup.c"; } > "$t/$test.c"
 elif [ "$test" = gates ]; then
