@@ -268,9 +268,11 @@ void main() {
     say("visual wake words: ");                 verdict(vww());
 #endif
     say("steps failed: "); dec(errors); say("\n");
-#ifndef SIM_VWW
+#endif
+#if !defined SIM_VWW && !defined SIM_POWER
     speed();
 #endif
+#ifndef SIM_POWER
     reg_gpio_out = errors == 0;
     say("END\n");
 #endif

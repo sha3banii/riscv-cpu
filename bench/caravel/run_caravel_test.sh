@@ -84,6 +84,7 @@ tag="${2:-$test}"
 src="$here/$test"
 PATH="$HOME/tools/riscv32-gcc/bin:$PATH"
 
+exec 9> "$env_dir/build.lock"; flock 9     # runs share the build folders: one at a time until it simulates
 sim=RTL; proj_gl="$proj/verilog/gl"
 if [ -n "${GL:-}" ]; then
 # 1. The gate netlists.
@@ -161,8 +162,9 @@ grep -q "from $test.$test import $test" "$proj/verilog/dv/cocotb/cocotb_tests.py
 sed -i 's/\*(\.rodata \.rodata\.\* \.gnu/*(.srodata .srodata.* .rodata .rodata.* .gnu/' "$env_dir"/caravel_mgmt_soc_litex/verilog/dv/firmware/*.l*d*
 # 3. Run (the flow uses `docker run -it`, so give it a pseudo-terminal).
 cd "$proj/verilog/dv/cocotb"
-export PYTHONUNBUFFERED=1              # the log as it happens
 rm -rf "sim/$tag"
+(until grep -qs "start powering up" "sim/$tag/$sim-$test/test.log" || ! kill -0 $$ 2>/dev/null; do sleep 2; done; flock -u 9) > /dev/null 2>&1 &
+export PYTHONUNBUFFERED=1              # the log as it happens
 if [ -n "${NATIVE:-}" ]; then
 PATH="$env_dir/native:$env_dir/venv-cocotb/bin:$PATH" USER="$(id -un)" script -qec \
   "caravel_cocotb -t $test -tag $tag -sim $sim -no_wave" "$env_dir/$tag.log" > /dev/null 2>&1 || true
