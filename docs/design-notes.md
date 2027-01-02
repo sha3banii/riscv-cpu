@@ -5027,3 +5027,12 @@ Owner's request. The last commit that has them is `2eac1f0`; paths in older entr
   In Caravel's simulation model the clock generator makes only 169 to 214MHz; below that it runs at 169, whatever is asked. So measure the clock, don't trust the setting.
 - **Submission folder** (`make_submission.sh`, docs/submission.md), checked with ChipFoundry's upload tool's own code, offline. Their newest checker crashes on a compressed
   layout, so the folder has it uncompressed.
+
+## 2027-01-02 — The board program's text over the real serial port; energy on real clips
+
+- **Two mistakes in the board program, seen only with the real UART:** it switched the pin over before the UART was on, so the first text came out garbled;
+  and it changed the clock with up to 16 characters still stored in the UART, which garbled the end of the speed test's "start" lines, from which `host.py`
+  times the clock. Both fixed. The chip is not affected.
+- Visual wake words, the speed test and the power loops now pass in simulation over the UART (docs/bringup.md).
+- **Energy of keyword spotting on real clips: 89.7µJ**, 4% below the generated input's 93.7µJ (docs/metrics.md). The README and the comparison use the real clips.
+- Two runs of `run_caravel_test.sh` started together used to overwrite each other's program. They now take turns until they simulate.

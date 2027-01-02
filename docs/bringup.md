@@ -81,5 +81,6 @@ ChipFoundry has to confirm that the SRAM may run below 1.62V.
 - **Healthy chip: pass.** Every step ok, keyword spotting with 0 wrong outputs in 58,924 cycles, also with the clock generator at 100MHz and, undivided,
   at 200MHz. The measured clocks were within 4% of the intended ones. 200MHz says something about the program, nothing about the chip's speed.
 - **With a stuck address bit (`FAULT=1`): found.** It lists the wrong addresses; the later steps and the speed test fail too.
-- **Not simulated:** visual wake words in this program (the same loading code as `run_vww.c`, which passed on the whole chip), the serial port's text
-  (the program writes it to an unused address instead), the power loops. `host.py` was tried on a pretend serial port.
+- **With the text read from the real serial pin (`PART=vww`, `speed`, `power`; 2027-01-02): pass.** Visual wake words on one picture, the speed
+  test, and one round of the power loops with short runs: every line as expected.
+- **Not simulated:** the board's own 10MHz clock (40MHz here) and its full-length runs; any effect of wires or voltage. `host.py` was tried on a pretend serial port.
