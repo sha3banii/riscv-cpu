@@ -14,7 +14,10 @@
 //   core: runs N_TESTS self-check vectors, stores the number of mismatching
 //     outputs at data-memory 0xFFC0 and the halt word (pass/fail) at 0xFFF8.
 #include <stdint.h>
-#include "kws_model.h"
+#ifndef KWS_MODEL
+#define KWS_MODEL "kws_model.h"
+#endif
+#include KWS_MODEL
 
 #define NPIX (25 * 5)
 #define NCH  64

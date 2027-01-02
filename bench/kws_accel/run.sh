@@ -29,7 +29,7 @@ else
     gcc -O2 -w "$here/make_vectors.c" -o "$o/mkvec"; "$o/mkvec" "$n" > "$o/vectors.hex"
 fi
 riscv64-unknown-elf-gcc -march=rv32im -mabi=ilp32 $opt -w -nostdlib -nostartfiles -ffreestanding \
-    -ffunction-sections -fdata-sections -Wl,--gc-sections -D"${mode^^}" "${flags[@]}" ${CDEFS:-} -I"$o" \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -D"${mode^^}" "${flags[@]}" ${CDEFS:-} ${KWS_MODEL:+-DKWS_MODEL="\"$KWS_MODEL\""} -I"$o" \
     -DMBOX=$mbox -T "$ld" "$root/sw/coremark/crt0.S" "$here/kws_bench.c" -lgcc -o "$o/kws.elf"
 riscv64-unknown-elf-size "$o/kws.elf" | tail -1 | awk '{print "  code+const " $1 ", data " $2 ", bss " $3}'
 hex() { python3 -c "

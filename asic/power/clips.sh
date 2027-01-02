@@ -17,9 +17,10 @@ for name, new in (('test_x', v[:490]), ('test_y', v[490:])):          # in place
 open(out, 'w').write(s)
 P
     KWS_MODEL=$PWD/$d/kws_model.h BUILD=1 OUT=$PWD/$d CDEFS=-DTESTS=1 bash bench/kws_accel/run.sh soc > $d/log
+    python3 -c "import sys; r = open(sys.argv[1], 'rb').read()[int(sys.argv[2]) * 502:][:490]; sys.exit(r not in open(sys.argv[3], 'rb').read() and 'the clip is not in the program')" "$rec" "$c" $d/d.bin
     n=chip_glitch_clip${c}_accel64
-    $w/obj/Vriscv_soc $d/imem.hex $d/dmem.hex "$(riscv64-unknown-elf-nm $d/kws.elf | awk '$3=="infer_entry"{print $1}')" \
-        ${CYCLES:-54363} $d/c.vcd ${WINDOWS:-50} 100 > $o/$n.txt
+    sim() { $w/obj/Vriscv_soc $d/imem.hex $d/dmem.hex "$(riscv64-unknown-elf-nm $d/kws.elf | awk '$3=="infer_entry"{print $1}')" $1 $d/c.vcd $2 100; }
+    sim "$(sim 54363 1 | awk '{print $2}')" ${WINDOWS:-50} > $o/$n.txt         # samples over this clip's own length
     sed -i '1,30s/\$timescale.*/$timescale 1ns $end/' $d/c.vcd
     $w/glitch_sim $w/chip.prep $d/c.vcd 100 $d/c > $d/glitch.log; rm $d/c.vcd
     sed "s|read_saif .*|read_saif -scope user_project_wrapper $d/c.saif|" $w/g.tcl > $d/g.tcl
