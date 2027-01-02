@@ -6,7 +6,7 @@ of the whole user area with it (80KB SRAM), first with core `c9`, then with a
 faster core that sleeps while the accelerator works (**`j3`**).
 
 **The final layout is `m9`** ("Final layout (`m9`)", next, 2027-01-01): 64 multipliers, 4KB + 64KB, 53,061 cycles and 93.7µJ per
-keyword. It has everything below that is marked "not in a layout", which was true for `r11` (2026-12-30). The sections after `r11`'s are the steps on the way, newest first. "Result" and the later layout and
+keyword on the generated inputs, 53,880 and 89.7µJ on real clips. It has everything below that is marked "not in a layout", which was true for `r11` (2026-12-30). The sections after `r11`'s are the steps on the way, newest first. "Result" and the later layout and
 power sections are about the 16-multiplier version.
 
 ## Final layout (`m9`, 2027-01-01)

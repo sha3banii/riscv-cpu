@@ -65,7 +65,7 @@ More detail: [layout flow](docs/handoff_layout_flow.md),
 | Accuracy | **90.1%** on MLPerf Tiny's 1,000 test clips (its minimum: 90%) |
 | Cycles per inference | **53,880** (mean of all 4,890 clips in the test set) |
 | Multipliers at work | **76%** |
-| Energy per inference | **93.7µJ** (typical, 1.80V, 25C; measured on one input) |
+| Energy per inference | **89.7µJ** (typical, 1.80V, 25C; mean of 8 random test clips, 88.4 to 90.8) |
 | Clock speed, typical | 125MHz (1.80V, 25C), 0.43ms per inference |
 | Clock speed, slowest corner | 76MHz (1.60V, -40C), 0.71ms per inference |
 | Idle power, clock stopped | 0.53mW (typical, 100MHz supplied) |

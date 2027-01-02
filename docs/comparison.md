@@ -20,12 +20,12 @@ reference network's operation count. Theirs include their system's overheads, su
 
 ## Energy per inference
 
-"Ours, scaled" divides 93.7µJ by DeepScaleTool's energy factor from 130nm (power x delay: 4.5 to 40nm, 8.4 to 22nm).
+"Ours, scaled" divides 89.7µJ by DeepScaleTool's energy factor from 130nm (power x delay: 4.5 to 40nm, 8.4 to 22nm).
 
 | | Process, core voltage | Measured | Ours, scaled to that process |
 |---|---|---|---|
-| **Ours** | 130nm, 1.8V | **93.7µJ** (simulated, with glitches) | |
-| Syntiant NDP120 | 40nm, 0.9V / 1.1V | 31.5 / 43.8µJ | about 21µJ |
+| **Ours** | 130nm, 1.8V | **89.7µJ** (simulated, with glitches; mean of 8 real clips) | |
+| Syntiant NDP120 | 40nm, 0.9V / 1.1V | 31.5 / 43.8µJ | about 20µJ |
 | GreenWaves GAP9 | 22nm, 0.65V / 0.8V | 18.6 / 26.7µJ | about 11µJ |
 | Asygn ColibryNPU (preview) | not published, 0.76V / 1.2V | 8.1 / 17.8µJ | |
 | ST STM32U385, no accelerator | Cortex-M33, 96MHz | 245 to 252µJ | |

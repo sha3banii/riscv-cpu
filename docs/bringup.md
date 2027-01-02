@@ -59,7 +59,8 @@ feeds the rest). The program ends in a loop that says what it is doing; read the
 | keyword spotting, 10MHz | 17mW (9mA) |
 | keyword spotting, 75MHz | 125mW (70mA) |
 
-Energy per inference = voltage x current x time of the run / number of inferences. Expected: 93.7uJ.
+Energy per inference = voltage x current x time of the run / number of inferences. Expected: 93.7uJ (the program runs
+a generated input; real clips need 89.7uJ).
 
 ## 5. Voltage
 

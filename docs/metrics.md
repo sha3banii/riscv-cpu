@@ -449,3 +449,8 @@ RTL simulation, the design in `m9`; no change to the hardware.
 Keyword spotting: **90.10%** on MLPerf's 1,000 clips (minimum 90%), 91.62% on all 4,890 test clips. 0 of 58,680 outputs differ from TensorFlow Lite's.
 Visual wake words: **84.8%** on MLPerf's list of 1,000 pictures (minimum 80%): no person 93.4%, person 76.2%. 0 outputs differ. The pictures were shrunk to 96x96 by us, not MLPerf's own files. 162,797 cycles each.
 Cycles:         keyword spotting **53,880 per inference on real clips** (52,266 to 54,477), 1.5% more than the 53,061 on the 60 generated inputs used so far. 0.43ms at 125MHz (typical, 1.80V, 25C), 0.71ms at 76.2MHz (1.60V, -40C).
+
+## Update: energy on real keyword clips — 2027-01-02
+Final layout `m9`, its gates and extracted wires, with glitches, typical, 1.80V, 25C; no change to the hardware. `asic/power/clips.sh`.
+Energy:         **89.7µJ per inference**, mean of 8 random clips of the 4,890 official ones (88.4 to 90.8µJ), outputs equal to TensorFlow Lite's. 4% below the 93.7µJ of the generated input used so far, which stays the figure to compare with earlier entries.
+Sampling:       200 windows of 100 cycles, 37% of each run. With the usual 50 windows the mean is 89.8µJ, single clips up to 1.9% off; the generated input gives 94.0µJ instead of 93.7µJ.
