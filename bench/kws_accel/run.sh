@@ -13,7 +13,7 @@ flags=(); tb=tb_kws_accel; if [ "$mode" = soc ]; then mode=accel; flags=(-DSELFT
 ld="$root/sw/coremark/link.ld"; mbox=0xF000
 if [ "$mode" = accel ]; then ld="$here/link_accel.ld"; mbox=0x7C00; fi
 hw="${HW_ACCEL:-$([ "$mode" = accel ] && echo 1 || echo 0)}"
-python3 "$here/make_model.py" "$here/../kws/kws_model.h" "$o/kws_accel_model.h"
+python3 "$here/make_model.py" "${KWS_MODEL:-$here/../kws/kws_model.h}" "$o/kws_accel_model.h"
 if [ -f "$n" ]; then
     rec="$n"; n=$(($(stat -c %s "$rec") / 502)); [ "$n" -gt 0 ] && [ $((n * 502)) = "$(stat -c %s "$rec")" ] || { echo "not whole records"; exit 2; }
     if [ "${JOBS:-1}" -gt 1 ]; then

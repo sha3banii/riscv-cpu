@@ -4,7 +4,8 @@
 //   then keyword spotting at rising clock speeds, then loops of fixed activity for an ammeter.
 // Each step says what it does before it does it: if the chip hangs, the last line says where.
 // The management GPIO (LED) ends at 1 if everything up to the speed test passed.
-// SIM: short version for bench/caravel/bringup, which reads the text from writes to an unused address.
+// SIM: short version for bench/caravel/bringup, which reads the text from writes to an unused address. With SIM_VWW
+// (visual wake words) or SIM_POWER (the last loop) the text goes over the UART, as on the board.
 #include <defs.h>
 #include "fast_flash.h"
 // The three programs: each header defines the same names.
@@ -43,13 +44,18 @@ enum { VWW_I = PROG_IMEM_WORDS, VWW_D = PROG_DMEM_WORDS };
 enum { RUN = 1, DONE = 2, FAILED = 4, MISALIGNED = 8 };
 
 #ifdef SIM
-enum { XCLK_MHZ = 40, KWS_RUNS = 1, FAST_RUNS = 1, LOCK = 1000, TIMEOUT = 20000 };
+enum { XCLK_MHZ = 40, KWS_RUNS = 1, FAST_RUNS = 1, LOCK = 1000, TIMEOUT = 20000,
+       PAUSE = 300, LOOP_SLOW = 1, LOOP_FAST = 1, LOOP_MUL = 5, LOOP_MGMT = 6 };
 #else
-enum { XCLK_MHZ = 10, KWS_RUNS = 4, FAST_RUNS = 4000, LOCK = 20000, TIMEOUT = 20000000 };
+enum { XCLK_MHZ = 10, KWS_RUNS = 4, FAST_RUNS = 4000, LOCK = 20000, TIMEOUT = 20000000,
+       PAUSE = 30000000, LOOP_SLOW = 10000, LOOP_FAST = 40000, LOOP_MUL = 15, LOOP_MGMT = 4 };
 #endif
 
+#if !defined SIM || defined SIM_VWW || defined SIM_POWER
+#define USE_UART
+#endif
 static void out(char c) {
-#ifdef SIM
+#ifndef USE_UART
     *OURS(0x10) = c;
 #else
     if (c == '\n') out('\r');
@@ -208,20 +214,20 @@ static void speed(void) {
     say("fastest with all outputs right: "); dec(top); say("MHz\n");
 }
 
-#ifndef SIM
+#if !defined SIM || defined SIM_POWER
 static void power(void) {                        // the current into vccd1: docs/bringup.md
     for (;;) {
         say("POWER our clock stopped, 20s\n");
-        wait(30000000);
-        kws_load(10000);
+        wait(PAUSE);
+        kws_load(LOOP_SLOW);
         say("POWER keyword spotting without a pause, at the board's clock\n");
-        kws_result(run(), 10000); say("\n");
-        kws_load(40000);
+        kws_result(run(), LOOP_SLOW); say("\n");
+        kws_load(LOOP_FAST);
         say("POWER keyword spotting without a pause, at 75MHz\n"); wait(2000);
-        fast(15, 4, 2);
+        fast(LOOP_MUL, LOOP_MGMT, 2);
         unsigned st = run();
         slow();
-        kws_result(st, 40000); say("\n");
+        kws_result(st, LOOP_FAST); say("\n");
     }
 }
 #endif
@@ -229,33 +235,40 @@ static void power(void) {                        // the current into vccd1: docs
 void main() {
     reg_gpio_mode1 = 1; reg_gpio_mode0 = 0; reg_gpio_ien = 1; reg_gpio_oe = 1;
     reg_gpio_out = 0;
-#ifndef SIM
+#ifdef USE_UART
+    reg_uart_enable = 1;                         // before the pin: until then it is low, which looks like a character
     reg_mprj_io_6 = GPIO_MODE_MGMT_STD_OUTPUT;   // UART
     reg_mprj_io_15 = GPIO_MODE_MGMT_STD_OUTPUT;  // our clock, for a scope
     reg_mprj_io_16 = GPIO_MODE_USER_STD_OUTPUT;  // our "done"
     reg_mprj_xfer = 1;
     while (reg_mprj_xfer == 1) {}
-    reg_uart_enable = 1;
+    wait(2000);                                  // some quiet, so that the receiver finds the first character's start
     reg_clk_out_dest = CLOCK2_MONITOR;
 #endif
     reg_wb_enable = 1;
 #ifdef SIM
     fast_flash(kws_dmem);                        // saves half of the simulation
 #endif
+#ifndef SIM_POWER
     say("\nriscv-cpu bring-up\nregisters: ");  verdict(registers());
     say("program memory: ");                    verdict(memory(IMEM, 1024));
     say("data memory: ");                       verdict(memory(DATA(0), 16384));
     say("core: ");                              verdict(core());
     say(fast_flash(kws_dmem) ? "flash: fast\n" : "flash: slow\n");
+#ifndef SIM_VWW
     say("keyword spotting: ");                  verdict(kws());
+#endif
 #ifndef NO_VWW
     say("visual wake words: ");                 verdict(vww());
 #endif
     say("steps failed: "); dec(errors); say("\n");
+#ifndef SIM_VWW
     speed();
+#endif
     reg_gpio_out = errors == 0;
     say("END\n");
-#ifndef SIM
+#endif
+#if !defined SIM || defined SIM_POWER
     power();
 #endif
     for (;;) {}
